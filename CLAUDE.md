@@ -337,6 +337,121 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   `HOUSTON_DOC_SELFTEST=1 .build/debug/Houston` runs a headless check
   of the bridge and the key handling (`DocumentSelfTest`) — run it
   after touching any of this; it's the only test the package has.
+  **Slash commands + to-dos (2026-11-17).** "/" at a paragraph's start
+  or after a space (never mid-word, never in code/raw) opens the block
+  menu: `DocSlashCommand.all`, filtered by the text typed after the
+  slash; ↑/↓ move, Return/Tab accept, Esc or no match closes and the
+  text stays. The state and keys live in `DocTextView` (`slashStart`,
+  `keyDown`); `DocSlashPanel` is only a borderless non-activating child
+  window under the caret, so the document keeps the keyboard. A new
+  block is one `DocSlashCommand` entry. `.todo(checked:depth:)` is GFM
+  `- [ ]` / `- [x]`: a list kind, checkbox DRAWN by the layout manager
+  (`checkboxRect`, shared with the click hit-test), `[] ` input rule,
+  ⇧⌘9.
+  **Tables, callouts, images + the Notion layout (2026-11-17).** A GFM
+  table is one `.cell(table:row:col:cols:align:)` block PER CELL
+  (consecutive cells sharing an id serialise as one table; a pipe block
+  without a delimiter row stays `.raw`). AppKit draws the grid: each
+  cell paragraph's style carries an `NSTextTableBlock` from `DocTables`
+  — cells of a table must share ONE `NSTextTable`, and a cached block
+  per cell keeps styles equal across restyles. Structure is protected
+  in ONE place, `shouldChangeText` → `tableAllows`: an edit may not
+  delete a cell boundary unless it takes the whole table, nor put a
+  newline in a cell (`structural` and undo bypass it). Row/column
+  edits rebuild the whole table (`readTable` → `DocTableModel` →
+  `writeTable`, one undo step); Tab/⇧Tab/Return move between cells and
+  grow the table; right-click has the row/column menu. A table is
+  always followed by a real paragraph, and `blockKind` never lets a
+  cell or image spill into the empty last line. `.callout(type)` is a
+  GitHub alert (`> [!NOTE]`), box drawn from the line rects.
+  `.image(src:alt:)` is an empty paragraph whose line height is the
+  picture's (`DocImages`, relative to the open document's folder;
+  chosen or pasted pictures are copied into `assets/` beside it).
+  **A document is a DIALOG, not a workspace surface (2026-11-17):**
+  `documentDialogLayer` in `modalLayer` — scrim over the whole app
+  (click-away / Esc / ✕ close; edits autosave), rounded page 95% of
+  the window tall and 95% wide up to 960pt. `docTarget` no longer
+  switches the chat or hides the terminal; what's underneath stays.
+  The file's path is not on the page: it heads the settings menu
+  beside ✕ (Show in Finder, Copy File Path, Copy as Markdown).
+  **Sharing a document (2026-11-17): a published SNAPSHOT, free, at
+  `docs.gohouston.live/<id>`.** Share in the document header →
+  `DocShareStore.publish` → `PUT https://docs.gohouston.live/api/docs`
+  → a stable link, copied to the clipboard; it works with the Mac
+  asleep, and links never expire (Aaron's call). The server is the
+  Hetzner RELAY (`docs.go` in `~/Apps/houston-relay`; the `docs.` host
+  is matched before the tunnel lookup), stored in its sqlite and
+  served under a no-script / no-form policy. It is FREE and NOT gated
+  by the Pro token: identity is a per-install random secret
+  (`DocShareStore.installSecret`, `Application Support/Houston/
+  share-identity`, 0600) of which the relay keeps only the hash; caps
+  stand in for accounts (100 documents per install, 40 new links per
+  address per day, 2 MB of HTML, 40 pictures, a ceiling on the db
+  file). Takedown: `relay-admin doc list` / `doc remove --id <id>` on
+  the box. `DocHTML` renders the same block model to HTML (everything
+  escaped; raw HTML in a file is shown as text); local pictures go up
+  as assets behind a `houston-asset:` placeholder the relay rewrites.
+  Links are remembered per file in `doc-shares.json` by a stable key,
+  so a rename or a republish keeps the link. Test with no production
+  involved: `houston-relay serve-local` + `HOUSTON_DOC_SELFTEST=1
+  HOUSTON_DOCS_BASE=http://localhost:8787 HOUSTON_DOCSHARE_LIVE=1`;
+  drop `HOUSTON_DOCS_BASE` to run the same round trip against the live
+  relay with a throwaway identity (deployed and verified 2026-11-17).
+  A Supabase + Vercel version was written the same day and removed:
+  the site's Supabase project no longer exists, a free project pauses,
+  and Vercel caps uploads at 4.5 MB. Header controls are
+  `DocHeaderChip`: 32pt, radius 10, fill = white 5% on dark / black 5%
+  on light.
+  Layout: no toolbar. The title is a 32pt field INSIDE the text view's
+  top inset (`installTitle`), so it sits on the column and scrolls;
+  formatting is `DocFormatPanel`, a non-key child window over a
+  selection (same pattern as the slash panel). The self-test checks
+  the grid headlessly by glyph positions.
+  **Space around blocks (2026-11-17).** The settings menu's Small /
+  Medium / Large sets `DocStyle.blockMargin` (6 / 14 / 30pt), one
+  value for every document (`HoustonSettings.docBlockSpacing`): the
+  room above AND below each non-text block — tables, callouts, code,
+  images, dividers. It is paragraph spacing on the block's first and
+  last line, except tables: `NSTextTable` honours only a TOP margin
+  (a bottom margin is ignored on the table and on its cells —
+  measured), so the space under a table is added to the paragraph
+  after it in `restyleParagraph`. Images and dividers are drawn
+  measured up from the line's bottom, since AppKit drops the spacing
+  above a document's first paragraph. The shared web page does not
+  follow this setting.
+  **Boxed blocks pad evenly (code, raw, callout).** The box's top and
+  bottom are measured from the TEXT (first line's ascender, last
+  line's descender, `boxSpan`) plus `DocStyle.boxPad` — never from the
+  line rect, whose line-height stretch sits above the glyphs and made
+  the bottom look fatter. The room comes from real paragraph spacing
+  on the box's first and last line (`paragraphStyle(kind:first:last:)`,
+  `groupEdges`), so `restyle` also restyles one paragraph either side
+  of an edit. **Table handles:** hovering a table draws an add-row bar
+  under it and an add-column bar beside it, and lights the column
+  border under the pointer (`tablePart`, `drawTableHandles`); dragging
+  a border resizes (`dragColumnBorder` shows a guide, commits on
+  mouse-up). Widths live on the cells' column spec (`DocColumn`,
+  "n200" = 20%) and are saved as the delimiter row's DASH COUNTS, one
+  dash per 2%, snapped so a save and reload is stable; equal dash
+  counts mean equal columns.
+  **Block grip.** Hovering a block shows six dots in the left margin
+  (`blockHover`, `drawBlockHandle`); dragging them moves the block,
+  with an accent line at the landing boundary; a plain click selects
+  it. A "block" is `blockRange`: a whole table, a whole code block or
+  callout, a list item plus the items nested under it, else one
+  paragraph. `moveBlock` is one `replaceCharacters` over the span
+  between source and destination, keeping two invariants: every
+  paragraph but the document's last ends in its own newline, and a
+  table at the end keeps a paragraph under it. **NSTextView CLIPS
+  `draw(_:)` to the text container** (proven: clip box = the column),
+  so the grip and the add-column bar, which live in the margins, drew
+  nothing while their hit-testing worked. All handles paint from
+  `DocHandleOverlay`, a click-through subview over the whole page, and
+  hover comes from a local mouse-moved monitor (`pointerMoved`), like
+  the sidebar's. The self-test renders the view offscreen and checks
+  the grip's pixels — run it after touching handles. Reordering is vertical
+  only — Notion's side-by-side columns are NOT built (no markdown
+  form).
   Hard breaks inside a paragraph are U+2028 (⇧⏎), serialised as a
   trailing `\`. Soft-wrapped source lines join on save — editing a
   hand-wrapped file re-flows its paragraphs; that's accepted.
@@ -430,6 +545,28 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   are covered by `HOUSTON_INBOX_SELFTEST`; the automation loop itself
   (poll → schedule → escalate) is UNRUN live — it needs a GitHub repo
   with open PRs, and Cougler/houston has none.
+- **Sidebar branch rows + PR status (2026-12-04).** Under each project,
+  after its worktree rows: the repo's other local branches
+  (`SidebarEntry.branch`, `BranchSidebarRow` in `Views/BranchRows.swift`).
+  `BranchPullStore` (`Services/BranchPulls.swift`) reads branches
+  spawn-free from `.git` (loose refs + packed-refs, every 5s); the
+  DEFAULT branch is left out, and so is a branch a worktree row already
+  shows. PRs come from ONE GraphQL request a minute per repo through
+  `gh` (`GitHubAPI.pulls`: open + merged + closed by head branch, with
+  `reviewDecision` and the head's `statusCheckRollup`; shape verified
+  live), only for repos that have a branch row. The leading glyph is the
+  PR's status (`BranchPull.Status` icon + color); nested worktree rows
+  wear it too. Hover (or click) opens `PullHoverPanel`: a borderless
+  NON-ACTIVATING child window of link cards, kept open by POLLING the
+  pointer over row / cards / the strip between. Not a SwiftUI popover:
+  that takes key, the sidebar's `.activeInKeyWindow` hover stops, and
+  the popover sticks open.
+- **The approval card's "Auto" means Full access (2026-12-04).**
+  `allowAndSwitchToAuto` sets `.full`, sends Claude's live
+  `set_permission_mode bypassPermissions`, and `autoApproveIfFull`
+  answers any permission request that still arrives (the CLI may refuse
+  a live bypass on a process not spawned with it; that switch is
+  unverified live). Questions and plans still reach the user.
 - `NotifyFeed` / `NotifyStore` — "needs you" notifications off Claude Code's
   `Notification` (permission request / idle waiting) and `Stop` (turn done)
   hooks. One script dumps each hook payload to

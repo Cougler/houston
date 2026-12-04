@@ -86,6 +86,7 @@ struct MainWindowView: View {
     @ObservedObject private var share = ShareProxyStore.shared
     @ObservedObject private var relay = RelayTunnelStore.shared
     @StateObject private var git = GitStatusStore()
+    @ObservedObject private var branchPulls = BranchPullStore.shared
     @StateObject private var statusFeed = StatusLineStore()
     @StateObject private var mcp = MCPStatusStore()
     @ObservedObject private var terminals = TerminalSessionManager.shared
@@ -242,16 +243,6 @@ struct MainWindowView: View {
     @State private var sidebarRevealed = HoustonSettings.read().onboardingSeen
     /// Sidebar collapsed to the three-icon rail, persisted in settings.
     @State private var sidebarCollapsed = HoustonSettings.read().sidebarCollapsed
-    /// Whether the sidebar panel's top edge is tucked below the titlebar
-    /// strip. Expanded, the panel runs full height and slides UNDER the
-    /// strip's opaque cover; collapsing tucks the top edge down first,
-    /// then swaps to the rail — the two phases read as the panel's
-    /// top-right corner wrapping down around the traffic lights.
-    /// Tracks `sidebarCollapsed` at rest.
-    @State private var sidebarTopTucked = HoustonSettings.read().sidebarCollapsed
-    /// Cancels a staged collapse/expand phase still in flight when a newer
-    /// call lands (rapid toggling, a drag mid-choreography).
-    @State private var collapseStageSeq = 0
     /// The rail section whose popover is open, while collapsed.
     @State private var railPopover: RailSection?
     /// The rail row under the pointer — drives the INSTANT tooltip beside
@@ -271,10 +262,8 @@ struct MainWindowView: View {
     /// Past the button cluster (ends at x≈152) with breathing room before
     /// the corner; the 180pt sidebar minimum keeps the panel poking out.
     private let stripCoverWidth: CGFloat = 166
-    /// Where the tucked panel's top edge rests: 1pt ABOVE the strip
-    /// cover's bottom, so the panel stays just behind the traffic-light
-    /// plate instead of landing flush — no seam, and the collapsed state
-    /// reads as emerging from under it.
+    /// The inset that keeps both columns' content clear of the titlebar
+    /// plate. The panels themselves run full height behind it.
     private var sidebarTuckTop: CGFloat { stripCoverHeight - 1 }
 
     @Environment(\.colorScheme) private var systemScheme
@@ -392,15 +381,27 @@ struct MainWindowView: View {
         // whole UI collapsed into a band floating in dead space. A hand-drawn
         // divider is also the point — we own the layout.
         HStack(spacing: 0) {
-            if sidebarCollapsed {
-                railColumn
-                    .frame(width: sidebarRevealed ? railWidth : 0)
-                    .clipped()
-            } else {
-                sidebarColumn
-                    .frame(width: sidebarRevealed ? sidebarWidth : 0)
-                    .clipped()
+            // ONE slot whose width animates, clipping whichever column is
+            // in it (2026-12-04). The columns keep their full width and
+            // cross-fade inside. Framing each branch on its own left the
+            // outgoing sidebar fading at FULL width under the content
+            // sliding over it — wherever the detail doesn't paint (the
+            // chat's header zone) it showed through as a bar at the top.
+            // Fixed-width columns also mean the table isn't re-laid out
+            // on every frame of the slide.
+            ZStack(alignment: .topLeading) {
+                if sidebarCollapsed {
+                    railColumn.frame(width: railWidth)
+                } else {
+                    sidebarColumn.frame(width: sidebarWidth)
+                }
             }
+            .frame(
+                width: sidebarRevealed
+                    ? (sidebarCollapsed ? railWidth : sidebarWidth) : 0,
+                alignment: .leading
+            )
+            .clipped()
             // One divider for both states, outside the branch so its view —
             // and any drag mid-flight through a collapse/expand — survives
             // the swap.
@@ -446,6 +447,7 @@ struct MainWindowView: View {
             share.start()
             git.start()
             git.watchRows(gitWatchSet)
+            branchPulls.watch(store.pinnedProjects)
             statusFeed.start()
             notify.start()
             tracked.start()
@@ -813,17 +815,14 @@ struct MainWindowView: View {
 
     // MARK: - Sidebar column
 
-    /// The panel silhouette both sidebar states share: flush left, and a
-    /// rounded top-trailing corner ONLY at full height — tucked (mid-
-    /// collapse, or the rail), the top edge hides behind the strip cover
-    /// and a curve there would poke out square-less. Driven by the same
-    /// tucked flag as the paddings, so the radius tweens inside the same
-    /// spring.
+    /// The panel silhouette both sidebar states share: flush left, full
+    /// height, with a rounded top-trailing corner. The rail's corner sits
+    /// behind the titlebar plate, which is wider than the rail.
     private var sidebarPanelShape: UnevenRoundedRectangle {
         UnevenRoundedRectangle(
             topLeadingRadius: 0, bottomLeadingRadius: 0,
             bottomTrailingRadius: 0,
-            topTrailingRadius: sidebarTopTucked ? 0 : 24
+            topTrailingRadius: 24
         )
     }
 
@@ -831,8 +830,7 @@ struct MainWindowView: View {
         VStack(spacing: 0) {
             // No titlebar strip inside the panel — expanded, the panel runs
             // full height and slides under the strip's opaque cover (see
-            // `collapseToggleLayer`); tucked, it starts below the traffic
-            // lights. The collapse control lives in the fixed
+            // `collapseToggleLayer`). The collapse control lives in the fixed
             // `collapseToggleLayer`, up in the strip, and holds its spot
             // when the column collapses.
             // The Houston wordmark crowns the panel — template-tinted so
@@ -854,6 +852,7 @@ struct MainWindowView: View {
                 // type-checker over its expression limit.
                 .onChange(of: store.pinnedProjects) { _, paths in
                     chatIndex.refreshAll(paths)
+                    branchPulls.watch(paths)
                 }
             SidebarTable(
                 entries: entries,
@@ -896,12 +895,10 @@ struct MainWindowView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             sidebarFooter
         }
-        // The two paddings trade the same inset across the surface modifier,
-        // so content holds its absolute position while only the panel's top
-        // edge moves between full height (expanded) and tucked (collapsing).
-        .padding(.top, sidebarTopTucked ? 0 : sidebarTuckTop)
+        // Content starts below the titlebar plate; the panel behind it
+        // runs to the window's top.
+        .padding(.top, sidebarTuckTop)
         .modifier(SidebarSurface(shape: sidebarPanelShape, seamless: inTerminalView))
-        .padding(.top, sidebarTopTucked ? sidebarTuckTop : 0)
     }
 
     // MARK: - Collapsed rail
@@ -1001,8 +998,12 @@ struct MainWindowView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .modifier(SidebarSurface(shape: sidebarPanelShape, seamless: inTerminalView))
+        // Full height like the expanded panel (2026-12-04): the rail's
+        // top runs BEHIND the titlebar plate, which is wider than the
+        // rail, so its rounded corner never shows below the notch. The
+        // inset keeps the buttons where they were.
         .padding(.top, sidebarTuckTop)
+        .modifier(SidebarSurface(shape: sidebarPanelShape, seamless: inTerminalView))
     }
 
     private func railButton(_ section: RailSection) -> some View {
@@ -2063,62 +2064,32 @@ struct MainWindowView: View {
         }
     }
 
-    /// Two-phase choreography (2026-09-16): collapsing tucks the panel's
-    /// top edge down under the strip cover FIRST, then after a beat swaps
-    /// to the rail — the top-right corner drops past the traffic lights,
-    /// then slides left, reading as the edge wrapping around them.
-    /// Expanding runs the phases in reverse. `staged: false` (the divider
-    /// drag) does both at once — a delayed width swap mid-drag would fight
-    /// the gesture's origin rebasing.
+    /// Collapse to the rail or expand back, as one eased slide.
+    /// `staged: false` (the divider drag) is the quicker variant that
+    /// sets both flags at once — a delayed flag mid-drag would fight the
+    /// gesture's origin rebasing.
     private func setSidebarCollapsed(_ collapsed: Bool, staged: Bool = true) {
-        guard collapsed != sidebarCollapsed || collapsed != sidebarTopTucked
-        else { return }
+        guard collapsed != sidebarCollapsed else { return }
         railPopover = nil
         serversPopoverShown = false
         popoverServerID = nil
-        collapseStageSeq += 1
-        let seq = collapseStageSeq
         updateSettings { $0.sidebarCollapsed = collapsed }
         guard staged else {
             withAnimation(.easeOut(duration: 0.15)) {
-                sidebarTopTucked = collapsed
                 sidebarCollapsed = collapsed
             }
             return
         }
-        // Down THEN left (2026-09-23), with a soft handoff: the second
-        // phase starts as the first is settling (~75% through, in its
-        // spring tail), not 0.1s in — early overlap read as one skewed
-        // diagonal, a hard stop read as two mechanical steps. Low bounce
-        // so the tail doesn't wobble under the handoff.
-        if collapsed {
-            withAnimation(.spring(duration: 0.32, bounce: 0.06)) {
-                sidebarTopTucked = true
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.24) {
-                guard seq == collapseStageSeq else { return }
-                withAnimation(.spring(duration: 0.36, bounce: 0.06)) {
-                    sidebarCollapsed = true
-                }
-            }
-        } else {
-            // Reverse: right (width) first, the top pops up as it settles.
-            withAnimation(.spring(duration: 0.36, bounce: 0.06)) {
-                sidebarCollapsed = false
-            }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.27) {
-                guard seq == collapseStageSeq else { return }
-                withAnimation(.spring(duration: 0.32, bounce: 0.06)) {
-                    sidebarTopTucked = false
-                }
-            }
+        // One ease, no tuck-first step (2026-12-04; the down-then-left
+        // choreography is gone at Aaron's request). Both the panel and
+        // the rail run full height behind the titlebar plate.
+        withAnimation(.easeInOut(duration: 0.28)) {
+            sidebarCollapsed = collapsed
         }
     }
 
     private func toggleSidebarCollapse() {
-        // Both-at-rest is the only true "collapsed"; mid-choreography a
-        // second toggle re-runs the collapse rather than guessing intent.
-        setSidebarCollapsed(!(sidebarCollapsed && sidebarTopTucked))
+        setSidebarCollapsed(!sidebarCollapsed)
     }
 
     /// Select from a rail popover: dismiss first, then route through the
@@ -2455,9 +2426,46 @@ struct MainWindowView: View {
     /// with the first-launch onboarding takeover above everything.
     private var modalLayer: some View {
         ZStack {
+            documentDialogLayer
             capsuleDialogLayer
             providerKeyDialogLayer
             onboardingLayer
+        }
+    }
+
+    /// A document opens as a dialog over the whole app: a dimmed scrim
+    /// (click-away or Esc closes — edits autosave), and a rounded page
+    /// 95% of the window tall, 95% wide up to 960pt.
+    @ViewBuilder
+    private var documentDialogLayer: some View {
+        if let docTarget {
+            GeometryReader { geo in
+                ZStack {
+                    Color.black.opacity(0.5)
+                        .contentShape(Rectangle())
+                        .onTapGesture { closeDocument() }
+                    DocumentEditorView(
+                        path: docTarget,
+                        subtitle: documentSubtitle(docTarget),
+                        onRename: { renameDocument(docTarget, to: $0) },
+                        onClose: { closeDocument() }
+                    )
+                    .id(docTarget)
+                    .frame(
+                        width: min(geo.size.width * 0.95, 960),
+                        height: geo.size.height * 0.95
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 14)
+                            .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                    )
+                    .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+                    .onExitCommand { closeDocument() }
+                }
+                .frame(width: geo.size.width, height: geo.size.height)
+            }
+            .transition(.opacity)
         }
     }
 
@@ -3612,17 +3620,6 @@ struct MainWindowView: View {
                     )
                     .id(inboxTarget)
                 }
-            } else if let docTarget {
-                VStack(spacing: 0) {
-                    chatHeaderBar(chatTarget.path)
-                    DocumentEditorView(
-                        path: docTarget,
-                        subtitle: documentSubtitle(docTarget),
-                        onRename: { renameDocument(docTarget, to: $0) },
-                        onClose: { closeDocument() }
-                    )
-                    .id(docTarget)
-                }
             } else {
                 VStack(spacing: 0) {
                     chatHeaderBar(chatTarget.path)
@@ -3791,12 +3788,20 @@ struct MainWindowView: View {
         out.append(.header("Projects"))
         let starred = store.pinnedProjects.filter { settings.starredProjects.contains($0) }
         let rest = store.pinnedProjects.filter { !settings.starredProjects.contains($0) }
-        // A project's worktrees nest right under it, named by branch.
+        // A project's worktrees nest right under it, named by branch,
+        // then its other local branches (2026-12-04) — the default branch
+        // is left out, and so is a branch a worktree row already shows.
         func appendProject(_ path: String) {
             out.append(.folder(path: path, name: name(of: path)))
+            var shownBranches = Set<String>()
             for tree in git.worktrees[path] ?? []
             where !store.pinnedProjects.contains(tree.path) {
                 out.append(.folder(path: tree.path, name: tree.label))
+                if let branch = tree.branch { shownBranches.insert(branch) }
+            }
+            for branch in branchPulls.listings[path]?.branches ?? []
+            where !shownBranches.contains(branch) {
+                out.append(.branch(repo: path, name: branch))
             }
         }
         for path in starred { appendProject(path) }
@@ -3811,6 +3816,20 @@ struct MainWindowView: View {
     /// added as a project of its own stays a plain row).
     private func isNestedWorktree(_ path: String) -> Bool {
         !store.pinnedProjects.contains(path) && git.mainRepo(of: path) != nil
+    }
+
+    /// Pull requests behind a nested worktree row's branch.
+    private func worktreePulls(_ path: String) -> [BranchPull] {
+        guard !store.pinnedProjects.contains(path),
+              let repo = git.mainRepo(of: path),
+              let branch = git.worktrees[repo]?.first(where: { $0.path == path })?.branch
+        else { return [] }
+        return branchPulls.pulls(project: repo, branch: branch)
+    }
+
+    /// What a row's glyph and cards render, for its content key.
+    private func pullKey(_ pulls: [BranchPull]) -> String {
+        pulls.map { "\($0.number)\($0.status.rawValue)" }.joined(separator: ",")
     }
 
     private func isStarred(_ path: String) -> Bool {
@@ -4978,13 +4997,10 @@ struct MainWindowView: View {
     private func openDocument(_ path: String) {
         let project = DocumentStore.project(of: path)
             ?? chatTarget?.path ?? selection?.projectPath
-        guard let project else { return }
-        if chatTarget?.path != project {
-            chatTarget = ChatTarget(path: project, sessionFile: nil)
-        }
-        detailShowsTerminal = false
-        inboxTarget = nil
-        docTarget = path
+        guard project != nil else { return }
+        // A dialog over whatever is showing — the chat, terminal or
+        // inbox page underneath stays exactly as it was.
+        withAnimation(.easeOut(duration: 0.15)) { docTarget = path }
     }
 
     private func newDocument(in dir: String) {
@@ -4993,12 +5009,13 @@ struct MainWindowView: View {
     }
 
     private func closeDocument() {
-        docTarget = nil
-        inboxTarget = nil
+        withAnimation(.easeOut(duration: 0.15)) { docTarget = nil }
     }
 
     private func renameDocument(_ path: String, to title: String) {
         guard let moved = documents.rename(path, to: title) else { return }
+        // A shared document keeps its link through a rename.
+        DocShareStore.shared.moved(from: path, to: moved)
         if docTarget == path { docTarget = moved }
     }
 
@@ -5367,6 +5384,8 @@ struct MainWindowView: View {
         case .divider:
             // A hairline with a little air either side.
             return 11
+        case .branch:
+            return 26
         case let .action(key, _):
             // "New" stands in for the first terminal row — same height as one
             // (28pt), so the sections below don't jump when it's swapped out.
@@ -5441,14 +5460,15 @@ struct MainWindowView: View {
                 $0.projectPath == path && $0.phase != .idle
             }
             let nested = isNestedWorktree(path)
+            let pulls = nested ? worktreePulls(path) : []
             HStack(spacing: 9) {
                 // Every project wears an icon (2026-09-17): its own
                 // favicon/app icon when it ships one, the generic project
                 // glyph otherwise. A worktree wears the branch glyph.
                 ZStack {
                     if nested {
-                        LucideIcon("git-branch", size: 13)
-                            .foregroundStyle(Theme.textSecondary)
+                        // The branch's pull request status, when it has one.
+                        PullStatusIcon(pulls: pulls)
                     } else if let logo = ProjectLogoCache.logo(for: path) {
                         Image(nsImage: logo)
                             .resizable()
@@ -5498,7 +5518,16 @@ struct MainWindowView: View {
             // chrome), not as a gap between rows.
             .padding(.vertical, 2)
             .modifier(RowChrome(hovered: hovered, selected: chatOpen))
+            .modifier(PullHover(hovered: hovered, pulls: pulls))
             .onTapGesture { openProjectChats(path) }
+
+        case let .branch(repo, branch):
+            BranchSidebarRow(
+                name: branch,
+                current: branchPulls.listings[repo]?.current == branch,
+                pulls: branchPulls.pulls(project: repo, branch: branch),
+                hovered: hovered
+            )
 
         case let .row(id, title):
             switch id {
@@ -5562,7 +5591,11 @@ struct MainWindowView: View {
                 $0.projectPath == path && $0.phase != .idle
             }
             return "f:\(folderName)|\(busy ? "w" : "-")|\(isNestedWorktree(path) ? "n" : "-")"
-                + "|\(chatOpen ? "o" : "-")|\(hovered ? "h" : "-")"
+                + "|\(chatOpen ? "o" : "-")|\(hovered ? "h" : "-")|\(pullKey(worktreePulls(path)))"
+        case let .branch(repo, branch):
+            let current = branchPulls.listings[repo]?.current == branch
+            return "b:\(branch)|\(current ? "c" : "-")|\(hovered ? "h" : "-")"
+                + "|\(pullKey(branchPulls.pulls(project: repo, branch: branch)))"
         case let .row(id, title):
             // Only what the row RENDERS rides in the key — folding in
             // agent labels and git status re-hosted rows whose pixels
@@ -5595,6 +5628,20 @@ struct MainWindowView: View {
     // MARK: - Context menus
 
     private func menu(for entry: SidebarEntry) -> NSMenu? {
+        if case let .branch(repo, branch) = entry {
+            let menu = NSMenu()
+            for pull in branchPulls.pulls(project: repo, branch: branch).prefix(6) {
+                menu.addItem(ClosureMenuItem("Open Pull Request #\(pull.number)") {
+                    Actions.openExternal(pull.url)
+                })
+            }
+            if menu.items.count > 0 { menu.addItem(.separator()) }
+            menu.addItem(ClosureMenuItem("Copy Branch Name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(branch, forType: .string)
+            })
+            return menu
+        }
         if case let .folder(path, _) = entry {
             let menu = NSMenu()
             // Any directory can host a shell — a folder-of-folders group
@@ -6628,7 +6675,7 @@ struct MenuAnchorReader: NSViewRepresentable {
 /// selection styling would only cover half of it — `NSTableView` has no hover
 /// concept at all — and drawing the two in different layers is exactly what
 /// produced mismatched, doubled highlights before. One place, one geometry.
-private struct RowChrome: ViewModifier {
+struct RowChrome: ViewModifier {
     let hovered: Bool
     let selected: Bool
 

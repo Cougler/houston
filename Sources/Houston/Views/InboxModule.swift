@@ -491,9 +491,7 @@ private struct ReviewRunningRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 10) {
-                LiquidThinkingView()
-                    .frame(width: 28, height: 28)
-                    .accessibilityHidden(true)
+                OrbitIndicator(size: 28)
                 TimelineView(.periodic(from: live.startedAt, by: 1)) { context in
                     HStack(spacing: 6) {
                         Text(live.activity + "…")

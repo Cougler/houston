@@ -20,6 +20,9 @@ enum SidebarEntry: Identifiable, Hashable {
     /// A hairline between groups inside one section (pinned projects
     /// above the rest). Inert: no hover, no click, no selection.
     case divider(String)
+    /// A local branch nested under its project (`repo` is the project's
+    /// path). Like a folder: hoverable and clickable, never *selected*.
+    case branch(repo: String, name: String)
 
     var id: String {
         switch self {
@@ -27,6 +30,7 @@ enum SidebarEntry: Identifiable, Hashable {
         case let .folder(path, _): "folder:\(path)"
         case let .action(key, _): "action:\(key)"
         case let .divider(key): "divider:\(key)"
+        case let .branch(repo, name): "branch:\(repo):\(name)"
         case let .row(id, _):
             switch id {
             case let .project(path): "project:\(path)"

@@ -526,9 +526,9 @@ private struct ThreadLiveSection: View {
                     )
                 }
                 if session.running {
-                    // The main live turn's indicator, shared: the liquid
-                    // blob plus the running step in words.
-                    TurnActivityRow(session: session, blobSize: 44)
+                    // The main live turn's indicator, shared: the orbiting
+                    // solar system plus the running step in words.
+                    TurnActivityRow(session: session, indicatorSize: 26)
                 }
             }
         }

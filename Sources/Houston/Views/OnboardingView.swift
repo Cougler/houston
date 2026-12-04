@@ -1003,7 +1003,7 @@ private struct ProjectsVignette: View {
         .transition(.opacity)
     }
 
-    /// The composer's resting bar — its mode chip flips to Auto edits
+    /// The composer's resting bar — its mode chip flips to Full access
     /// once the approval's Auto is taken.
     private var composer: some View {
         HStack(spacing: 8) {
@@ -1011,7 +1011,7 @@ private struct ProjectsVignette: View {
             Spacer(minLength: 0)
             HStack(spacing: 4) {
                 if phase == 8 { LucideIcon("zap", size: 10) }
-                Text(phase == 8 ? "Auto edits" : "Ask first").font(.system(size: 10.5, weight: .medium))
+                Text(phase == 8 ? "Full access (Auto)" : "Ask first").font(.system(size: 10.5, weight: .medium))
             }
             .foregroundStyle(phase == 8 ? Theme.link : Theme.textSecondary)
             Circle().fill(Theme.ctaFill).frame(width: 22, height: 22)

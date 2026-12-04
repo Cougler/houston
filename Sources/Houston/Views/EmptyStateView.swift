@@ -174,6 +174,10 @@ struct NightSky: View {
 /// orbit rings, each turning at its own (slow) period so the arrangement
 /// never repeats. Sizes and spacing are legibility-first, not to scale —
 /// a true-scale drawing is mostly empty space and four invisible dots.
+///
+/// Deliberately plain (2026-12-04): every body is a flat dot in its own
+/// color — no bands, rings, haze or moon. The same drawing, shrunk to
+/// four planets, is the chat's activity indicator (`OrbitIndicator`).
 struct SolarSystem: View {
 
     struct Planet: Identifiable {
@@ -186,141 +190,99 @@ struct SolarSystem: View {
         let period: Double
         /// Fixed scatter so the planets don't start in a line.
         let startAngle: Double
-        var bands: [Color] = []
-        var ring: Color? = nil
-        var atmosphere: Color? = nil
-        var hasMoon = false
     }
+
+    static let sunColor = Color(hex: 0xF5B546)
 
     static let planets: [Planet] = [
         Planet(name: "Mercury", color: Color(hex: 0xA8A29E), size: 4, orbit: 44, period: 26, startAngle: 40),
-        Planet(name: "Venus", color: Color(hex: 0xE8C98E), size: 6, orbit: 62, period: 42, startAngle: 190,
-               atmosphere: Color(hex: 0xF3DDB0)),
-        Planet(name: "Earth", color: Color(hex: 0x3F86D9), size: 6.5, orbit: 82, period: 60, startAngle: 305,
-               atmosphere: Color(hex: 0x7FB8FF), hasMoon: true),
+        Planet(name: "Venus", color: Color(hex: 0xE8C98E), size: 6, orbit: 62, period: 42, startAngle: 190),
+        Planet(name: "Earth", color: Color(hex: 0x3F86D9), size: 6.5, orbit: 82, period: 60, startAngle: 305),
         Planet(name: "Mars", color: Color(hex: 0xD2613A), size: 5, orbit: 102, period: 84, startAngle: 120),
-        Planet(name: "Jupiter", color: Color(hex: 0xC98F4C), size: 14, orbit: 130, period: 130, startAngle: 250,
-               bands: [0xE6CBA0, 0xC98F4C, 0xEAD7B5, 0xB0703E, 0xE3C39A, 0xC98F4C, 0xE6CBA0]
-                   .map { Color(hex: $0) }),
-        Planet(name: "Saturn", color: Color(hex: 0xDCC48A), size: 12, orbit: 158, period: 180, startAngle: 15,
-               bands: [0xE8D6A6, 0xD4B676, 0xE8D6A6, 0xC9A968, 0xE8D6A6].map { Color(hex: $0) },
-               ring: Color(hex: 0xD9C27E)),
-        Planet(name: "Uranus", color: Color(hex: 0x8FD3D9), size: 8.5, orbit: 184, period: 240, startAngle: 150,
-               atmosphere: Color(hex: 0x8FD3D9)),
-        Planet(name: "Neptune", color: Color(hex: 0x4F6AE0), size: 8, orbit: 208, period: 300, startAngle: 80,
-               atmosphere: Color(hex: 0x5069D9)),
+        Planet(name: "Jupiter", color: Color(hex: 0xC98F4C), size: 14, orbit: 130, period: 130, startAngle: 250),
+        Planet(name: "Saturn", color: Color(hex: 0xDCC48A), size: 12, orbit: 158, period: 180, startAngle: 15),
+        Planet(name: "Uranus", color: Color(hex: 0x8FD3D9), size: 8.5, orbit: 184, period: 240, startAngle: 150),
+        Planet(name: "Neptune", color: Color(hex: 0x4F6AE0), size: 8, orbit: 208, period: 300, startAngle: 80),
     ]
 
     var body: some View {
+        OrbitSystem(planets: Self.planets, sunSize: 26, ringWidth: 1, named: true)
+            .frame(width: 430, height: 430)
+    }
+}
+
+/// The activity indicator: the empty state's solar system at icon size —
+/// sun, four planets, quick orbits. Plain SwiftUI.
+struct OrbitIndicator: View {
+    var size: CGFloat = 30
+
+    private var planets: [SolarSystem.Planet] {
+        let r = size / 2
+        // Dot sizes hold a readable floor at the smallest sizes.
+        func dot(_ fraction: CGFloat) -> CGFloat { max(2, size * fraction) }
+        return [
+            .init(name: "Mercury", color: Color(hex: 0xA8A29E), size: dot(0.07),
+                  orbit: r * 0.34, period: 1.6, startAngle: 40),
+            .init(name: "Earth", color: Color(hex: 0x3F86D9), size: dot(0.09),
+                  orbit: r * 0.54, period: 2.7, startAngle: 190),
+            .init(name: "Mars", color: Color(hex: 0xD2613A), size: dot(0.08),
+                  orbit: r * 0.74, period: 4.1, startAngle: 305),
+            .init(name: "Jupiter", color: Color(hex: 0xC98F4C), size: dot(0.12),
+                  orbit: r * 0.93, period: 6.2, startAngle: 120),
+        ]
+    }
+
+    var body: some View {
+        OrbitSystem(planets: planets, sunSize: max(4, size * 0.17), ringWidth: 0.75, named: false)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Orbit rings, a sun, and one dot per planet — shared by the full
+/// system and the indicator.
+private struct OrbitSystem: View {
+    let planets: [SolarSystem.Planet]
+    let sunSize: CGFloat
+    let ringWidth: CGFloat
+    /// Hover tooltips with the planets' names (the full system only).
+    let named: Bool
+
+    var body: some View {
         ZStack {
-            // Orbit rings.
-            ForEach(Self.planets) { planet in
+            ForEach(planets) { planet in
                 Circle()
-                    .stroke(Theme.orbitRing, lineWidth: 1)
+                    .stroke(Theme.orbitRing, lineWidth: ringWidth)
                     .frame(width: planet.orbit * 2, height: planet.orbit * 2)
             }
-
-            Sun()
-
-            ForEach(Self.planets) { planet in
-                OrbitingPlanet(planet: planet)
-            }
-        }
-        .frame(width: 430, height: 430)
-    }
-}
-
-/// A hot core under a slowly breathing corona.
-private struct Sun: View {
-    @State private var breathe = false
-
-    var body: some View {
-        ZStack {
             Circle()
-                .fill(RadialGradient(
-                    colors: [Color(hex: 0xF5B546).opacity(0.3), .clear],
-                    center: .center,
-                    startRadius: 8,
-                    endRadius: 64
-                ))
-                .frame(width: 128, height: 128)
-                .scaleEffect(breathe ? 1.06 : 0.94)
-            Circle()
-                .fill(Color(hex: 0xF0A63A).opacity(0.5))
-                .frame(width: 42, height: 42)
-                .blur(radius: 9)
-            Circle()
-                .fill(RadialGradient(
-                    stops: [
-                        .init(color: Color(hex: 0xFFF6DC), location: 0),
-                        .init(color: Color(hex: 0xFFD98A), location: 0.4),
-                        .init(color: Color(hex: 0xF2A43A), location: 0.8),
-                        .init(color: Color(hex: 0xE0802E), location: 1),
-                    ],
-                    center: UnitPoint(x: 0.44, y: 0.42),
-                    startRadius: 0,
-                    endRadius: 15
-                ))
-                .frame(width: 28, height: 28)
-        }
-        .allowsHitTesting(false)
-        .onAppear {
-            DispatchQueue.main.async {
-                withAnimation(.easeInOut(duration: 3.5).repeatForever(autoreverses: true)) {
-                    breathe = true
-                }
+                .fill(SolarSystem.sunColor)
+                .frame(width: sunSize, height: sunSize)
+                .allowsHitTesting(false)
+            ForEach(planets) { planet in
+                OrbitingPlanet(planet: planet, named: named)
             }
         }
     }
 }
 
-/// One planet riding its orbit: the offset-then-rotate trick swings the body
-/// around the system's center; linear and forever, at the planet's period.
-/// The rotated frame keeps the sun on local -x, so the lit face always
-/// points at it; bands and ring counter-rotate to hold their tilt.
+/// One planet riding its orbit: the offset-then-rotate trick swings the
+/// dot around the system's center; linear and forever, at its period.
 private struct OrbitingPlanet: View {
     let planet: SolarSystem.Planet
-    @State private var angle: Double = 0
-
-    private var turn: Angle { .degrees(planet.startAngle + angle) }
-
-    var body: some View {
-        PlanetSphere(
-            color: planet.color,
-            size: planet.size,
-            bands: planet.bands,
-            ring: planet.ring,
-            atmosphere: planet.atmosphere,
-            lightFrom: .degrees(180),
-            surfaceTurn: .zero - turn
-        )
-        .overlay { if planet.hasMoon { Moon(distance: planet.size / 2 + 4) } }
-        .help(planet.name)
-        .offset(x: planet.orbit)
-        .rotationEffect(turn)
-        .onAppear {
-            DispatchQueue.main.async {
-                withAnimation(.linear(duration: planet.period).repeatForever(autoreverses: false)) {
-                    angle = 360
-                }
-            }
-        }
-    }
-}
-
-private struct Moon: View {
-    let distance: CGFloat
+    let named: Bool
     @State private var angle: Double = 0
 
     var body: some View {
         Circle()
-            .fill(Color(hex: 0xC9CDD3))
-            .frame(width: 1.8, height: 1.8)
-            .offset(x: distance)
-            .rotationEffect(.degrees(angle))
+            .fill(planet.color)
+            .frame(width: planet.size, height: planet.size)
+            .help(named ? planet.name : "")
+            .offset(x: planet.orbit)
+            .rotationEffect(.degrees(planet.startAngle + angle))
             .onAppear {
                 DispatchQueue.main.async {
-                    withAnimation(.linear(duration: 7).repeatForever(autoreverses: false)) {
+                    withAnimation(.linear(duration: planet.period).repeatForever(autoreverses: false)) {
                         angle = 360
                     }
                 }
@@ -329,8 +291,8 @@ private struct Moon: View {
 }
 
 /// A small lit planet: base color, optional cloud bands, ring, and haze,
-/// shaded so the lit face points at `lightFrom`. Shared by the solar
-/// system and the onboarding's parallax sky.
+/// shaded so the lit face points at `lightFrom`. Used by the onboarding's
+/// parallax sky only — the solar system's planets are flat dots.
 struct PlanetSphere: View {
     let color: Color
     let size: CGFloat

@@ -550,17 +550,20 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     /// permission mode Houston drives (the ACP agents own theirs).
     var canSwitchToAuto: Bool { harness == .claude || harness == .codex }
 
-    /// The approval card's "Auto": allow this request AND move the chat to
-    /// Auto edits from here on. Claude flips the LIVE process with the
-    /// `set_permission_mode` control request (in the CLI's own control
-    /// schema), so the rest of this turn stops asking, and the spawn key
-    /// follows so the next send doesn't respawn over it. Codex takes the
-    /// mode per turn, so it lands on the next send. Either way the new
-    /// mode is remembered for the chat and broadcast to its composer.
+    /// The approval card's "Auto": allow this request AND give the chat
+    /// Full access — nothing asks again (2026-12-04; it used to stop at
+    /// Auto edits, which still asked for commands). Three layers, because
+    /// no single one is guaranteed: Claude's LIVE process gets the
+    /// `set_permission_mode` control request (the CLI may refuse bypass
+    /// on a process not spawned with it); `autoApproveIfFull` answers
+    /// any permission request that still arrives, for either harness;
+    /// and the remembered mode makes the next spawn / codex turn start
+    /// in Full access. Questions and plans are not permissions — they
+    /// still reach the user.
     func allowAndSwitchToAuto(_ request: ApprovalRequest) {
         respond(to: request, allow: true)
-        guard var model = lastModel, model.permission != .edits else { return }
-        model.permission = .edits
+        guard var model = lastModel, model.permission != .full else { return }
+        model.permission = .full
         lastModel = model
         if let modelMemoryKey { ChatModelChoice.remember(model, for: modelMemoryKey) }
         if harness == .claude, transport?.isRunning == true {
@@ -568,14 +571,23 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             transport?.write([
                 "type": "control_request",
                 "request_id": "houston-\(controlCounter)",
-                "request": ["subtype": "set_permission_mode", "mode": "acceptEdits"],
+                "request": ["subtype": "set_permission_mode", "mode": "bypassPermissions"],
             ])
             claudeModelKey = Self.claudeKey(model)
         }
         NotificationCenter.default.post(
             name: .houstonChatPermissionChanged, object: self,
-            userInfo: ["mode": ChatPermissionMode.edits.rawValue]
+            userInfo: ["mode": ChatPermissionMode.full.rawValue]
         )
+    }
+
+    /// In Full access a permission request is answered the moment it
+    /// arrives — the card never shows. Called right after `approval` is
+    /// set by the harnesses whose mode Houston drives.
+    private func autoApproveIfFull() {
+        guard canSwitchToAuto, lastModel?.permission == .full,
+              let request = approval, request.kind == .permission else { return }
+        respond(to: request, allow: true)
     }
 
     /// Answer an AskUserQuestion: the picks per question (labels, several
@@ -1057,6 +1069,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                     call: call,
                     codexIDRaw: nil
                 )
+                autoApproveIfFull()
             } else {
                 // Unknown control traffic must not hang the CLI.
                 transport?.write([
@@ -1406,6 +1419,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 claudeInputJSON: nil,
                 codexIDRaw: idRaw
             )
+            autoApproveIfFull()
         case "item/fileChange/requestApproval":
             approval = ApprovalRequest(
                 id: idRaw,
@@ -1414,6 +1428,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 claudeInputJSON: nil,
                 codexIDRaw: idRaw
             )
+            autoApproveIfFull()
         default:
             transport?.writeRaw(
                 #"{"jsonrpc":"2.0","id":\#(idRaw),"error":{"code":-32601,"message":"unsupported in Houston"}}"#

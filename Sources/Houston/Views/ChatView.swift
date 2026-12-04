@@ -16,8 +16,8 @@ enum ChatPermissionMode: String, CaseIterable, Hashable {
     var label: String {
         switch self {
         case .ask: "Ask first"
-        case .edits: "Auto edits"
-        case .full: "Full access"
+        case .edits: "Allow edits"
+        case .full: "Full access (Auto)"
         }
     }
 
@@ -759,8 +759,7 @@ struct ChatBrowserView: View {
                     .onDisappear { removeContextMonitor() }
                 }
             } else {
-                LiquidThinkingView()
-                    .frame(width: 96, height: 96)
+                OrbitIndicator(size: 72)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                 transcriptComposer(ref)
             }
@@ -1763,7 +1762,7 @@ private struct LiveTurnView: View {
             }
             if session.running || session.hasBackgroundAgent || session.turnImminent {
                 // Stop lives in the composer (the send button's slot).
-                // The liquid-chrome blob is THE activity indicator — no
+                // The orbiting solar system is THE activity indicator — no
                 // spinner anywhere in a turn. Thinking adds the CLI's live
                 // token estimate (the terminal's "Thinking… 7.8k tokens");
                 // a long think used to read as a hang here.
@@ -1773,7 +1772,7 @@ private struct LiveTurnView: View {
                 TurnActivityRow(session: session)
             } else if !session.backgroundTasks.isEmpty {
                 // A background shell (a build, a dev server) outliving the
-                // turn: a quiet line, not the blob — it can run for hours,
+                // turn: a quiet line, not the indicator — it can run for hours,
                 // and Claude picks the chat back up itself when it ends.
                 let count = session.backgroundTasks.count
                 Text(count == 1
@@ -1876,7 +1875,7 @@ private struct LiveTurnView: View {
     }
 }
 
-/// The live turn's activity row: the liquid-chrome blob (THE activity
+/// The live turn's activity row: the orbiting solar system (THE activity
 /// indicator — no spinner anywhere in a turn) plus what the agent is
 /// doing in plain words. ONE implementation for the main transcript and
 /// the thread panel: the panel had its own copy that still said a bare
@@ -1888,7 +1887,7 @@ private struct LiveTurnView: View {
 /// bare transcript there read as "done" (2026-10-01).
 struct TurnActivityRow: View {
     @ObservedObject var session: ChatAgentSession
-    var blobSize: CGFloat = 56
+    var indicatorSize: CGFloat = 30
 
     /// The step's name without its sentence-ending mark, so the ellipsis
     /// the row adds doesn't follow a period.
@@ -1899,9 +1898,7 @@ struct TurnActivityRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            LiquidThinkingView()
-                .frame(width: blobSize, height: blobSize)
-                .accessibilityHidden(true)
+            OrbitIndicator(size: indicatorSize)
             Group {
                 if !session.running {
                     // Between turns: the subagent's own progress line, or
@@ -1929,9 +1926,6 @@ struct TurnActivityRow: View {
             .monospacedDigit()
             .contentTransition(.numericText())
         }
-        // Pull the blob's internal breathing room back so it sits on the
-        // row's leading edge like the spinner did.
-        .padding(.leading, -(blobSize * 0.21).rounded())
     }
 }
 
@@ -2161,7 +2155,7 @@ private struct ContextMeter: View {
 /// border, just the composer's own wash behind it. Three shapes
 /// (2026-10-21): a permission (the typed call — diff, command — with
 /// Allow / Auto / Deny; "Auto" allows this one and moves the chat to
-/// Auto edits), a question (options as buttons, multi-select, an Other
+/// Full access), a question (options as buttons, multi-select, an Other
 /// field; the picks go back as the tool's answer), and a plan (the
 /// markdown with Approve / Reject + feedback).
 struct ApprovalCard: View {
@@ -2262,8 +2256,8 @@ struct ApprovalCard: View {
                         )
                     }
                     .buttonStyle(.plain)
-                    .help("Allow, and switch this chat to \(ChatPermissionMode.edits.label): "
-                        + ChatPermissionMode.edits.detail.lowercased())
+                    .help("Allow, and switch this chat to \(ChatPermissionMode.full.label): "
+                        + "nothing asks again")
                 }
                 Button(action: onDeny) {
                     Text("Deny")

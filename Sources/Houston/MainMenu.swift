@@ -237,6 +237,7 @@ enum MainMenu {
         formatMenu.addItem(.separator())
         format("Bulleted List", "setDocBullet:", "8", [.command, .shift])
         format("Numbered List", "setDocNumbered:", "7", [.command, .shift])
+        format("To-do List", "setDocTodo:", "9", [.command, .shift])
         format("Quote", "setDocQuote:", ".", [.command, .shift])
         format("Code Block", "setDocCodeBlock:", "c", [.command, .option])
         format("Divider", "insertDocRule:", "", [])

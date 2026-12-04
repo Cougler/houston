@@ -395,13 +395,40 @@ enum GitHubAPI {
 
     // MARK: process
 
+    /// Every pull request of the repo by head branch — open, merged and
+    /// closed, the 100 most recently updated — with review decision and
+    /// the head's check rollup, in one GraphQL request (the REST listing
+    /// carries neither). Feeds the sidebar's branch rows.
+    static func pulls(_ repo: GitHubRepo) -> Result<[BranchPull], Failure> {
+        let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
+            + "pullRequests(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{"
+            + "number title url state isDraft headRefName reviewDecision "
+            + "commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}"
+        return gh([
+            "api", "graphql", "-f", "query=" + query,
+            "-f", "owner=" + repo.owner, "-f", "name=" + repo.name,
+        ]).flatMap { data in
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let repository = (root["data"] as? [String: Any])?["repository"] as? [String: Any],
+                  let nodes = (repository["pullRequests"] as? [String: Any])?["nodes"] as? [[String: Any]]
+            else {
+                return .failure(Failure(message: "Unexpected reply from GitHub.", isGHMissing: false))
+            }
+            return .success(nodes.compactMap(BranchPull.from))
+        }
+    }
+
     private static func api(_ endpoint: String) -> Result<Data, Failure> {
+        gh(["api", endpoint])
+    }
+
+    private static func gh(_ arguments: [String]) -> Result<Data, Failure> {
         guard let gh = AgentTransport.resolveBinary("gh") else {
             return .failure(Failure(message: "The GitHub CLI (gh) isn't installed.", isGHMissing: true))
         }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: gh)
-        process.arguments = ["api", endpoint]
+        process.arguments = arguments
         var env = AgentTransport.spawnEnvironment()
         env["GH_PROMPT_DISABLED"] = "1"
         env["GH_NO_UPDATE_NOTIFIER"] = "1"

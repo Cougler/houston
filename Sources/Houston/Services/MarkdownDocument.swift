@@ -33,23 +33,33 @@ enum DocBlockKind: Equatable, Sendable {
     case heading(Int)
     case bullet(depth: Int)
     case numbered(depth: Int)
+    /// A GFM task item: `- [ ] text` / `- [x] text`.
+    case todo(checked: Bool, depth: Int)
     case quote
     case code(lang: String)
     case rule
-    /// Lines the parser doesn't model (tables, HTML blocks): kept
+    /// One cell of a GFM table. Every cell is its own block (like a list
+    /// item); consecutive cells sharing `table` serialise as one table.
+    /// Row 0 is the header. `align` is "n", "l", "c" or "r" (the column's).
+    case cell(table: String, row: Int, col: Int, cols: Int, align: String)
+    /// A GitHub alert: `> [!NOTE]` + quoted text. `type` is the tag.
+    case callout(String)
+    /// A paragraph that is only `![alt](src)`.
+    case image(src: String, alt: String)
+    /// Lines the parser doesn't model (HTML blocks, malformed tables): kept
     /// verbatim, shown monospaced, written back untouched.
     case raw
 
     var isList: Bool {
         switch self {
-        case .bullet, .numbered: true
+        case .bullet, .numbered, .todo: true
         default: false
         }
     }
 
     var listDepth: Int? {
         switch self {
-        case let .bullet(depth), let .numbered(depth): depth
+        case let .bullet(depth), let .numbered(depth), let .todo(_, depth): depth
         default: nil
         }
     }
@@ -59,6 +69,7 @@ enum DocBlockKind: Equatable, Sendable {
         switch self {
         case .bullet: .bullet(depth: max(0, depth))
         case .numbered: .numbered(depth: max(0, depth))
+        case let .todo(checked, _): .todo(checked: checked, depth: max(0, depth))
         default: self
         }
     }
@@ -72,9 +83,13 @@ enum DocBlockKind: Equatable, Sendable {
         case let .heading(n): "h\(n)"
         case let .bullet(depth): "ul:\(depth)"
         case let .numbered(depth): "ol:\(depth)"
+        case let .todo(checked, depth): "td:\(checked ? 1 : 0):\(depth)"
         case .quote: "q"
         case let .code(lang): "code:" + lang
         case .rule: "hr"
+        case let .cell(table, row, col, cols, align): "tc:\(table):\(row):\(col):\(cols):\(align)"
+        case let .callout(type): "co:" + type
+        case let .image(src, alt): "img:" + src + "\u{1F}" + alt
         case .raw: "raw"
         }
     }
@@ -92,6 +107,19 @@ enum DocBlockKind: Equatable, Sendable {
                 self = .bullet(depth: d)
             } else if token.hasPrefix("ol:"), let d = Int(token.dropFirst(3)) {
                 self = .numbered(depth: d)
+            } else if token.hasPrefix("td:") {
+                let parts = token.split(separator: ":")
+                guard parts.count == 3, let d = Int(parts[2]) else { return nil }
+                self = .todo(checked: parts[1] == "1", depth: d)
+            } else if token.hasPrefix("tc:") {
+                let p = token.split(separator: ":", omittingEmptySubsequences: false)
+                guard p.count == 6, let r = Int(p[2]), let c = Int(p[3]), let n = Int(p[4]) else { return nil }
+                self = .cell(table: String(p[1]), row: r, col: c, cols: n, align: String(p[5]))
+            } else if token.hasPrefix("co:") {
+                self = .callout(String(token.dropFirst(3)))
+            } else if token.hasPrefix("img:") {
+                let parts = token.dropFirst(4).split(separator: "\u{1F}", maxSplits: 1, omittingEmptySubsequences: false)
+                self = .image(src: String(parts.first ?? ""), alt: parts.count > 1 ? String(parts[1]) : "")
             } else if token.hasPrefix("code:") {
                 self = .code(lang: String(token.dropFirst(5)))
             } else {
@@ -109,6 +137,15 @@ struct DocBlock: Equatable, Sendable {
     var runs: [DocRun]
 
     var plainText: String { runs.map(\.text).joined() }
+}
+
+/// A table column's spec, as carried on each of its cells: the
+/// alignment letter ("n", "l", "c", "r") then, optionally, the column's
+/// width in thousandths of the table ("n200"). No number = equal shares.
+enum DocColumn {
+    static func letter(_ spec: String) -> String { String(spec.prefix(1)) }
+    static func width(_ spec: String) -> Int { Int(spec.dropFirst()) ?? 0 }
+    static func spec(letter: String, width: Int) -> String { width > 0 ? letter + String(width) : letter }
 }
 
 enum MarkdownDocument {
@@ -203,6 +240,11 @@ enum MarkdownDocument {
                     listIndents.append(indent)
                 }
                 let depth = max(0, listIndents.count - 1)
+                if !ordered, let (checked, rest) = taskBox(text) {
+                    pendingKind = .todo(checked: checked, depth: depth)
+                    pendingLines = [rest]
+                    return
+                }
                 pendingKind = ordered ? .numbered(depth: depth) : .bullet(depth: depth)
                 pendingLines = [text]
                 return
@@ -260,9 +302,20 @@ enum MarkdownDocument {
         private mutating func flush() {
             guard let kind = pendingKind else { return }
             if kind == .raw {
-                blocks.append(DocBlock(
-                    kind: .raw, runs: [DocRun(text: pendingLines.joined(separator: "\n"))]
-                ))
+                if let cells = MarkdownDocument.tableBlocks(pendingLines) {
+                    blocks.append(contentsOf: cells)
+                } else {
+                    blocks.append(DocBlock(
+                        kind: .raw, runs: [DocRun(text: pendingLines.joined(separator: "\n"))]
+                    ))
+                }
+            } else if kind == .quote, let first = pendingLines.first,
+                      let type = MarkdownDocument.calloutType(first) {
+                let text = joinLines(Array(pendingLines.dropFirst()))
+                blocks.append(DocBlock(kind: .callout(type), runs: parseInline(text)))
+            } else if kind == .paragraph, pendingLines.count == 1,
+                      let image = MarkdownDocument.imageLine(pendingLines[0]) {
+                blocks.append(DocBlock(kind: .image(src: image.src, alt: image.alt), runs: []))
             } else {
                 let text = joinLines(pendingLines)
                 blocks.append(DocBlock(kind: kind, runs: parseInline(text)))
@@ -302,6 +355,149 @@ enum MarkdownDocument {
             if ch == "`", rest.contains("`") { return nil }
             let lang = rest.split(separator: " ").first.map(String.init) ?? ""
             return (lang, marker)
+        }
+        return nil
+    }
+
+    // MARK: Tables, callouts, images
+
+    static let calloutTypes = ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"]
+
+    /// `[!NOTE]` alone on a quote's first line.
+    static func calloutType(_ line: String) -> String? {
+        let t = line.trimmingCharacters(in: .whitespaces).uppercased()
+        guard t.hasPrefix("[!"), t.hasSuffix("]") else { return nil }
+        let tag = String(t.dropFirst(2).dropLast())
+        return calloutTypes.contains(tag) ? tag : nil
+    }
+
+    /// A line that is exactly one image: `![alt](src)`.
+    static func imageLine(_ line: String) -> (src: String, alt: String)? {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard t.hasPrefix("!["), t.hasSuffix(")"), let mid = t.range(of: "](") else { return nil }
+        let alt = String(t[t.index(t.startIndex, offsetBy: 2)..<mid.lowerBound])
+        let src = String(t[mid.upperBound..<t.index(before: t.endIndex)])
+        guard !alt.contains("]"), !src.isEmpty,
+              !src.contains("("), !src.contains(")"), !src.contains(" ") else { return nil }
+        return (src, alt)
+    }
+
+    /// Cells of one row: outer pipes dropped, `\|` is a literal pipe.
+    static func splitRow(_ line: String) -> [String] {
+        var t = Substring(line.trimmingCharacters(in: .whitespaces))
+        if t.hasPrefix("|") { t = t.dropFirst() }
+        if t.hasSuffix("|"), !t.hasSuffix("\\|") { t = t.dropLast() }
+        var cells: [String] = []
+        var current = ""
+        var escaped = false
+        for ch in t {
+            if escaped {
+                if ch != "|" { current.append("\\") }
+                current.append(ch)
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == "|" {
+                cells.append(current)
+                current = ""
+            } else {
+                current.append(ch)
+            }
+        }
+        if escaped { current.append("\\") }
+        cells.append(current)
+        return cells.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// Pipe-led lines with a delimiter row second → one block per cell.
+    /// Anything else returns nil and stays raw.
+    static func tableBlocks(_ lines: [String]) -> [DocBlock]? {
+        guard lines.count >= 2,
+              lines.allSatisfy({ $0.trimmingCharacters(in: .whitespaces).hasPrefix("|") }) else { return nil }
+        let header = splitRow(lines[0])
+        let delimiter = splitRow(lines[1])
+        guard !header.isEmpty, delimiter.count == header.count,
+              delimiter.allSatisfy({ cell in
+                  let core = cell.trimmingCharacters(in: CharacterSet(charactersIn: ":"))
+                  return !core.isEmpty && core.allSatisfy { $0 == "-" }
+              }) else { return nil }
+        // Uneven dash counts are column widths (one dash = 2% is what
+        // the editor writes); equal counts mean equal columns.
+        let dashes = delimiter.map { cell in cell.filter { $0 == "-" }.count }
+        let uneven = Set(dashes).count > 1
+        let total = max(1, dashes.reduce(0, +))
+        let aligns = delimiter.enumerated().map { i, cell -> String in
+            let letter = switch (cell.hasPrefix(":"), cell.hasSuffix(":")) {
+            case (true, true): "c"
+            case (true, false): "l"
+            case (false, true): "r"
+            default: "n"
+            }
+            let width = uneven ? Int((Double(dashes[i]) * 1000 / Double(total)).rounded()) : 0
+            return DocColumn.spec(letter: letter, width: width)
+        }
+        let id = String(UUID().uuidString.prefix(8)).lowercased()
+        let cols = header.count
+        var out: [DocBlock] = []
+        for (r, line) in ([lines[0]] + lines.dropFirst(2)).enumerated() {
+            let cells = r == 0 ? header : splitRow(line)
+            for c in 0..<cols {
+                var text = c < cells.count ? cells[c] : ""
+                for br in ["<br>", "<br/>", "<br />"] {
+                    text = text.replacingOccurrences(of: br, with: String(hardBreak))
+                }
+                out.append(DocBlock(
+                    kind: .cell(table: id, row: r, col: c, cols: cols, align: aligns[c]),
+                    runs: parseInline(text)
+                ))
+            }
+        }
+        return out
+    }
+
+    /// Consecutive cells of one table → its markdown lines.
+    private static func tableLines(_ cells: [DocBlock]) -> [String] {
+        var grid: [Int: [Int: String]] = [:]
+        var cols = 1
+        var aligns: [Int: String] = [:]
+        for block in cells {
+            guard case let .cell(_, row, col, n, align) = block.kind else { continue }
+            let text = inlineText(block.runs, continuation: "")
+                .replacingOccurrences(of: "\\\n", with: "<br>")
+                .replacingOccurrences(of: "|", with: "\\|")
+            grid[row, default: [:]][col] = text
+            cols = max(cols, n, col + 1)
+            aligns[col] = align
+        }
+        func line(_ cells: [String]) -> String { "| " + cells.joined(separator: " | ") + " |" }
+        var lines: [String] = []
+        for (i, row) in grid.keys.sorted().enumerated() {
+            lines.append(line((0..<cols).map { grid[row]?[$0] ?? "" }))
+            if i == 0 {
+                let widths = (0..<cols).map { DocColumn.width(aligns[$0] ?? "n") }
+                let sized = widths.allSatisfy { $0 > 0 } && Set(widths).count > 1
+                lines.append(line((0..<cols).map { col in
+                    let rule = String(
+                        repeating: "-",
+                        count: sized ? max(3, Int((Double(widths[col]) / 20).rounded())) : 3
+                    )
+                    switch DocColumn.letter(aligns[col] ?? "n") {
+                    case "l": return ":" + rule
+                    case "c": return ":" + rule + ":"
+                    case "r": return rule + ":"
+                    default: return rule
+                    }
+                }))
+            }
+        }
+        return lines
+    }
+
+    /// `[ ] text` / `[x] text` at the head of a bullet's text.
+    private static func taskBox(_ text: String) -> (Bool, String)? {
+        for (box, checked) in [("[ ]", false), ("[x]", true), ("[X]", true)] {
+            if text == box { return (checked, "") }
+            if text.hasPrefix(box + " ") { return (checked, String(text.dropFirst(4))) }
         }
         return nil
     }
@@ -542,7 +738,23 @@ enum MarkdownDocument {
         var counters: [Int] = []
         var prev: DocBlockKind?
 
-        for block in blocks {
+        var index = 0
+        while index < blocks.count {
+            let block = blocks[index]
+            index += 1
+            // A table: its cells are consecutive blocks sharing an id.
+            if case let .cell(table, _, _, _, _) = block.kind {
+                var cells = [block]
+                while index < blocks.count, case let .cell(next, _, _, _, _) = blocks[index].kind, next == table {
+                    cells.append(blocks[index])
+                    index += 1
+                }
+                if prev != nil { lines.append("") }
+                counters = []
+                lines.append(contentsOf: tableLines(cells))
+                prev = block.kind
+                continue
+            }
             // Tight lists: no blank line between items. Everything else
             // gets one.
             let tight = block.kind.isList && (prev?.isList ?? false)
@@ -559,6 +771,11 @@ enum MarkdownDocument {
                 let indent = String(repeating: " ", count: depth * 2)
                 counters = Array(counters.prefix(depth + 1))
                 lines.append(indent + "- " + inlineText(block.runs, continuation: indent + "  "))
+            case let .todo(checked, depth):
+                let indent = String(repeating: " ", count: depth * 2)
+                counters = Array(counters.prefix(depth + 1))
+                lines.append(indent + (checked ? "- [x] " : "- [ ] ")
+                    + inlineText(block.runs, continuation: indent + "  "))
             case let .numbered(depth):
                 let indent = String(repeating: " ", count: depth * 2)
                 if counters.count > depth + 1 { counters = Array(counters.prefix(depth + 1)) }
@@ -583,6 +800,13 @@ enum MarkdownDocument {
                 lines.append(fence)
             case .rule:
                 lines.append("---")
+            case let .callout(type):
+                lines.append("> [!" + type + "]")
+                lines.append("> " + inlineText(block.runs, continuation: "> "))
+            case let .image(src, alt):
+                lines.append("![" + alt + "](" + src + ")")
+            case .cell:
+                break
             case .raw:
                 lines.append(contentsOf: block.plainText
                     .split(separator: "\n", omittingEmptySubsequences: false).map(String.init))

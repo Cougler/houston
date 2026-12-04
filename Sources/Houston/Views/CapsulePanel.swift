@@ -346,8 +346,7 @@ struct CapsuleDialog: View {
                 .thinScrollbar()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                LiquidThinkingView()
-                    .frame(width: 72, height: 72)
+                OrbitIndicator(size: 56)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
 

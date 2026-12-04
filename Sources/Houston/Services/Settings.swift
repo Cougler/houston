@@ -141,6 +141,9 @@ struct HoustonSettings {
     /// Where cross-project documents live (the Docs module's GLOBAL
     /// group). Empty = `~/Documents/Houston`.
     var globalDocsDir: String = ""
+    /// Space above and below a document's non-text blocks (tables,
+    /// callouts, code, images, dividers): "sm", "md" or "lg".
+    var docBlockSpacing: String = "md"
 
     static var defaults: HoustonSettings {
         HoustonSettings(
@@ -305,6 +308,9 @@ struct HoustonSettings {
         if let items = json["workspacePanelItems"] as? [String] {
             s.workspacePanelItems = items
         }
+        if let spacing = json["docBlockSpacing"] as? String, ["sm", "md", "lg"].contains(spacing) {
+            s.docBlockSpacing = spacing
+        }
         if let dir = json["globalDocsDir"] as? String {
             s.globalDocsDir = dir
         }
@@ -377,6 +383,7 @@ struct HoustonSettings {
         obj["starredProjects"] = s.starredProjects
         obj["projectDefaultModels"] = s.projectDefaultModels
         obj["globalDocsDir"] = s.globalDocsDir
+        obj["docBlockSpacing"] = s.docBlockSpacing
 
         let dir = ("~/Library/Application Support/Houston" as String).expandingTildePath
         let fm = FileManager.default
