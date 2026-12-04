@@ -20,7 +20,14 @@ SIGN_ID="${SIGN_ID:--}" # "-" = ad-hoc
 echo "→ swift build -c release (universal)"
 swift build -c release --arch arm64 --arch x86_64
 
-PRODUCTS=".build/apple/Products/Release"
+# Ask SwiftPM where the build landed. The folder moved between toolchains
+# (.build/apple/Products/Release → .build/out/Products/Release); a
+# hard-coded path shipped 1.0.54 with the stale 1.0.53 binary.
+PRODUCTS="$(swift build -c release --arch arm64 --arch x86_64 --show-bin-path)"
+if [ -n "$(find Sources Package.swift -newer "$PRODUCTS/Houston" -print -quit)" ]; then
+  echo "✗ $PRODUCTS/Houston is older than the sources; refusing to package a stale build" >&2
+  exit 1
+fi
 APP="dist/Houston.app"
 rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
