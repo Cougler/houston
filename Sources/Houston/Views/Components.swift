@@ -183,7 +183,7 @@ struct DialogButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(primary ? .white : Theme.text)
+                .foregroundStyle(primary ? Theme.ctaText : Theme.text)
                 .padding(.horizontal, 14)
                 .padding(.vertical, 6)
                 .background(Capsule().fill(

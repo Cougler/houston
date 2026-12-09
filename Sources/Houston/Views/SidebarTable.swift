@@ -85,6 +85,9 @@ struct SidebarTable<Row: View>: NSViewRepresentable {
     /// every tick is what made the sidebar flicker; comparing keys means a row
     /// is only rebuilt when its own content actually differs.
     let contentKey: (SidebarEntry, Bool) -> String
+    /// How long rows take to slide into place on a structural update;
+    /// nil = AppKit's own pace.
+    var updateDuration: TimeInterval? = nil
     /// Right-click menu for a row, if any.
     var menuForEntry: ((SidebarEntry) -> NSMenu?)? = nil
     /// Fired on every left click that lands on a selectable row — including
@@ -278,6 +281,10 @@ struct SidebarTable<Row: View>: NSViewRepresentable {
                 // blank the detail pane for a frame. Gate the echo; selection
                 // is reconciled in `syncSelectionToTable` below.
                 isSyncing = true
+                NSAnimationContext.beginGrouping()
+                if let duration = parent.updateDuration {
+                    NSAnimationContext.current.duration = duration
+                }
                 table.beginUpdates()
                 // Pure removals high-to-low (offsets index the old array),
                 // then insertions/moves low-to-high (offsets index the new
@@ -304,6 +311,7 @@ struct SidebarTable<Row: View>: NSViewRepresentable {
                     withIndexesChanged: IndexSet(integersIn: 0..<newEntries.count)
                 )
                 table.endUpdates()
+                NSAnimationContext.endGrouping()
                 isSyncing = false
 
                 // Rows shifted: drop keys for entries that left, and re-derive
@@ -513,6 +521,25 @@ private final class HoverTableView: NSTableView {
             if !(hit?.isDescendant(of: self) ?? false) { row = -1 }
         }
         onHoverChange?(row >= 0 ? row : nil)
+    }
+
+    /// Reports every left click: `selectionDidChange` stays silent when
+    /// the clicked row is already selected, and a selected terminal row
+    /// whose terminal is hidden behind a chat must still answer a click.
+    /// The three hooks were declared and never fired (found 2026-12-07),
+    /// which is why chat → terminal failed on an already-selected row.
+    override func mouseDown(with event: NSEvent) {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        let clicks = event.clickCount
+        // Runs the click through to mouse-up (and any selection change).
+        super.mouseDown(with: event)
+        if row < 0 {
+            onEmptyClick?()
+        } else if clicks >= 2 {
+            onRowDoubleClick?(row)
+        } else {
+            onRowClick?(row)
+        }
     }
 
     /// Right-click should target the row under the cursor without stealing

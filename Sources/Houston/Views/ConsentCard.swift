@@ -75,7 +75,7 @@ struct ConsentCard: View {
                 Button(action: onPrimary) {
                     Text(primary)
                         .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.ctaText)
                         .padding(.horizontal, 16)
                         .frame(height: 32)
                         .background(RoundedRectangle(cornerRadius: 8).fill(Theme.ctaFill))

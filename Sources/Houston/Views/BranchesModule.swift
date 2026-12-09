@@ -91,7 +91,7 @@ private struct BranchMenuRow: View {
                     .help(dirty ? "Uncommitted changes" : "Clean")
             }
             Text(title)
-                .font(.system(size: 14))
+                .font(.system(size: 13))
                 .foregroundStyle(dirty == nil ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -102,7 +102,7 @@ private struct BranchMenuRow: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .frame(height: 30)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusControl)
                 .fill(hovered ? Theme.rowHovered : .clear)
@@ -127,7 +127,7 @@ private struct WorktreeRow: View {
             LucideIcon(tree.isMain ? "folder" : "git-branch", size: 13)
                 .foregroundStyle(Theme.textSecondary)
             Text(tree.label)
-                .font(.system(size: 14))
+                .font(.system(size: 13))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -150,7 +150,7 @@ private struct WorktreeRow: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .frame(height: 30)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusControl)
                 .fill(hovered ? Theme.rowHovered : .clear)

@@ -33,8 +33,13 @@ final class TerminalTab: Identifiable {
     fileprivate(set) var panes: [TerminalPane]
     /// User-given sidebar name; nil falls back to the directory-based title.
     fileprivate(set) var customName: String?
+    /// Its number among the project's terminals, fixed at creation (one
+    /// past the highest still open), so closing "houston 1" never
+    /// renames "houston 2" under the user.
+    let number: Int
 
-    fileprivate init(projectPath: String, root: NSView, panes: [TerminalPane]) {
+    fileprivate init(projectPath: String, root: NSView, panes: [TerminalPane], number: Int) {
+        self.number = number
         self.projectPath = projectPath
         self.root = root
         self.panes = panes
@@ -240,6 +245,15 @@ final class TerminalSessionManager: NSObject, ObservableObject {
     /// A further shell in the same directory, as its own sidebar row nested
     /// under the project's terminal. Only meaningful once the project has one.
     @discardableResult
+    /// A tab's display name: its custom name, else the folder's name,
+    /// numbered once the project has more than one terminal so no two
+    /// rows read the same.
+    func title(of tab: TerminalTab, base: String) -> String {
+        if let custom = tab.customName, !custom.isEmpty { return custom }
+        let several = (tabs[tab.projectPath]?.count ?? 0) > 1
+        return several || tab.number > 1 ? "\(base) \(tab.number)" : base
+    }
+
     func newTab(in projectPath: String) -> TerminalTab? {
         guard tabs[projectPath]?.isEmpty == false,
               let tab = makeTab(projectPath) else { return nil }
@@ -262,7 +276,8 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         let root = NSView()
         fill(root, with: pane.view)
         revealAfterBoot(pane)
-        return TerminalTab(projectPath: projectPath, root: root, panes: [pane])
+        let number = (tabs[projectPath]?.map(\.number).max() ?? 0) + 1
+        return TerminalTab(projectPath: projectPath, root: root, panes: [pane], number: number)
     }
 
     /// The shell exiting (ctrl-D, `exit`) closes its pane — ghostty's

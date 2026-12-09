@@ -75,7 +75,7 @@ final class PullHoverAnchor {
     weak var view: NSView?
 }
 
-private struct PullHoverAnchorView: NSViewRepresentable {
+struct PullHoverAnchorView: NSViewRepresentable {
     let anchor: PullHoverAnchor
 
     func makeNSView(context: Context) -> NSView {

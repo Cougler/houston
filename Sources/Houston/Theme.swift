@@ -6,6 +6,47 @@ import SwiftUI
 /// white-on-zinc, dark = zinc-950), with Houston's brand violet surviving as
 /// the accent (`buttonActive*`, `ctaFill`, `link`). Every token is a
 /// dynamic color, so switching the app appearance restyles everything live.
+/// The app's accent (gear ▸ Accent Color…): the chat bubble color, and
+/// the fill of every primary button. Dynamic-color providers run off the
+/// main actor, so the current values live behind a lock; `ChatStyleStore`
+/// writes them.
+final class AccentBox: @unchecked Sendable {
+    static let shared = AccentBox()
+    static let defaultFill: UInt32 = 0x2563EB
+
+    private let lock = NSLock()
+    private var fill: UInt32?
+    private var text: UInt32?
+
+    private init() {
+        let settings = HoustonSettings.read()
+        fill = UInt32(settings.chatBubbleColor, radix: 16)
+        text = UInt32(settings.chatTextColor, radix: 16)
+    }
+
+    func set(fillHex: String, textHex: String) {
+        lock.lock()
+        fill = fillHex.count == 6 ? UInt32(fillHex, radix: 16) : nil
+        text = textHex.count == 6 ? UInt32(textHex, radix: 16) : nil
+        lock.unlock()
+    }
+
+    private var values: (fill: UInt32?, text: UInt32?) {
+        lock.lock()
+        defer { lock.unlock() }
+        return (fill, text)
+    }
+
+    var fillColor: NSColor { NSColor(hex: values.fill ?? Self.defaultFill) }
+    var textColor: NSColor { values.text.map { NSColor(hex: $0) } ?? .white }
+    /// The accent as text or a stroke on the chrome. The default blue is
+    /// lifted on dark, where it reads too dim as small text.
+    func strokeColor(dark: Bool) -> NSColor {
+        if let fill = values.fill { return NSColor(hex: fill) }
+        return NSColor(hex: dark ? 0x60A5FA : Self.defaultFill)
+    }
+}
+
 enum Theme {
 
     // MARK: - Surfaces (shadcn: background / card / muted)
@@ -16,6 +57,11 @@ enum Theme {
     /// shadcn's sidebar surface: zinc-50 on light, zinc-900 on dark, so
     /// the column reads as its own surface either way.
     static let sidebarFill = Color(light: 0xFAFAFA, dark: 0x18181B)
+    /// The titlebar plate over the sidebar's top-left (traffic lights,
+    /// collapse, settings): one step off `sidebarFill`, darker in light
+    /// and lighter in dark, so the notch reads as part of the sidebar
+    /// whatever the content surface is showing.
+    static let notchFill = Color(light: 0xEEEEF0, dark: 0x242427)
     /// The sidebar's top tiles — shadcn `muted` (zinc-100 / zinc-800);
     /// active lifts a step (white / zinc-700).
     static let tileFill = Color(light: 0xF4F4F5, dark: 0x27272A)
@@ -75,14 +121,17 @@ enum Theme {
 
     /// Secondary button fill — shadcn `secondary` (zinc-100 / zinc-800).
     static let buttonFill = Color(light: 0xF4F4F5, dark: 0x27272A)
-    /// Header button while its menu/panel is open: the brand violet accent —
-    /// deliberately the one non-neutral in the chrome (shadcn's `accent`
-    /// slot, in Houston's color).
-    static let buttonActiveFill = Color(
-        light: NSColor(hex: 0x7C66E8).withAlphaComponent(0.12),
-        dark: NSColor(hex: 0xA99BFF).withAlphaComponent(0.15)
-    )
-    static let buttonActiveStroke = Color(light: 0x7C66E8, dark: 0xA99BFF)
+    /// Header button while its menu/panel is open: the accent, washed.
+    static let buttonActiveFill = Color(nsColor: NSColor(name: nil) { appearance in
+        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        return AccentBox.shared.strokeColor(dark: dark)
+            .withAlphaComponent(dark ? 0.18 : 0.12)
+    })
+    static let buttonActiveStroke = Color(nsColor: NSColor(name: nil) { appearance in
+        AccentBox.shared.strokeColor(
+            dark: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        )
+    })
     /// Input/control border — shadcn `input` (zinc-200 / zinc-700).
     static let buttonStroke = Color(light: 0xE4E4E7, dark: 0x3F3F46)
     /// Close button glyph — shadcn `destructive` red, both appearances.
@@ -127,9 +176,9 @@ enum Theme {
     static let dotActive = Color(light: 0x15803D, dark: 0x22C55E)
     /// The sidebar status dot's idle state — a quiet gray, non-signal.
     static let dotIdle = Color(light: 0xA1A1AA, dark: 0x52525B)
-    /// The chat view's user bubble — the brand violet (white text clears
-    /// 4.5:1 in both modes — don't lighten without rechecking).
-    static let chatUserFill = Color(light: 0x5B3FE0, dark: 0x6E54F0)
+    /// The chat view's user bubble — blue (white text clears 4.5:1 in
+    /// both modes — don't lighten without rechecking).
+    static let chatUserFill = Color(light: 0x2563EB, dark: 0x2563EB)
     /// Assistant chat prose. Dark mode steps down from full foreground —
     /// full-brightness paragraphs glare at 16pt reading size; zinc-300
     /// still clears 10:1 on the chat background.
@@ -164,7 +213,13 @@ enum Theme {
     /// onboarding's Continue). The brand violet, deep enough that white
     /// clears 4.5:1 in both modes: `link`'s dark value (#A99BFF) is tuned
     /// for text *on* the chrome and is far too light under white text.
-    static let ctaFill = Color(light: 0x5B3FE0, dark: 0x6E54F0)
+    static let ctaFill = Color(nsColor: NSColor(name: nil) { _ in
+        AccentBox.shared.fillColor
+    })
+    /// Text and glyphs ON `ctaFill` (the accent's text color).
+    static let ctaText = Color(nsColor: NSColor(name: nil) { _ in
+        AccentBox.shared.textColor
+    })
     /// Red *text* (deleted-line counts, destructive commands). `closeRed`
     /// stays for glyphs and fills, but as small text it read 2.4:1 on the
     /// light chrome.

@@ -5,6 +5,8 @@ import SwiftUI
 /// pointer. Swapped onto SwiftUI's backing NSScrollView by
 /// `.thinScrollbar()` — SwiftUI offers no scroller styling of its own.
 final class ThinScroller: NSScroller {
+    /// A hairline that never grows under the pointer (the thread panel).
+    var slim = false
     private var hovered = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
@@ -35,9 +37,9 @@ final class ThinScroller: NSScroller {
     override func drawKnob() {
         let knob = rect(for: .knob)
         guard knob.height > 0 else { return }
-        let width: CGFloat = hovered ? 5 : 3
+        let width: CGFloat = slim ? 2 : (hovered ? 5 : 3)
         let capsule = NSRect(
-            x: bounds.maxX - width - 3, y: knob.minY,
+            x: bounds.maxX - width - (slim ? 2 : 3), y: knob.minY,
             width: width, height: knob.height
         )
         NSColor.labelColor
@@ -72,6 +74,13 @@ extension View {
         background(ScrollerInstaller(hidden: false))
     }
 
+    /// A 2pt trackless bar that shows only while scrolling: the overlay
+    /// style is forced, so it fades out on its own even when the system
+    /// is set to always show scroll bars.
+    func slimScrollbar() -> some View {
+        background(ScrollerInstaller(hidden: false, slim: true))
+    }
+
     /// Removes the enclosing scroll view's vertical scroller entirely.
     func hiddenScrollbar() -> some View {
         background(ScrollerInstaller(hidden: true))
@@ -80,16 +89,19 @@ extension View {
 
 private struct ScrollerInstaller: NSViewRepresentable {
     let hidden: Bool
+    var slim = false
 
     func makeNSView(context: Context) -> InstallerView {
         let view = InstallerView()
         view.wantsHiddenScroller = hidden
+        view.slim = slim
         return view
     }
     func updateNSView(_ view: InstallerView, context: Context) {}
 
     final class InstallerView: NSView {
         var wantsHiddenScroller = false
+        var slim = false
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -104,8 +116,11 @@ private struct ScrollerInstaller: NSViewRepresentable {
                 guard !(scroll.verticalScroller is HiddenScroller) else { return }
                 scroll.verticalScroller = HiddenScroller()
             } else {
+                if slim { scroll.scrollerStyle = .overlay }
                 guard !(scroll.verticalScroller is ThinScroller) else { return }
-                scroll.verticalScroller = ThinScroller()
+                let scroller = ThinScroller()
+                scroller.slim = slim
+                scroll.verticalScroller = scroller
             }
         }
     }

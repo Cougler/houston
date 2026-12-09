@@ -87,6 +87,10 @@ struct MainWindowView: View {
     @ObservedObject private var relay = RelayTunnelStore.shared
     @StateObject private var git = GitStatusStore()
     @ObservedObject private var branchPulls = BranchPullStore.shared
+    @StateObject private var workHistory = WorkHistoryStore()
+    /// The History page has the main area (sidebar ▸ History). Any
+    /// navigation elsewhere puts it away.
+    @State private var showHistory = false
     @StateObject private var statusFeed = StatusLineStore()
     @StateObject private var mcp = MCPStatusStore()
     @ObservedObject private var terminals = TerminalSessionManager.shared
@@ -125,6 +129,9 @@ struct MainWindowView: View {
     @State private var subServerFlyoutID: String? = nil
     /// The top-bar chip whose dropdown is open (nil = none).
     @State private var barDropdown: WorkspaceItem? = nil
+    /// The top bar's switch shows one segment per terminal (pointer on it).
+    @State private var terminalsExpanded = false
+    @State private var terminalsHoverTask: Task<Void, Never>?
     /// The tasks sheet's navigation: nil shows All Tasks (the root), a path
     /// shows that project's page nested under it (Back pops to nil).
     @State private var taskSheetProject: String? = nil
@@ -245,6 +252,25 @@ struct MainWindowView: View {
     @State private var sidebarCollapsed = HoustonSettings.read().sidebarCollapsed
     /// The rail section whose popover is open, while collapsed.
     @State private var railPopover: RailSection?
+    /// The "Other projects" menu is out: beside the rail's Projects
+    /// flyout when collapsed, beside the sidebar row when expanded.
+    @State private var railOtherProjectsShown = false
+    /// The sidebar's "Other projects" row, for placing that menu.
+    @State private var otherProjectsAnchor = PullHoverAnchor()
+    /// Where the expanded sidebar's menu sits (top edge, window space).
+    @State private var otherProjectsFlyoutY: CGFloat = 0
+    /// The project drag's floating label; observed only by the ghost,
+    /// so pointer moves never re-render this view.
+    @State private var projectDrag = ProjectDragModel()
+    /// The zone a project drag is over: true = pinned, false = other.
+    @State private var pinDropTarget: Bool?
+    /// Where a dragged project would land among the pinned ones (an index
+    /// into `starredOrder`); the list opens a dotted slot there.
+    @State private var pinSlot: Int?
+    /// The pinned project being dragged. It leaves the flow: its own row
+    /// becomes the dotted slot and travels with the pointer's position.
+    @State private var draggedPin: String?
+    @State private var projectsHeaderAnchor = PullHoverAnchor()
     /// The rail row under the pointer — drives the INSTANT tooltip beside
     /// the rail (`railTipLayer`; the system `.help` delay made icon-only
     /// buttons feel unlabeled). Rendered in the root overlay because the
@@ -297,7 +323,7 @@ struct MainWindowView: View {
             // HStack through fractional layouts, and the card's rows
             // re-render mid-slide (chatIndex refresh, snippets, titler)
             // — the same baked-subpixel blur the right sheet had.
-            workspacePanelColumn(chatTarget?.path)
+            workspacePanelColumn(showHistory ? nil : chatTarget?.path)
             // Reserve the sheet's width in the layout. The sheet itself
             // always draws in the overlay flush with the right edge, so
             // pin/unpin animates nothing but this width (and the scrim) —
@@ -328,6 +354,7 @@ struct MainWindowView: View {
     /// A terminal is the visible surface: a plain terminal selection
     /// (no workspace), or the workspace showing its project's terminal.
     private var terminalSurfaceShowing: Bool {
+        guard !showHistory else { return false }
         guard let path = selection?.projectPath, terminals.hasPane(for: path) else {
             return false
         }
@@ -421,7 +448,7 @@ struct MainWindowView: View {
             }
         }
         .overlay(alignment: .bottomLeading) { themePickerLayer }
-        .overlay(alignment: .bottomLeading) { chatColorsLayer }
+        .overlay(alignment: .topLeading) { chatColorsLayer }
         .overlay(alignment: .topTrailing) { rightSheetLayer }
         // One overlay link, contents extracted — inline closures here push
         // the root body past the type-checker's limit.
@@ -602,6 +629,9 @@ struct MainWindowView: View {
     /// onReceive/onChange links fire exactly as they did on the root.
     private var consentDialogs: some View {
         Color.clear
+            // Going anywhere puts the History page away.
+            .onChange(of: chatTarget) { _, _ in showHistory = false }
+            .onChange(of: detailShowsTerminal) { _, _ in showHistory = false }
             // Clicking into a terminal pane dismisses a floating sheet — ghostty
             // eats the click, so it arrives as a notification instead.
             .onReceive(NotificationCenter.default.publisher(for: .houstonTerminalClicked)) { _ in
@@ -860,6 +890,8 @@ struct MainWindowView: View {
                 heightForEntry: height(for:),
                 content: { entry, hovered in row(for: entry, hovered: hovered) },
                 contentKey: contentKey(for:hovered:),
+                // Rows part quickly under a dragged project.
+                updateDuration: pinSlot != nil || draggedPin != nil ? 0.1 : nil,
                 menuForEntry: menu(for:),
                 // Re-clicking the selected row fires no selection change,
                 // but still means "put me in that terminal".
@@ -926,6 +958,7 @@ struct MainWindowView: View {
                 active: chatTarget == ChatTarget(
                     path: NSHomeDirectory(), sessionFile: nil),
                 action: {
+                    showHistory = false
                     chatTarget = ChatTarget(
                         path: NSHomeDirectory(), sessionFile: nil)
                 }
@@ -973,6 +1006,15 @@ struct MainWindowView: View {
             .anchorPreference(key: SidebarFlyoutAnchorKey.self, value: .bounds) {
                 ["servers": $0]
             }
+            RailButton(
+                help: "",
+                active: showHistory,
+                action: { showHistory.toggle() }
+            ) {
+                LucideIcon("history", size: 15)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            .modifier(railTipHover(.history))
             // Same short rule as the expanded footer, centered on the rail.
             Rectangle()
                 .fill(Theme.borderSidebar)
@@ -1052,7 +1094,7 @@ struct MainWindowView: View {
         // they always did (the cover is chrome, not a control).
         .background(alignment: .topLeading) {
             UnevenRoundedRectangle(bottomTrailingRadius: 14)
-                .fill(chromeBackground)
+                .fill(Theme.notchFill)
                 // Subtle edge on the plate's exposed run (bottom + the
                 // rounded corner + right); the mask trims the top and
                 // left, which sit flush to the window edges.
@@ -1065,9 +1107,9 @@ struct MainWindowView: View {
                 .frame(width: stripCoverWidth, height: stripCoverHeight)
                 .allowsHitTesting(false)
         }
-        // Over a dark surface (terminal theme, the empty-state sky) the
-        // glyph must resolve its dark-appearance color.
-        .colorScheme(chromeIsDark ? .dark : .light)
+        // The plate is sidebar chrome (2026-12-09; it used to wear the
+        // content surface's color), so it and its glyphs follow the
+        // app's appearance, never the terminal theme.
     }
 
     /// Tasks in the titlebar strip (2026-09-23 — was a sidebar row):
@@ -1096,7 +1138,21 @@ struct MainWindowView: View {
     private func setRailPopover(_ section: RailSection?) {
         withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
             railPopover = section
+            railOtherProjectsShown = false
         }
+    }
+
+    private func flyoutCard(_ content: some View) -> some View {
+        content
+            .background(
+                RoundedRectangle(cornerRadius: Theme.radiusFloat)
+                    .fill(Theme.menuFill)
+                    .shadow(color: Theme.floatShadowColor, radius: Theme.floatShadowRadius, x: 0, y: Theme.floatShadowY)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusFloat)
+                    .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+            )
     }
 
     /// The rail flyout: a second-layer card floating beside the rail,
@@ -1104,7 +1160,22 @@ struct MainWindowView: View {
     /// arrow-and-frame chrome read heavy at this size.
     @ViewBuilder
     private var railFlyoutLayer: some View {
-        if sidebarCollapsed, let section = railPopover {
+        if !sidebarCollapsed, railOtherProjectsShown, projectGroups.grouped {
+            // Expanded sidebar: the same "Other projects" card, beside
+            // its row. The sidebar stays uncovered — its rows are the
+            // drop targets for dragging a project out to pin it.
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: 0) {
+                    Color.clear.frame(width: sidebarWidth)
+                    Color.clear
+                        .contentShape(Rectangle())
+                        .onTapGesture { setRailPopover(nil) }
+                }
+                flyoutCard(otherProjectsFlyout)
+                    .offset(x: sidebarWidth + 6, y: otherProjectsFlyoutY)
+                    .transition(.opacity.combined(with: .offset(x: -8)))
+            }
+        } else if sidebarCollapsed, let section = railPopover {
             ZStack(alignment: .topLeading) {
                 // Scrim: any click outside dismisses (and is consumed). The
                 // rail itself stays uncovered so switching sections is one
@@ -1115,18 +1186,16 @@ struct MainWindowView: View {
                         .contentShape(Rectangle())
                         .onTapGesture { setRailPopover(nil) }
                 }
-                railPopoverContent(section)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                            .fill(Theme.menuFill)
-                            .shadow(color: Theme.floatShadowColor, radius: Theme.floatShadowRadius, x: 0, y: Theme.floatShadowY)
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                            .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                    )
+                flyoutCard(railPopoverContent(section))
                     .offset(x: railWidth + 6, y: flyoutTop(for: section))
                     .transition(.opacity.combined(with: .offset(x: -8)))
+                // "Other projects" as a submenu: a second card beside
+                // the first, tops aligned.
+                if section == .projects, railOtherProjectsShown {
+                    flyoutCard(otherProjectsFlyout)
+                        .offset(x: railWidth + 6 + 260 + 6, y: flyoutTop(for: section))
+                        .transition(.opacity.combined(with: .offset(x: -8)))
+                }
             }
         }
     }
@@ -1184,71 +1253,21 @@ struct MainWindowView: View {
         }
     }
 
-    /// The gear's "Chat Colors…" card: bubble + text pickers with a live
-    /// preview bubble, same placement as the theme picker.
+    /// The gear's "Accent Color…" card: bubble + text pickers with a live
+    /// preview bubble, at the content area's top left corner.
     @ViewBuilder
     private var chatColorsLayer: some View {
         if showChatColors {
-            ZStack(alignment: .bottomLeading) {
+            ZStack(alignment: .topLeading) {
                 Color.clear
                     .contentShape(Rectangle())
                     .onTapGesture { showChatColors = false }
-                VStack(alignment: .leading, spacing: 12) {
-                    Text("Chat Colors")
-                        .font(Theme.Fonts.title)
-                        .foregroundStyle(Theme.text)
-                    ColorPicker("Your bubble", selection: Binding(
-                        get: { chatStyle.bubble },
-                        set: { chatStyle.setBubble($0) }
-                    ), supportsOpacity: false)
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.text)
-                    ColorPicker("Your text", selection: Binding(
-                        get: { chatStyle.text },
-                        set: { chatStyle.setText($0) }
-                    ), supportsOpacity: false)
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.text)
-                    HStack {
-                        Spacer(minLength: 0)
-                        Text("Looks like this")
-                            .font(.system(size: 13))
-                            .foregroundStyle(chatStyle.text)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(chatStyle.bubble)
-                            )
-                    }
-                    HStack {
-                        Button("Reset") { chatStyle.reset() }
-                            .buttonStyle(.plain)
-                            .font(Theme.Fonts.body)
-                            .foregroundStyle(Theme.link)
-                            .opacity(chatStyle.isDefault ? 0.4 : 1)
-                            .disabled(chatStyle.isDefault)
-                        Spacer(minLength: 0)
-                        Button("Done") { showChatColors = false }
-                            .buttonStyle(.plain)
-                            .font(Theme.Fonts.bodyMedium)
-                            .foregroundStyle(Theme.link)
-                    }
-                }
-                .padding(16)
-                .frame(width: 250)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .fill(Theme.menuFill)
-                        .shadow(color: Theme.floatShadowColor, radius: Theme.floatShadowRadius, x: 0, y: Theme.floatShadowY)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                )
+                // Top left corner of the content area.
+                ChatColorPanel(style: chatStyle) { showChatColors = false }
                 .onExitCommand { showChatColors = false }
                 .offset(
-                    x: (sidebarCollapsed ? railWidth : sidebarWidth) + 6,
-                    y: -12
+                    x: (sidebarCollapsed ? railWidth : sidebarWidth) + 12,
+                    y: 12
                 )
                 .transition(.opacity.combined(with: .offset(x: -8)))
             }
@@ -2044,10 +2063,10 @@ struct MainWindowView: View {
         case .servers: 0
         case .projects: 1
         }
-        // Panel top + inner padding (14), then the top trio (three 30pt
+        // Panel top + inner padding (14), then the top four (30pt
         // buttons + 6pt spacings) and the rule block (5pt + 6 spacing)
         // sit above the first flyout button; each further row is 36pt.
-        return sidebarTuckTop + 14 + 3 * 36 + 11 + index * 36
+        return sidebarTuckTop + 14 + 4 * 36 + 11 + index * 36
     }
 
     @ViewBuilder
@@ -2059,7 +2078,7 @@ struct MainWindowView: View {
         case .servers:
             ServerGlyph(color: Theme.textSecondary, size: 15)
         case .projects:
-            LucideIcon("package", size: 15)
+            LucideIcon("folder", size: 15)
                 .foregroundStyle(Theme.textSecondary)
         }
     }
@@ -2071,6 +2090,7 @@ struct MainWindowView: View {
     private func setSidebarCollapsed(_ collapsed: Bool, staged: Bool = true) {
         guard collapsed != sidebarCollapsed else { return }
         railPopover = nil
+        railOtherProjectsShown = false
         serversPopoverShown = false
         popoverServerID = nil
         updateSettings { $0.sidebarCollapsed = collapsed }
@@ -2212,12 +2232,19 @@ struct MainWindowView: View {
                 let list = terminals.tabs[path] ?? []
                 PopoverRow(height: 32, action: { railSelect(.project(path)) }) { hovered in
                     SidebarRow(
-                        name: list.first?.customName ?? name(of: path),
+                        name: list.first.map { terminals.title(of: $0, base: name(of: path)) } ?? name(of: path),
                         hasTerminal: true,
                         hovered: hovered,
                         selected: highlightedSelection == .project(path),
                         onClose: { closeTerminal(path) }
                     )
+                }
+                .contextMenu {
+                    if let main = list.first {
+                        Button("Rename…") { promptRenameTerminal(path: path, tabID: main.id) }
+                        Divider()
+                    }
+                    Button("Close Terminal", role: .destructive) { closeTerminal(path) }
                 }
                 ForEach(list.dropFirst()) { tab in
                     PopoverRow(
@@ -2225,12 +2252,19 @@ struct MainWindowView: View {
                         action: { railSelect(.shell(path: path, tab: tab.id)) }
                     ) { hovered in
                         SidebarRow(
-                            name: tab.customName ?? name(of: path),
+                            name: terminals.title(of: tab, base: name(of: path)),
                             hasTerminal: true,
                             hovered: hovered,
                             selected: highlightedSelection == .shell(path: path, tab: tab.id),
                             onClose: { terminals.closeTab(path: path, tabID: tab.id) }
                         )
+                    }
+                    .contextMenu {
+                        Button("Rename…") { promptRenameTerminal(path: path, tabID: tab.id) }
+                        Divider()
+                        Button("Close Terminal", role: .destructive) {
+                            terminals.closeTab(path: path, tabID: tab.id)
+                        }
                     }
                 }
             }
@@ -2284,44 +2318,35 @@ struct MainWindowView: View {
         }
     }
 
-    /// The Projects library as a popover: pinned rows, folders (always
-    /// expanded — collapse state stays a full-sidebar concern), and "Add".
-    /// Mirrors the expanded sidebar's chat-centric Projects section: each
-    /// project row opens a new chat, with its recent chats nested beneath.
+    /// The Projects section as a popover: the SAME rows as the expanded
+    /// sidebar (`projectGroups` through `row(for:hovered:)`) — pinned
+    /// projects, the line, worktrees and branches; no chats nest here,
+    /// as in the sidebar. "Other projects" doesn't unfold in place: it
+    /// opens a second card beside this one (`otherProjectsFlyout`),
+    /// like a submenu (2026-12-07).
     private var projectsPopover: some View {
-        let pinned = store.pinnedProjects
-        let empty = pinned.isEmpty
-        // Same filter as the project panel — dismissed husks, superseded
-        // segments and archived chats stay hidden here too.
-        let chatCount = pinned.reduce(0) {
-            $0 + min(listedChats(for: $1).count, 3)
-        }
-        let rowsHeight = empty
-            ? railEmptyStateHeight
-            : CGFloat(pinned.count) * 28 + CGFloat(chatCount) * 26
+        let groups = projectGroups
+        let list = groups.grouped
+            ? groups.pinned + Self.otherProjectsFold
+            : groups.pinned + groups.other
+        let empty = store.pinnedProjects.isEmpty
         return railPopoverPanel(
             title: "Projects",
-            count: pinned.count,
-            rowsHeight: rowsHeight
+            count: store.pinnedProjects.count,
+            rowsHeight: empty
+                ? railEmptyStateHeight
+                : list.reduce(0) { $0 + height(for: $1) }
         ) {
             if empty {
                 railEmptyState(
                     "No projects yet",
                     "Add a repo or a folder of projects to build your library."
                 ) {
-                    LucideIcon("package", size: 22)
+                    LucideIcon("folder", size: 22)
                         .foregroundStyle(Theme.heading)
                 }
             }
-            ForEach(pinned, id: \.self) { path in
-                projectPopoverRow(path)
-                ForEach(
-                    Array(listedChats(for: path).prefix(3)),
-                    id: \.filePath
-                ) { ref in
-                    chatPopoverRow(project: path, ref: ref)
-                }
-            }
+            projectPopoverRows(list)
         } footer: {
             railPopoverFooter("Add Project…") {
                 setRailPopover(nil)
@@ -2330,42 +2355,68 @@ struct MainWindowView: View {
         }
     }
 
-    /// Clicking a project opens its chats panel + chat home — same as the
-    /// expanded sidebar's project row; the terminal lives one hover-icon
-    /// away.
-    private func projectPopoverRow(_ path: String) -> some View {
-        PopoverRow(height: 28, action: {
-            setRailPopover(nil)
-            openProjectChats(path)
-        }) { hovered in
-            HStack(spacing: 0) {
-                SidebarRow(
-                    name: name(of: path),
-                    diff: libraryDiff(path),
-                    hovered: hovered
-                )
-                if hovered {
-                    RowActionIcon(symbol: "square-terminal", help: "New terminal") {
-                        setRailPopover(nil)
-                        newTerminal(in: path)
-                    }
-                    .padding(.trailing, 8)
-                }
-            }
+    /// Opens (or closes) the menu beside the expanded sidebar's row,
+    /// top-aligned with it and pulled up when it would run off the
+    /// window's bottom.
+    private func toggleOtherProjectsFlyout() {
+        if !railOtherProjectsShown,
+           let view = otherProjectsAnchor.view,
+           let content = view.window?.contentView {
+            let rect = view.convert(view.bounds, to: nil)
+            let rows = projectGroups.other.reduce(0) { $0 + height(for: $1) }
+            // Header (~38) + rows (capped like every flyout) + bottom pad.
+            let card = 38 + min(rows, 400) + 8
+            let top = content.bounds.height - rect.maxY - 6
+            otherProjectsFlyoutY = max(sidebarTuckTop, min(top, content.bounds.height - card - 12))
+        }
+        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+            railOtherProjectsShown.toggle()
         }
     }
 
-    private func chatPopoverRow(project: String, ref: ChatSessionRef) -> some View {
-        PopoverRow(height: 26, action: {
-            setRailPopover(nil)
-            openChat(project: project, file: ref.filePath)
-        }) { _ in
-            Text(chatTitler.displayTitle(ref))
-                .font(Theme.Fonts.body)
-                .foregroundStyle(Theme.text.opacity(0.8))
-                .lineLimit(1)
-                .padding(.leading, 24 + Theme.rowInset)
-                .frame(maxWidth: .infinity, alignment: .leading)
+    /// The submenu card: every project that isn't pinned.
+    private var otherProjectsFlyout: some View {
+        let list = projectGroups.other
+        return railPopoverPanel(
+            title: "Other projects",
+            count: list.filter {
+                if case let .folder(path, _) = $0 { store.pinnedProjects.contains(path) } else { false }
+            }.count,
+            rowsHeight: list.reduce(0) { $0 + height(for: $1) }
+        ) {
+            projectPopoverRows(list)
+        } footer: {
+            EmptyView()
+        }
+    }
+
+    private func projectPopoverRows(_ list: [SidebarEntry]) -> some View {
+        ForEach(list) { entry in
+            if case .action(key: Self.otherProjectsKey, let title) = entry {
+                PopoverRow(height: height(for: entry), action: {
+                    withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                        railOtherProjectsShown.toggle()
+                    }
+                }) { hovered in
+                    otherProjectsRow(
+                        title: title,
+                        hovered: hovered || railOtherProjectsShown || pinDropTarget == false
+                    )
+                    // Same anchor as the sidebar's row (only one of the
+                    // two is ever mounted): the drag zones hang off it.
+                    .background(PullHoverAnchorView(anchor: otherProjectsAnchor).allowsHitTesting(false))
+                }
+            } else {
+                ProjectPopoverRow(
+                    height: height(for: entry),
+                    // Opening a project (or its hover actions) closes the
+                    // flyout; branch rows act in place.
+                    dismisses: { if case .folder = entry { true } else { false } }(),
+                    onDismiss: { setRailPopover(nil) }
+                ) { hovered in
+                    row(for: entry, hovered: hovered)
+                }
+            }
         }
     }
 
@@ -2416,9 +2467,8 @@ struct MainWindowView: View {
     /// The name a row's rename field starts from: custom name if set, else
     /// the default it displays.
     private func currentRowName(path: String, tabID: UUID) -> String {
-        let custom = terminals.tabs[path]?
-            .first { $0.id == tabID }?.customName ?? ""
-        return custom.isEmpty ? name(of: path) : custom
+        terminals.tabs[path]?.first { $0.id == tabID }
+            .map { terminals.title(of: $0, base: name(of: path)) } ?? name(of: path)
     }
 
     /// The topmost overlay tier: the capsule dialog (a true modal — it
@@ -2598,6 +2648,27 @@ struct MainWindowView: View {
     }
 
     /// Shared chrome for the "+ New" / "+ Add" rows.
+    /// The "Other projects" row: the sidebar's fold, and the rail
+    /// flyout's submenu opener.
+    private func otherProjectsRow(title: String, hovered: Bool) -> some View {
+        HStack(spacing: 9) {
+            LucideIcon("folder", size: 14)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 18, height: 18)
+            Text(title)
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.text.opacity(0.85))
+                .lineLimit(1)
+            Spacer(minLength: 0)
+            LucideIcon("chevron-right", size: 13)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 18, height: 18)
+        }
+        .padding(.vertical, 2)
+        .modifier(RowChrome(hovered: hovered, selected: false))
+        .contentShape(Rectangle())
+    }
+
     private func actionRowLabel(
         title: String, hovered: Bool, icon: String = "plus"
     ) -> some View {
@@ -2638,6 +2709,7 @@ struct MainWindowView: View {
                     && !detailShowsTerminal,
                 help: "Start a new chat",
                 action: {
+                    showHistory = false
                     chatTarget = ChatTarget(
                         path: NSHomeDirectory(), sessionFile: nil)
                 }
@@ -2670,6 +2742,13 @@ struct MainWindowView: View {
             .anchorPreference(key: SidebarFlyoutAnchorKey.self, value: .bounds) {
                 ["servers": $0]
             }
+            TopListRow(
+                icon: "history",
+                label: "History",
+                active: showHistory,
+                help: "What you were last working on, project by project",
+                action: { showHistory.toggle() }
+            )
         }
         // The table's `.fullWidth` style insets every cell 6pt from the
         // scroll view's edges before RowChrome's own `rowInset` applies
@@ -2806,11 +2885,16 @@ struct MainWindowView: View {
         // sideways when the window edge would clip it.
         let x = min(max(12, chipFrame.midX - width / 2), bounds.width - width - 12)
         return ZStack(alignment: .topLeading) {
+            // The click-away catcher starts BELOW the top bar: over the
+            // bar it swallowed hover and clicks, so with a menu open the
+            // other chips went dead. They stay live now (another chip
+            // swaps the menu, the same one closes it).
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture {
                     withAnimation(Theme.quick) { barDropdown = nil }
                 }
+                .padding(.top, chipFrame.maxY)
             VStack(alignment: .leading, spacing: 2) {
                 // Same header grammar and control size as the side
                 // panel's module cards: caps title, then the square
@@ -2842,7 +2926,7 @@ struct MainWindowView: View {
                     // narrow for one.
                     if !workspacePanelSuppressed {
                         PanelControlButton(
-                            icon: "panel-right-open", help: "Move into the side panel",
+                            icon: "pin", help: "Pin to the side panel",
                             action: {
                                 withAnimation(sheetSpring) {
                                     barDropdown = nil
@@ -2922,7 +3006,7 @@ struct MainWindowView: View {
             ForEach(terminals.tabs[path] ?? [], id: \.id) { tab in
                 let isMain = terminals.tabs[path]?.first?.id == tab.id
                 SubSidebarRow(
-                    title: tab.customName ?? name(of: path),
+                    title: terminals.title(of: tab, base: name(of: path)),
                     selected: false
                 ) {
                     withAnimation(Theme.quick) { barDropdown = nil }
@@ -2942,7 +3026,8 @@ struct MainWindowView: View {
                             .sessions[ref.filePath]?.phase else { return false }
                         return phase != .idle
                     }(),
-                    selected: docTarget == nil && inboxTarget == nil && chatTarget?.sessionFile == ref.filePath
+                    selected: docTarget == nil && inboxTarget == nil && !terminalSurfaceShowing
+                        && chatTarget?.sessionFile == ref.filePath
                 ) {
                     withAnimation(Theme.quick) { barDropdown = nil }
                     openChat(project: path, file: ref.filePath)
@@ -2997,6 +3082,8 @@ struct MainWindowView: View {
             Color.clear
                 .contentShape(Rectangle())
                 .onTapGesture { subServerFlyoutID = nil }
+                // Opened from the bar: leave the bar live above it.
+                .padding(.top, fromBar ? rowFrame.maxY : 0)
             Group {
                 if let server = liveServer(for: sid) {
                     ServerFlyoutCard(
@@ -3187,7 +3274,7 @@ struct MainWindowView: View {
                 setThemePicker(true)
             }
 
-            Button("Chat Colors…") {
+            Button("Accent Color…") {
                 showChatColors = true
             }
 
@@ -3562,9 +3649,11 @@ struct MainWindowView: View {
     private var headerTitle: String {
         switch selection {
         case let .project(path):
-            terminals.tabs[path]?.first?.customName ?? name(of: path)
+            terminals.tabs[path]?.first
+                .map { terminals.title(of: $0, base: name(of: path)) } ?? name(of: path)
         case let .shell(path, tab):
-            terminals.tabs[path]?.first { $0.id == tab }?.customName ?? name(of: path)
+            terminals.tabs[path]?.first { $0.id == tab }
+                .map { terminals.title(of: $0, base: name(of: path)) } ?? name(of: path)
         case .none: "Houston"
         }
     }
@@ -3590,6 +3679,37 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var detailContent: some View {
+        if showHistory {
+            historyPage
+        } else {
+            workspaceContent
+        }
+    }
+
+    /// What every project was last up to: one timeline by day, or
+    /// grouped by project (2026-12-09).
+    private var historyPage: some View {
+        HistoryPage(
+            store: workHistory,
+            projects: store.pinnedProjects,
+            displayName: { displayProjectName($0) },
+            chats: { path in
+                listedChats(for: path).map {
+                    (chatTitler.displayTitle($0), $0.filePath, $0.modified)
+                }
+            },
+            pulls: { path in
+                (branchPulls.pulls[path] ?? [:]).values.flatMap { $0 }
+                    .sorted { $0.number > $1.number }
+            },
+            onOpenProject: { openProjectChats($0) },
+            onOpenChat: { openChat(project: $0, file: $1) }
+        )
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    @ViewBuilder
+    private var workspaceContent: some View {
         // Chat mode swaps the surface, not the session: panes stay mounted
         // in TerminalSessionManager, so shells and agents keep running
         // underneath — and the chat can belong to a different project than
@@ -3602,9 +3722,8 @@ struct MainWindowView: View {
                let path = selection?.projectPath,
                path == chatTarget.path,
                terminals.hasPane(for: path) {
-                // The terminal runs to the top with the same gap it has
-                // on its other edges; the top bar FLOATS over it
-                // (2026-09-27) instead of pushing it down.
+                // The top bar FLOATS over the terminal; the terminal's
+                // top gutter clears it.
                 ZStack(alignment: .top) {
                     terminalCard(path)
                     chatHeaderBar(chatTarget.path)
@@ -3658,8 +3777,8 @@ struct MainWindowView: View {
         TerminalHostView(path: path, tabID: selection?.tabID)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.leading, sidebarCollapsed ? 0 : terminalCardGap)
-            .padding(.trailing, workspacePanelOpen ? 0 : terminalCardGap + 2)
-            .padding(.top, chatTarget == nil ? 2 : 74)
+            .padding(.trailing, terminalCardGap)
+            .padding(.top, chatTarget == nil ? 2 : Self.topBarSlot + 6)
             .padding(.bottom, 10)
     }
 
@@ -3761,7 +3880,7 @@ struct MainWindowView: View {
                 let list = terminals.tabs[path] ?? []
                 out.append(.row(
                     id: .project(path),
-                    title: list.first?.customName ?? name(of: path)
+                    title: list.first.map { terminals.title(of: $0, base: name(of: path)) } ?? name(of: path)
                 ))
                 // Extra terminals in the same directory: full peer rows,
                 // same name — rename is there for anyone who wants to
@@ -3769,7 +3888,7 @@ struct MainWindowView: View {
                 for tab in list.dropFirst() {
                     out.append(.row(
                         id: .shell(path: path, tab: tab.id),
-                        title: tab.customName ?? name(of: path)
+                        title: terminals.title(of: tab, base: name(of: path))
                     ))
                 }
             }
@@ -3786,34 +3905,91 @@ struct MainWindowView: View {
         // save). Pinned projects (right-click ▸ Pin) sit above a hairline
         // in the same section, everything else in its stored order below.
         out.append(.header("Projects"))
-        let starred = store.pinnedProjects.filter { settings.starredProjects.contains($0) }
-        let rest = store.pinnedProjects.filter { !settings.starredProjects.contains($0) }
-        // A project's worktrees nest right under it, named by branch,
-        // then its other local branches (2026-12-04) — the default branch
-        // is left out, and so is a branch a worktree row already shows.
-        func appendProject(_ path: String) {
-            out.append(.folder(path: path, name: name(of: path)))
-            var shownBranches = Set<String>()
-            for tree in git.worktrees[path] ?? []
-            where !store.pinnedProjects.contains(tree.path) {
-                out.append(.folder(path: tree.path, name: tree.label))
-                if let branch = tree.branch { shownBranches.insert(branch) }
-            }
-            for branch in branchPulls.listings[path]?.branches ?? []
-            where !shownBranches.contains(branch) {
-                out.append(.branch(repo: path, name: branch))
-            }
-        }
-        for path in starred { appendProject(path) }
-        if !starred.isEmpty, !rest.isEmpty {
-            out.append(.divider("projects-pinned"))
-        }
-        for path in rest { appendProject(path) }
+        out.append(contentsOf: projectEntries)
         return out
     }
 
+    /// The Projects section's rows, shared by the sidebar table and the
+    /// collapsed rail's Projects flyout so the two can't drift apart.
+    private var projectEntries: [SidebarEntry] {
+        let groups = projectGroups
+        // The rest never unfolds in the list: the "Other projects" row
+        // opens them as a menu beside the sidebar (`otherProjectsFlyout`).
+        guard groups.grouped else { return groups.pinned + groups.other }
+        return groups.pinned + Self.otherProjectsFold
+    }
+
+    /// The line under the pinned projects and the "Other projects" row.
+    private static let otherProjectsFold: [SidebarEntry] = [
+        .divider("projects-pinned"),
+        .action(key: otherProjectsKey, title: "Other projects"),
+    ]
+
+    /// Pinned projects (above the line) and the rest, each with its
+    /// worktree and branch rows. With something pinned, the rest folds
+    /// into the "Other projects" group (2026-12-07); nothing pinned = a
+    /// flat list, no group.
+    private var projectGroups: (pinned: [SidebarEntry], other: [SidebarEntry], grouped: Bool) {
+        let starred = starredOrder
+        let rest = store.pinnedProjects.filter { !settings.starredProjects.contains($0) }
+        // A dragged pinned project is out of the flow: its row (same
+        // entry, so the table MOVES it and its gesture lives on) is the
+        // slot. A project coming from the others gets a placeholder.
+        let dragged = draggedPin.flatMap { starred.contains($0) ? $0 : nil }
+        let others = starred.filter { $0 != dragged }
+        let slot = dragged.flatMap { pinSlot ?? starred.firstIndex(of: $0) } ?? pinSlot
+        let slotEntry = dragged.map { SidebarEntry.folder(path: $0, name: name(of: $0)) }
+            ?? Self.pinSlotEntry
+        var pinned: [SidebarEntry] = []
+        for (index, path) in others.enumerated() {
+            if slot == index { pinned.append(slotEntry) }
+            pinned += projectRows(path)
+        }
+        if let slot, slot >= others.count { pinned.append(slotEntry) }
+        return (pinned, rest.flatMap(projectRows), !starred.isEmpty && !rest.isEmpty)
+    }
+
+    /// The pinned projects in the order the user arranged them: the
+    /// order of `starredProjects` itself, which only a pin, an unpin or a
+    /// drag changes, so it is the same on every launch.
+    private var starredOrder: [String] {
+        settings.starredProjects.filter { store.pinnedProjects.contains($0) }
+    }
+
+    /// A project's rows: itself, its worktrees nested right under it and
+    /// named by branch, then its other local branches (2026-12-04). The
+    /// default branch is left out, and so is a branch a worktree row
+    /// already shows.
+    private func projectRows(_ path: String) -> [SidebarEntry] {
+        var out: [SidebarEntry] = [.folder(path: path, name: name(of: path))]
+        var shownBranches = Set<String>()
+        for tree in git.worktrees[path] ?? []
+        where !store.pinnedProjects.contains(tree.path) {
+            out.append(.folder(path: tree.path, name: tree.label))
+            if let branch = tree.branch { shownBranches.insert(branch) }
+        }
+        for branch in branchPulls.listings[path]?.branches ?? []
+        where !shownBranches.contains(branch) {
+            out.append(.branch(repo: path, name: branch))
+        }
+        return out
+    }
+
+    /// The dotted slot a dragged project would drop into. A divider, so
+    /// it is inert: no hover, no click.
+    static let pinSlotKey = "pin-slot"
+    private static let pinSlotEntry = SidebarEntry.divider(pinSlotKey)
+
     /// A worktree row nested under its project (a worktree the user
     /// added as a project of its own stays a plain row).
+    static let otherProjectsKey = "other-projects"
+
+    /// The sidebar project a folder row belongs to: itself, or the main
+    /// checkout of a nested worktree.
+    private func owningProject(_ path: String) -> String {
+        isNestedWorktree(path) ? (git.mainRepo(of: path) ?? path) : path
+    }
+
     private func isNestedWorktree(_ path: String) -> Bool {
         !store.pinnedProjects.contains(path) && git.mainRepo(of: path) != nil
     }
@@ -3850,6 +4026,115 @@ struct MainWindowView: View {
         store.settingsChanged()
     }
 
+    /// A project dropped on the pinned zone (or back on the others).
+    private func setStarred(_ path: String, _ starred: Bool) {
+        guard isStarred(path) != starred else { return }
+        toggleStar(path)
+    }
+
+    /// A project row is being dragged (drag across the line to pin or
+    /// unpin). Tracked by hand from the live pointer rather than through
+    /// system drag and drop: the rows live in different hosting views
+    /// (table rows, the flyout card) and `.onDrag`/`.onDrop` between them
+    /// never delivered (2026-12-07). Zones hang off the "Other projects"
+    /// row: above it in the same column = pinned; on it, or out over the
+    /// open menu to its right = other.
+    private func projectDragMoved(_ path: String) {
+        let header = projectsHeaderAnchor.view.flatMap { $0.window == nil ? nil : $0 }
+        let fold = otherProjectsAnchor.view.flatMap { $0.window == nil ? nil : $0 }
+        guard let window = (header ?? fold)?.window, let content = window.contentView else { return }
+        let height = content.bounds.height
+        let pointer = window.convertPoint(fromScreen: NSEvent.mouseLocation)
+        let point = CGPoint(x: pointer.x, y: height - pointer.y)
+        func rect(_ view: NSView) -> CGRect {
+            let frame = view.convert(view.bounds, to: nil)
+            return CGRect(x: frame.minX, y: height - frame.maxY, width: frame.width, height: frame.height)
+        }
+        projectDrag.update(name: name(of: path), in: window)
+
+        let starred = starredOrder
+        let own = starred.firstIndex(of: path)
+        if own != nil, draggedPin != path { draggedPin = path }
+        let foldRow = fold.map(rect)
+
+        // A pinned project back on the "Other projects" row, or out over
+        // its open menu: unpin.
+        if own != nil, let row = foldRow,
+           row.insetBy(dx: -12, dy: -4).contains(point)
+            || (railOtherProjectsShown && point.x > row.maxX + 12) {
+            if pinSlot != nil { pinSlot = nil }
+            if pinDropTarget != false { pinDropTarget = false }
+            return
+        }
+
+        // The pinned rows as laid out right now: every pinned project
+        // but the dragged one, with the slot's gap where it stands. Under
+        // the Projects header, or (rail flyout, no header) over the line
+        // above the fold row.
+        let others = starred.filter { $0 != path }
+        let shown = own == nil ? pinSlot : (pinSlot ?? own)
+        let heights = others.map { projectRows($0).reduce(CGFloat(0)) { $0 + self.height(for: $1) } }
+        let slotHeight = self.height(for: Self.pinSlotEntry)
+        let total = heights.reduce(0, +) + (shown == nil ? 0 : slotHeight)
+        let line = self.height(for: .divider("projects-pinned"))
+        let column: CGRect, top: CGFloat
+        if let header {
+            column = rect(header)
+            top = column.maxY
+        } else if let row = foldRow {
+            column = row
+            top = row.minY - line - total
+        } else {
+            return
+        }
+        let inside = point.x > column.minX - 12 && point.x < column.maxX + 12
+            && point.y > top - 8 && point.y < top + total + line
+        var slot: Int?
+        if inside {
+            // Before the first project whose middle is below the pointer.
+            var index = others.count
+            var y = top
+            for (i, rowsHeight) in heights.enumerated() {
+                if shown == i { y += slotHeight }
+                if point.y < y + rowsHeight / 2 {
+                    index = i
+                    break
+                }
+                y += rowsHeight
+            }
+            slot = index
+        }
+        if pinSlot != slot { pinSlot = slot }
+        let zone: Bool? = slot == nil ? nil : true
+        if pinDropTarget != zone { pinDropTarget = zone }
+    }
+
+    private func projectDragEnded(_ path: String) {
+        projectDrag.end()
+        if pinDropTarget == false {
+            setStarred(path, false)
+        } else if let pinSlot {
+            placePinned(path, at: pinSlot)
+        }
+        pinSlot = nil
+        draggedPin = nil
+        pinDropTarget = nil
+    }
+
+    /// Pins a project at a place among the pinned ones, or moves one
+    /// that is already there. `slot` counts the pinned projects without
+    /// the moved one.
+    private func placePinned(_ path: String, at slot: Int) {
+        var order = starredOrder.filter { $0 != path }
+        order.insert(path, at: min(max(slot, 0), order.count))
+        guard order != starredOrder else { return }
+        updateSettings { settings in
+            // Starred paths the sidebar no longer lists keep their star.
+            settings.starredProjects = order + settings.starredProjects.filter { !order.contains($0) }
+        }
+        store.settingsChanged()
+    }
+
     private func name(of path: String) -> String {
         path == NSHomeDirectory() ? "~" : (path as NSString).lastPathComponent
     }
@@ -3857,6 +4142,7 @@ struct MainWindowView: View {
     /// Open a chat from the chats panel — never moves the terminal
     /// selection. The panel stays put: it's part of the project view.
     private func openChat(project: String, file: String) {
+        showHistory = false
         chatTarget = ChatTarget(path: project, sessionFile: file.isEmpty ? nil : file)
         detailShowsTerminal = false
         docTarget = nil
@@ -3870,6 +4156,7 @@ struct MainWindowView: View {
     /// right sheet (2026-09-20 layout — chats live in the right sidebar,
     /// not nested under the project row).
     private func openProjectChats(_ path: String) {
+        showHistory = false
         // Click a project → type immediately, whether this lands on a
         // fresh composer or the chat already open.
         defer { NotificationCenter.default.post(name: .houstonFocusComposer, object: nil) }
@@ -4100,7 +4387,7 @@ struct MainWindowView: View {
     /// across the line once the window grew back (2026-09-27).
     private static let minWorkspaceSurface: CGFloat = 560
     /// The panel column's full slot: card + its air on both sides.
-    private static let workspacePanelSlot: CGFloat = subSidebarWidth + 24 + 14
+    private static let workspacePanelSlot: CGFloat = subSidebarWidth + 1
 
     /// The window is too narrow for the side panel: the items are forced
     /// back into the top bar without touching the user's saved layout —
@@ -4117,7 +4404,8 @@ struct MainWindowView: View {
     /// Items actually shown in the side panel right now — the saved
     /// choice, unless the breakpoint forces them all into the bar.
     private var shownPanelItems: Set<WorkspaceItem> {
-        workspacePanelSuppressed ? [] : workspaceItems
+        // Terminals live in the top bar's switcher, never a module.
+        workspacePanelSuppressed ? [] : workspaceItems.subtracting([.terminals])
     }
 
     private func moveToPanel(_ item: WorkspaceItem) {
@@ -4163,168 +4451,140 @@ struct MainWindowView: View {
         }
     }
 
-    /// The workspace panel's layout slot: the card hangs top-right and
-    /// the rest of the slot is empty air, so the panel reads as floating.
-    /// The slot's right edge is pinned (the sheet reservation sits after
-    /// it), so the trailing-anchored card holds a FIXED integral x while
-    /// the width animates — opening reads as a leftward reveal, and no
-    /// frame can rasterize the rows at a fractional offset.
+    /// The workspace panel's layout slot: a docked column on the right,
+    /// full height, behind a hairline (2026-12-07; it was a stack of
+    /// floating cards). The slot's right edge is pinned (the sheet
+    /// reservation sits after it), so the trailing-anchored column holds
+    /// a FIXED integral x while the width animates: opening reads as a
+    /// leftward reveal, and no frame can rasterize the rows at a
+    /// fractional offset.
     private func workspacePanelColumn(_ path: String?) -> some View {
         let open = path != nil && !shownPanelItems.isEmpty
-        return GeometryReader { geo in
-            if let path {
-                workspaceCard(path, maxHeight: geo.size.height - 36)
-                    .frame(
-                        maxWidth: .infinity, maxHeight: .infinity,
-                        alignment: .topTrailing
-                    )
-                    // Air on BOTH sides — the card floats, never touching
-                    // the window edge; 24 off the right edge to match the
-                    // top bar's stand-off.
-                    .padding(.trailing, 24)
-                    .frame(width: Self.subSidebarWidth + 24 + 14)
+        return Color.clear
+            .overlay(alignment: .trailing) {
+                if let path {
+                    HStack(spacing: 0) {
+                        Rectangle().fill(Theme.borderSidebar).frame(width: 1)
+                        workspaceCard(path)
+                    }
+                    .frame(width: Self.workspacePanelSlot)
+                }
             }
-        }
-        .modifier(WholePixelWidth(
-            width: open ? Self.subSidebarWidth + 24 + 14 : 0))
-        .clipped()
+            .modifier(WholePixelWidth(width: open ? Self.workspacePanelSlot : 0))
+            .clipped()
     }
 
-    /// The floating workspace panel (2026-09-23 mock): each module is its
-    /// OWN rounded card — TERMINALS, CHATS… — stacked with a gap, on the
-    /// dropdown surface color. Each card's header carries the caps title
-    /// and, in its top-right corner, the always-visible square controls
-    /// (add, move to the top bar). The stack is sized to CONTENT (capped
-    /// at the window) and scrolls past the cap.
-    private func workspaceCard(_ path: String, maxHeight: CGFloat) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if shownPanelItems.contains(.branches) {
-                    moduleCard { subBranchesSection(path) }
-                }
-                if shownPanelItems.contains(.servers) {
-                    moduleCard { subServersSection(path) }
-                }
-                if shownPanelItems.contains(.terminals) {
-                    moduleCard { subTerminalsSection(path) }
-                }
-                if shownPanelItems.contains(.chats) {
-                    moduleCard { subChatsSection(path) }
-                }
-                if shownPanelItems.contains(.inbox) {
-                    moduleCard { subInboxSection(path) }
-                }
-                if shownPanelItems.contains(.docs) {
-                    moduleCard { subDocsSection(path) }
-                }
-                if shownPanelItems.contains(.tasks) {
-                    moduleCard { subTasksSection(path) }
+    /// The docked workspace panel: one flat column on the side chrome.
+    /// Hierarchy is three steps (2026-12-09): a module title (13pt
+    /// semibold, with its controls), its rows (13pt), and any sub-group
+    /// inside it (10pt caps, indented with its rows). Modules are set
+    /// apart by air and a hairline, not boxes. Scrolls when the modules
+    /// outgrow the window.
+    private func workspaceCard(_ path: String) -> some View {
+        let order: [WorkspaceItem] = [.branches, .servers, .chats, .inbox, .docs, .tasks]
+        let shown = order.filter { shownPanelItems.contains($0) }
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                ForEach(Array(shown.enumerated()), id: \.element) { index, item in
+                    moduleCard(first: index == 0) {
+                        switch item {
+                        case .branches: subBranchesSection(path)
+                        case .servers: subServersSection(path)
+                        case .chats: subChatsSection(path)
+                        case .inbox: subInboxSection(path)
+                        case .docs: subDocsSection(path)
+                        case .tasks: subTasksSection(path)
+                        case .terminals: EmptyView()
+                        }
+                    }
                 }
             }
-            .background(GeometryReader { proxy in
-                Color.clear.preference(
-                    key: WorkspacePanelHeightKey.self,
-                    value: proxy.size.height
-                )
-            })
+            .padding(.bottom, 16)
         }
-        // No scrollbar (2026-09-27): the card's content scrolls past the
-        // cap, but an indicator over the module cards read as a glitch —
-        // and a stray one appeared when a module was docked to the bar.
+        // No scrollbar (2026-09-27): an indicator over the modules read
+        // as a glitch.
         .hiddenScrollbar()
         .frame(width: Self.subSidebarWidth)
-        .frame(height: min(max(workspaceContentHeight, 120), maxHeight))
-        .onPreferenceChange(WorkspacePanelHeightKey.self) {
-            workspaceContentHeight = $0
-        }
-        .padding(.top, 24)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(ChromeGlass(shape: Rectangle(), flat: inTerminalView))
         .task(id: path) { chatIndex.refresh(path, force: true) }
     }
 
-    /// One module's card: a tight uniform inset, the rows' own 8px
-    /// padding carrying the text alignment (hover pills run nearly edge
-    /// to edge, like a Popover's items).
+    /// One module's section: 12pt gutters (the rows' own 8pt padding
+    /// puts text on a 20pt margin) and a hairline above every module but
+    /// the first, inset to the gutters so it reads as a break in one
+    /// list rather than a box edge.
     private func moduleCard<Content: View>(
-        @ViewBuilder _ content: () -> Content
+        first: Bool, @ViewBuilder _ content: () -> Content
     ) -> some View {
         content()
-            .padding(10)
+            .padding(.horizontal, 12)
+            .padding(.top, first ? 14 : 12)
+            .padding(.bottom, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ChromeGlass(
-                shape: RoundedRectangle(cornerRadius: Theme.radiusFloat),
-                flat: inTerminalView
-            ))
+            .overlay(alignment: .top) {
+                if !first {
+                    Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+                        .padding(.horizontal, 20)
+                }
+            }
     }
 
-    /// The chat view's top bar: the project title plus a labeled chip
-    /// for every workspace item NOT currently in the side panel.
-    /// Clicking a chip moves that item into the panel; the panel
-    /// section's arrow sends it back here.
+    /// The top bar's layout slot: 30pt of air (clear of the titlebar's
+    /// drag strip, which eats clicks), the 40pt pill, a little below.
+    private static let topBarSlot: CGFloat = 30 + 40 + 2
+
+    /// The workspace's top bar: a pill floating centered over the chat
+    /// or terminal (2026-12-09, back from the docked strip). Left to
+    /// right: the project switcher, the Chat | Terminal switch (which
+    /// carries the project's terminals and their "+"), then a chip for
+    /// every workspace item NOT in the side panel.
     private func chatHeaderBar(_ path: String) -> some View {
-        // The pill is as wide as its chips need, which can exceed the
-        // detail column (a wide thread sheet leaves it little room). An
-        // overflowing fixed-size child used to push the WHOLE window
-        // layout wider than the window — sidebar and sheet both clipped
-        // (2026-10-01). It now scrolls sideways inside its own lane,
-        // centered whenever it fits.
-        GeometryReader { geo in
+        // Centered and still when the pill fits. An
+        // overflowing fixed-size child pushed the WHOLE window layout
+        // wider (2026-10-01), but an always-on scroll view made the
+        // chips flaky to click (a click with any travel read as a pan).
+        let items = barItems(path)
+        return ViewThatFits(in: .horizontal) {
+            // Widest first: every chip, then one fewer each time with
+            // the rest folded into "More". The bar never outgrows its
+            // column.
+            ForEach(Array(stride(from: items.count, through: 0, by: -1)), id: \.self) { shown in
+                // A lone leftover would only trade its chip for a More
+                // chip of the same size.
+                if items.count - shown != 1 {
+                    chatHeaderPill(path, items: items, shown: shown)
+                }
+            }
+            // Many terminals expanded can still outrun it: scroll.
             ScrollView(.horizontal, showsIndicators: false) {
-                chatHeaderPill(path)
-                    .frame(minWidth: geo.size.width)
+                chatHeaderPill(path, items: items, shown: 0)
             }
         }
+        .frame(maxWidth: .infinity)
         .frame(height: 40)
-        .padding(.top, 24)
+        .padding(.horizontal, 12)
+        .padding(.top, 30)
         .padding(.bottom, 2)
     }
 
-    private func chatHeaderPill(_ path: String) -> some View {
-        HStack(spacing: 14) {
-            // The project name is a switcher: pick another project and
-            // the whole workspace retargets to it.
-            Menu {
-                ForEach(store.pinnedProjects, id: \.self) { project in
-                    Toggle(displayProjectName(project), isOn: Binding(
-                        get: { project == path },
-                        set: { _ in switchWorkspaceProject(to: project) }
-                    ))
+    private func chatHeaderPill(
+        _ path: String, items: [WorkspaceItem], shown: Int
+    ) -> some View {
+        HStack(spacing: 6) {
+            projectSwitcher(path)
+            surfaceSwitch(path)
+            HStack(spacing: 4) {
+                ForEach(items.prefix(shown), id: \.self) { barChip($0, path: path) }
+                if shown < items.count {
+                    moreChip(Array(items.dropFirst(shown)), path: path)
                 }
-            } label: {
-                HStack(spacing: 5) {
-                    Text(displayProjectName(path))
-                        .font(.system(size: 15, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                    LucideIcon("chevron-down", size: 12)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .contentShape(Rectangle())
-            }
-            .menuStyle(.button)
-            .buttonStyle(.plain)
-            .menuIndicator(.hidden)
-            .fixedSize()
-            .help("Switch project")
-            // Servers only earns a chip while something is actually
-            // listening in this project — an idle "Servers" item was
-            // dead weight in the bar (the side panel's section still
-            // offers Start server).
-            let liveServers = servers.devServers.contains { $0.cwd == path }
-            ForEach(
-                WorkspaceItem.allCases.filter {
-                    !shownPanelItems.contains($0) && ($0 != .servers || liveServers)
-                        // Inbox only once the repo is known to be on GitHub.
-                        && ($0 != .inbox || inbox.status(for: path) != .notGitHub)
-                },
-                id: \.self
-            ) { item in
-                barChip(item, path: path)
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 6)
         .frame(height: 40)
-        // The bar HUGS its content — just slightly wider than the text —
-        // and floats centered, a pill, not a strip.
+        // The bar HUGS its content and floats centered: a pill, not a
+        // strip.
         .fixedSize(horizontal: true, vertical: false)
         .background(ChromeGlass(
             shape: RoundedRectangle(cornerRadius: Theme.radiusFloat),
@@ -4334,6 +4594,196 @@ struct MainWindowView: View {
             RoundedRectangle(cornerRadius: Theme.radiusFloat)
                 .strokeBorder(Theme.borderSidebar, lineWidth: 1)
         )
+    }
+
+    /// The project name is a switcher: pick another project and the
+    /// whole workspace retargets to it.
+    private func projectSwitcher(_ path: String) -> some View {
+        Menu {
+            ForEach(store.pinnedProjects, id: \.self) { project in
+                Toggle(displayProjectName(project), isOn: Binding(
+                    get: { project == path },
+                    set: { _ in switchWorkspaceProject(to: project) }
+                ))
+            }
+        } label: {
+            HStack(spacing: 5) {
+                Text(displayProjectName(path))
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                LucideIcon("chevron-down", size: 12)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            // The whole 30pt block takes the click, not just the glyphs.
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Switch project")
+    }
+
+    /// Chat | Terminal | +: which surface the workspace shows. The
+    /// project's terminals live HERE (2026-12-09), not in a module: "+"
+    /// opens another one (it lands in the left sidebar too). With
+    /// several open the switch stays one "Terminal" segment wearing the
+    /// count, and grows a segment per terminal only while the pointer is
+    /// on it, so a project with many terminals never crowds the bar.
+    private func surfaceSwitch(_ path: String) -> some View {
+        let tabs = terminals.tabs[path] ?? []
+        let onTerminal = terminalSurfaceShowing && selection?.projectPath == path
+        let activeID: UUID? = onTerminal ? (selection?.tabID ?? tabs.first?.id) : nil
+        let expanded = terminalsExpanded && tabs.count > 1
+        let menuTab = tabs.first { $0.id == activeID } ?? (tabs.count == 1 ? tabs.first : nil)
+        return HStack(spacing: 2) {
+            SurfaceSegment(icon: "message-square-text", label: "Chat", active: !onTerminal) {
+                showChatSurface(path)
+            }
+            if expanded {
+                ForEach(Array(tabs.enumerated()), id: \.element.id) { index, tab in
+                    SurfaceSegment(
+                        icon: "square-terminal",
+                        label: tab.customName ?? "Terminal \(tab.number)",
+                        active: activeID == tab.id,
+                        onRename: { promptRenameTerminal(path: path, tabID: tab.id) },
+                        onClose: { terminals.closeTab(path: path, tabID: tab.id) }
+                    ) {
+                        select(index == 0 ? .project(path) : .shell(path: path, tab: tab.id))
+                    }
+                }
+            } else {
+                SurfaceSegment(
+                    icon: "square-terminal",
+                    label: terminalSegmentLabel(tabs, activeID: activeID),
+                    count: tabs.count > 1 ? tabs.count : nil,
+                    active: onTerminal,
+                    // The menu acts on the terminal on screen, else the
+                    // project's only one.
+                    onRename: menuTab.map { tab in
+                        { promptRenameTerminal(path: path, tabID: tab.id) }
+                    },
+                    onClose: menuTab.map { tab in
+                        { terminals.closeTab(path: path, tabID: tab.id) }
+                    }
+                ) { showTerminalSurface(path) }
+            }
+            SurfaceAddButton(help: "New terminal") { newTerminal(in: path) }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.text.opacity(0.05)))
+        .fixedSize()
+        .contentShape(Rectangle())
+        .onHover { inside in
+            terminalsHoverTask?.cancel()
+            // A beat before growing, so a pointer crossing the bar
+            // doesn't flap it; a longer one before collapsing.
+            terminalsHoverTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(inside ? 180 : 450))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.16)) { terminalsExpanded = inside }
+            }
+        }
+    }
+
+    /// The collapsed Terminal segment names the terminal on screen when
+    /// it has a name of its own or there are several to tell apart.
+    private func terminalSegmentLabel(_ tabs: [TerminalTab], activeID: UUID?) -> String {
+        guard let activeID, let index = tabs.firstIndex(where: { $0.id == activeID }) else {
+            return "Terminal"
+        }
+        if let name = tabs[index].customName { return name }
+        return tabs.count > 1 ? "Terminal \(tabs[index].number)" : "Terminal"
+    }
+
+    /// Rename from the top bar, where there is no row to edit in place.
+    private func promptRenameTerminal(path: String, tabID: UUID) {
+        guard let name = promptForText(
+            title: "Rename Terminal",
+            message: "Leave it empty to go back to the default name.",
+            placeholder: currentRowName(path: path, tabID: tabID)
+        ) else { return }
+        terminals.renameTab(
+            path: path, tabID: tabID,
+            to: name.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    private func showChatSurface(_ path: String) {
+        closeBarDropdown()
+        detailShowsTerminal = false
+        inboxTarget = nil
+        NotificationCenter.default.post(name: .houstonFocusComposer, object: nil)
+    }
+
+    /// The project's terminal: the one last shown when there is one,
+    /// else its first, else a new one.
+    private func showTerminalSurface(_ path: String) {
+        closeBarDropdown()
+        if let current = selection, current.projectPath == path, terminals.hasPane(for: path) {
+            select(current)
+        } else if terminals.hasPane(for: path) {
+            select(.project(path))
+        } else {
+            newTerminal(in: path)
+        }
+    }
+
+    /// The workspace items that ride the bar, in display order.
+    private func barItems(_ path: String) -> [WorkspaceItem] {
+        // Servers only earns a chip while something is actually
+        // listening in this project — an idle "Servers" item was dead
+        // weight in the bar (the side panel's section still offers
+        // Start server).
+        let liveServers = servers.devServers.contains { $0.cwd == path }
+        return WorkspaceItem.allCases.filter {
+            $0 != .terminals
+                && !shownPanelItems.contains($0) && ($0 != .servers || liveServers)
+                // Inbox only once the repo is known to be on GitHub.
+                && ($0 != .inbox || inbox.status(for: path) != .notGitHub)
+        }
+    }
+
+    /// The "…" button: the chips that didn't fit. Picking one opens the same
+    /// dropdown its chip would, hung off this chip (it publishes the
+    /// hidden items' anchors).
+    private func moreChip(_ hidden: [WorkspaceItem], path: String) -> some View {
+        Menu {
+            ForEach(hidden, id: \.self) { item in
+                Button(moreLabel(item, path: path)) { toggleBarDropdown(item) }
+            }
+        } label: {
+            // Three dots in a 30pt rounded square, the chips' height.
+            LucideIcon("ellipsis", size: 15)
+                .foregroundStyle(Theme.text)
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.text.opacity(0.06)))
+                .contentShape(Rectangle())
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+        .anchorPreference(key: SidebarFlyoutAnchorKey.self, value: .bounds) { bounds in
+            Dictionary(uniqueKeysWithValues: hidden.map { ("barchip:" + $0.rawValue, bounds) })
+        }
+    }
+
+    private func moreLabel(_ item: WorkspaceItem, path: String) -> String {
+        switch item {
+        case .branches: BranchPeek.branch(path) ?? "Branches"
+        case .servers: "Servers"
+        case .terminals: "Terminals"
+        case .chats: "Chats"
+        case .inbox:
+            inbox.items(for: path).isEmpty ? "Inbox" : "Inbox · \(inbox.items(for: path).count)"
+        case .docs: "Docs"
+        case .tasks: "Tasks"
+        }
     }
 
     /// A workspace item's top-bar chip: icon + label (Branches and Chats
@@ -4369,21 +4819,8 @@ struct MainWindowView: View {
                     }
                 }
             case .terminals:
-                if (terminals.tabs[path] ?? []).isEmpty {
-                    // No terminals yet: the chip IS the create affordance —
-                    // one click opens a terminal in this directory (it
-                    // lands in the sidebar like any other). Label only:
-                    // no icon, no dot.
-                    headerChip(
-                        icon: nil,
-                        label: "+ New Terminal"
-                    ) { newTerminal(in: path) }
-                } else {
-                    headerChip(
-                        icon: "square-terminal",
-                        label: "Terminals"
-                    ) { toggleBarDropdown(item) }
-                }
+                // Terminals ride the Chat | Terminal switch.
+                EmptyView()
             case .chats:
                 let busy = (chatIndex.chats[path] ?? []).contains {
                     guard let phase = ChatSessionHub.shared
@@ -4449,25 +4886,7 @@ struct MainWindowView: View {
         icon: String?, label: String, dotColor: Color? = nil,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 7) {
-                if let icon {
-                    LucideIcon(icon, size: 13)
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                if let dotColor {
-                    Circle().fill(dotColor).frame(width: 6, height: 6)
-                }
-                Text(label)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        HeaderChip(icon: icon, label: label, dotColor: dotColor, action: action)
     }
 
     @ViewBuilder
@@ -4810,30 +5229,6 @@ struct MainWindowView: View {
                     dot: Theme.dotIdle, muted: true,
                     selected: false
                 ) { toggleRightPanel(.server(recent.id)) }
-            }
-        }
-    }
-
-    private func subTerminalsSection(_ path: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            SubSectionHeader(
-                title: "TERMINALS", addHelp: "Open a terminal in this project",
-                onAdd: { newTerminal(in: path) },
-                onMoveToBar: { moveToBar(.terminals) }
-            )
-            ForEach(terminals.tabs[path] ?? [], id: \.id) { tab in
-                let isMain = terminals.tabs[path]?.first?.id == tab.id
-                SubSidebarRow(
-                    title: tab.customName ?? name(of: path),
-                    selected: selection == (isMain
-                        ? .project(path) : .shell(path: path, tab: tab.id)),
-                    // The tab-prune onChange re-points a selection whose
-                    // tab closed, same as the main sidebar's ✕.
-                    onClose: { terminals.closeTab(path: path, tabID: tab.id) }
-                ) {
-                    select(isMain
-                        ? .project(path) : .shell(path: path, tab: tab.id))
-                }
             }
         }
     }
@@ -5381,14 +5776,16 @@ struct MainWindowView: View {
         case .folder:
             // 26 of content + 4 of in-row vertical padding.
             return 30
-        case .divider:
-            // A hairline with a little air either side.
-            return 11
+        case let .divider(key):
+            // The drop slot stands in for a project row; otherwise a
+            // hairline with a little air either side.
+            return key == Self.pinSlotKey ? 30 : 11
         case .branch:
             return 26
         case let .action(key, _):
             // "New" stands in for the first terminal row — same height as one
             // (28pt), so the sections below don't jump when it's swapped out.
+            if key == Self.otherProjectsKey { return 30 }
             return key == "new-terminal" ? 28 : 24
         case .row:
             return 28
@@ -5397,9 +5794,26 @@ struct MainWindowView: View {
 
     // MARK: - Sidebar rows
 
+    /// Where the dragged project will land.
+    private var pinSlotShape: some View {
+        RoundedRectangle(cornerRadius: Theme.radiusControl)
+            .fill(chatStyle.bubble.opacity(0.14))
+            .overlay(
+                RoundedRectangle(cornerRadius: Theme.radiusControl)
+                    .strokeBorder(
+                        chatStyle.bubble.opacity(0.8),
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                    )
+            )
+            .padding(.horizontal, 3)
+            .padding(.vertical, 2)
+    }
+
     @ViewBuilder
     private func row(for entry: SidebarEntry, hovered: Bool) -> some View {
         switch entry {
+        case .divider(Self.pinSlotKey):
+            pinSlotShape
         case .divider:
             Rectangle()
                 .fill(Theme.borderSidebar)
@@ -5436,15 +5850,31 @@ struct MainWindowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
+            // The pinned rows start under this header: the drag's slots
+            // are measured from it.
+            .background {
+                if title == "Projects" {
+                    PullHoverAnchorView(anchor: projectsHeaderAnchor).allowsHitTesting(false)
+                }
+            }
             .padding(.leading, 10)
             // 10 + half the 20pt button = the 20pt center line every
             // hover icon in the sidebar right-aligns to (RowChrome rows:
             // 3 inset + 8 padding + half an 18pt frame).
             .padding(.trailing, 10)
 
+        case let .action(key, title) where key == Self.otherProjectsKey:
+            // Every project that isn't pinned, as a menu beside the row.
+            otherProjectsRow(
+                title: title,
+                hovered: hovered || pinDropTarget == false || railOtherProjectsShown
+            )
+            .background(PullHoverAnchorView(anchor: otherProjectsAnchor).allowsHitTesting(false))
+            .onTapGesture { toggleOtherProjectsFlyout() }
+
         case let .action(_, title):
-            // The only action row today is "new-terminal" (the Terminals
-            // section's stand-in while no shell is open).
+            // "new-terminal": the Terminals section's stand-in while no
+            // shell is open.
             actionRowLabel(title: title, hovered: hovered)
                 .onTapGesture { runAction("new-terminal") }
 
@@ -5455,7 +5885,7 @@ struct MainWindowView: View {
             // the quick actions ("+" starts a chat, the terminal glyph
             // adds an instance up in Terminals); a working chat anywhere
             // in the project surfaces as the trailing accent dot.
-            let chatOpen = chatTarget?.path == path
+            let chatOpen = chatTarget?.path == path && !terminalSurfaceShowing
             let busy = chatHub.sessions.values.contains {
                 $0.projectPath == path && $0.phase != .idle
             }
@@ -5520,6 +5950,16 @@ struct MainWindowView: View {
             .modifier(RowChrome(hovered: hovered, selected: chatOpen))
             .modifier(PullHover(hovered: hovered, pulls: pulls))
             .onTapGesture { openProjectChats(path) }
+            // While this pinned project is dragged, its row IS the slot.
+            // Hidden, not removed: the drag's gesture lives on this row.
+            .opacity(draggedPin == path ? 0 : 1)
+            .overlay { if draggedPin == path { pinSlotShape } }
+            // Drag a project across the line to pin or unpin it.
+            .modifier(ProjectPinDrag(
+                enabled: !nested,
+                onMove: { projectDragMoved(path) },
+                onEnd: { projectDragEnded(path) }
+            ))
 
         case let .branch(repo, branch):
             BranchSidebarRow(
@@ -5582,16 +6022,19 @@ struct MainWindowView: View {
             // Hover is content here: the Terminals "+" reveals on it.
             return "h:\(title)|\(hovered ? "h" : "-")"
         case let .divider(key):
-            return "d:\(key)"
+            return "d:\(key)|\(key == Self.pinSlotKey ? chatStyle.bubbleHex : "")"
         case let .action(key, title):
             return "a:\(key)|\(title)|\(hovered ? "h" : "-")"
+                + (key == Self.otherProjectsKey && railOtherProjectsShown ? "|o" : "")
+                + (key == Self.otherProjectsKey && pinDropTarget == false ? "|t" : "")
         case let .folder(path, folderName):
-            let chatOpen = chatTarget?.path == path
+            let chatOpen = chatTarget?.path == path && !terminalSurfaceShowing
             let busy = chatHub.sessions.values.contains {
                 $0.projectPath == path && $0.phase != .idle
             }
             return "f:\(folderName)|\(busy ? "w" : "-")|\(isNestedWorktree(path) ? "n" : "-")"
                 + "|\(chatOpen ? "o" : "-")|\(hovered ? "h" : "-")|\(pullKey(worktreePulls(path)))"
+                + (draggedPin == path ? "|d" + chatStyle.bubbleHex : "")
         case let .branch(repo, branch):
             let current = branchPulls.listings[repo]?.current == branch
             return "b:\(branch)|\(current ? "c" : "-")|\(hovered ? "h" : "-")"
@@ -5790,6 +6233,7 @@ struct MainWindowView: View {
     /// path (table click, quick-open, "+", server jump) runs in an event
     /// context where creating the pane synchronously is safe.
     private func select(_ target: SidebarSelection?) {
+        showHistory = false
         if case let .project(path) = target {
             terminals.pane(for: path)
         }
@@ -6137,13 +6581,14 @@ private enum RailSection: String, Identifiable {
 /// One rail row for the instant-tooltip layer: label + position in the
 /// rail's stack (the rule sits between rows 2 and 3).
 private enum RailTipItem: Equatable {
-    case newChat, newTerminal, servers, terminals, projects
+    case newChat, newTerminal, servers, history, terminals, projects
 
     var label: String {
         switch self {
         case .newChat: "New Chat"
         case .newTerminal: "New Terminal"
         case .servers: "Servers"
+        case .history: "History"
         case .terminals: "Terminals"
         case .projects: "Projects"
         }
@@ -6154,8 +6599,9 @@ private enum RailTipItem: Equatable {
         case .newChat: 0
         case .newTerminal: 1
         case .servers: 2
-        case .terminals: 3
-        case .projects: 4
+        case .history: 3
+        case .terminals: 4
+        case .projects: 5
         }
     }
 }
@@ -6221,6 +6667,245 @@ private struct PopoverRow<Content: View>: View {
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
             .onHover { hovered = $0 }
+    }
+}
+
+/// The floating label under the pointer while a project is dragged: its
+/// own borderless child window, moved straight from the mouse events. It
+/// was a SwiftUI view in the root overlay first, and re-laying that out
+/// on every pointer move made the label trail the cursor (2026-12-07).
+@MainActor
+final class ProjectDragModel {
+    private var panel: NSPanel?
+    private var monitor: Any?
+    private var name: String?
+
+    func update(name: String, in window: NSWindow) {
+        if self.name != name || panel?.isVisible != true { show(name, in: window) }
+        follow()
+    }
+
+    func end() {
+        name = nil
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        guard let panel else { return }
+        panel.parent?.removeChildWindow(panel)
+        panel.orderOut(nil)
+    }
+
+    private func show(_ name: String, in window: NSWindow) {
+        self.name = name
+        let panel = self.panel ?? {
+            let p = NSPanel(
+                contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered, defer: true
+            )
+            p.isOpaque = false
+            p.backgroundColor = .clear
+            p.hasShadow = true
+            p.ignoresMouseEvents = true
+            p.isReleasedWhenClosed = false
+            self.panel = p
+            return p
+        }()
+        panel.appearance = window.effectiveAppearance
+        let host = NSHostingView(rootView: ProjectDragGhost(name: name))
+        panel.contentView = host
+        panel.setContentSize(host.fittingSize)
+        if panel.parent !== window {
+            panel.parent?.removeChildWindow(panel)
+            window.addChildWindow(panel, ordered: .above)
+        }
+        if monitor == nil {
+            // Every drag event, before SwiftUI's gesture hears of it.
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
+                MainActor.assumeIsolated { self?.follow() }
+                return event
+            }
+        }
+    }
+
+    private func follow() {
+        guard let panel else { return }
+        let mouse = NSEvent.mouseLocation
+        panel.setFrameOrigin(NSPoint(x: mouse.x + 10, y: mouse.y - 6 - panel.frame.height))
+    }
+}
+
+private struct ProjectDragGhost: View {
+    let name: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LucideIcon("folder", size: 13)
+                .foregroundStyle(Theme.textSecondary)
+            Text(name)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(Theme.menuFill))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusControl)
+                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+        )
+        .fixedSize()
+    }
+}
+
+/// One segment of the top bar's Chat | Terminal switch. The whole
+/// 28pt block is the click target.
+private struct SurfaceSegment: View {
+    let icon: String
+    let label: String
+    /// How many terminals the collapsed Terminal segment stands for.
+    var count: Int? = nil
+    let active: Bool
+    /// Present = a terminal's segment: its right-click menu renames and
+    /// closes it. No hover ✕ (2026-12-09): a control appearing under
+    /// the pointer shoved the segments sideways.
+    var onRename: (() -> Void)? = nil
+    var onClose: (() -> Void)? = nil
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 6) {
+            LucideIcon(icon, size: 13)
+            Text(label)
+                .font(.system(size: 12, weight: active ? .medium : .regular))
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(maxWidth: 110)
+                .fixedSize()
+            if let count {
+                Text(String(count))
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 5)
+                    .frame(height: 16)
+                    .background(Capsule().fill(Theme.text.opacity(0.08)))
+            }
+        }
+        .foregroundStyle(active || hovered ? Theme.text : Theme.textSecondary)
+        .padding(.horizontal, 10)
+        .frame(height: 28)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(active ? Theme.menuFill : hovered ? Theme.text.opacity(0.05) : .clear)
+                .shadow(color: .black.opacity(active ? 0.12 : 0), radius: 1, x: 0, y: 1)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(perform: action)
+        .help(active ? "Showing \(label)" : "Show \(label)")
+        .accessibilityAddTraits(.isButton)
+        .contextMenu {
+            if let onRename { Button("Rename…", action: onRename) }
+            if let onClose {
+                Divider()
+                Button("Close Terminal", role: .destructive, action: onClose)
+            }
+        }
+    }
+}
+
+/// The switch's "+": another terminal for this project.
+private struct SurfaceAddButton: View {
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        LucideIcon("plus", size: 14)
+            .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+            .frame(width: 28, height: 28)
+            .background(
+                RoundedRectangle(cornerRadius: 8)
+                    .fill(hovered ? Theme.text.opacity(0.07) : .clear)
+            )
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .onTapGesture(perform: action)
+            .help(help)
+            .accessibilityLabel(help)
+            .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// A workspace item's top-bar chip: a 30pt block that takes the click
+/// anywhere on it and washes on hover.
+private struct HeaderChip: View {
+    let icon: String?
+    let label: String
+    var dotColor: Color? = nil
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 7) {
+            if let icon {
+                LucideIcon(icon, size: 13)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            if let dotColor {
+                Circle().fill(dotColor).frame(width: 6, height: 6)
+            }
+            Text(label)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(
+            RoundedRectangle(cornerRadius: 8)
+                .fill(hovered ? Theme.text.opacity(0.06) : .clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(perform: action)
+        .accessibilityAddTraits(.isButton)
+    }
+}
+
+/// Makes a project row draggable. The gesture only reports that the
+/// pointer moved; the owner reads the live pointer itself.
+private struct ProjectPinDrag: ViewModifier {
+    let enabled: Bool
+    let onMove: () -> Void
+    let onEnd: () -> Void
+
+    func body(content: Content) -> some View {
+        content.gesture(
+            DragGesture(minimumDistance: 4)
+                .onChanged { _ in onMove() }
+                .onEnded { _ in onEnd() },
+            including: enabled ? .all : .subviews
+        )
+    }
+}
+
+/// A sidebar row hosted in the rail's Projects flyout: supplies the hover
+/// the table normally does. The row keeps its own tap; `dismisses` rows
+/// also close the flyout.
+private struct ProjectPopoverRow<Content: View>: View {
+    let height: CGFloat
+    let dismisses: Bool
+    let onDismiss: () -> Void
+    @ViewBuilder let content: (Bool) -> Content
+    @State private var hovered = false
+
+    var body: some View {
+        content(hovered)
+            .frame(height: height)
+            .onHover { hovered = $0 }
+            .simultaneousGesture(TapGesture().onEnded {
+                if dismisses { onDismiss() }
+            })
     }
 }
 
@@ -6774,9 +7459,6 @@ struct SidebarRow: View {
                 .font(.system(size: 9, weight: .medium))
                 .help("Uncommitted line changes")
             }
-            if hasTerminal, hovered, !renaming, let onClose {
-                rowIconButton("x", help: "Close terminal", action: onClose)
-            }
         }
         .padding(.leading, nested ? 17 : 0)
         .modifier(RowChrome(hovered: hovered, selected: selected))
@@ -7004,23 +7686,26 @@ private struct SubSectionHeader: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold))
-                .kerning(0.8)
-                .foregroundStyle(Theme.heading)
+            // The module's name leads its rows: full ink and a step
+            // heavier than them, where the 10pt caps labels are the
+            // sub-groups INSIDE a module.
+            Text(title.capitalized)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             if let onAdd {
                 PanelControlButton(icon: "plus", help: addHelp, action: onAdd)
             }
             if let onMoveToBar {
                 PanelControlButton(
-                    icon: "dock-top", help: "Move to the top bar",
+                    icon: "pin-off", help: "Unpin to the top bar",
                     action: onMoveToBar
                 )
             }
         }
         .padding(.leading, 8)
         .frame(height: 28)
+        .padding(.bottom, 4)
     }
 }
 
@@ -7119,8 +7804,8 @@ struct TipCard: View {
     }
 }
 
-/// A workspace sub-sidebar row: optional status dot, 14pt title, hover
-/// wash, selected pill — the mock's airy 34pt pitch.
+/// A workspace sub-sidebar row: optional status dot, 13pt title, hover
+/// wash, selected pill, on a 30pt pitch.
 private struct SubSidebarRow: View {
     let title: String
     var dot: Color? = nil
@@ -7143,24 +7828,14 @@ private struct SubSidebarRow: View {
                 Circle().fill(Theme.dotActive).frame(width: 6, height: 6)
             }
             Text(title)
-                .font(.system(size: 14))
+                .font(.system(size: 13))
                 .foregroundStyle(muted ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
-            if hovered, let onClose {
-                Button(action: onClose) {
-                    LucideIcon("x", size: 12)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Close terminal")
-            }
         }
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .frame(height: 30)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusControl)
                 .fill(selected
@@ -7250,7 +7925,7 @@ private struct ProjectTaskRows: View {
 
 /// One task row: a check circle that completes it, the text (two lines
 /// max; click to edit in place, Return commits, Escape cancels), and a
-/// hover ✕ that deletes — same 34pt pitch and hover wash as
+/// right-click menu that deletes — same 34pt pitch and hover wash as
 /// `SubSidebarRow`.
 private struct WorkspaceTaskRow: View {
     let text: String
@@ -7298,16 +7973,6 @@ private struct WorkspaceTaskRow: View {
                         editFocused = true
                     }
             }
-            if hovered, !editing {
-                Button(action: onDelete) {
-                    LucideIcon("x", size: 12)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 18, height: 18)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Delete task")
-            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 7)
@@ -7317,6 +7982,16 @@ private struct WorkspaceTaskRow: View {
                 .fill(hovered ? Theme.rowHovered : .clear)
         )
         .onHover { hovered = $0 }
+        .contextMenu {
+            Button("Edit") {
+                draft = text
+                editing = true
+                editFocused = true
+            }
+            Button("Mark Done", action: onDone)
+            Divider()
+            Button("Delete", role: .destructive, action: onDelete)
+        }
     }
 
     private func commit() {
@@ -7560,7 +8235,7 @@ struct ServerFlyoutCard: View {
                 Spacer(minLength: 0)
                 if let onMoveToPanel {
                     PanelControlButton(
-                        icon: "panel-right-open", help: "Move into the side panel",
+                        icon: "pin", help: "Pin to the side panel",
                         action: onMoveToPanel
                     )
                 }

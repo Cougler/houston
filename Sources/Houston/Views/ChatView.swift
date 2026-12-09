@@ -353,6 +353,10 @@ struct ChatBrowserView: View {
     /// scrolls up past a wide margin, and back ON when they return near
     /// the bottom; growth-driven blips inside the margin don't flip it.
     @State private var stickToBottom = true
+    /// The transcript sits far enough above its bottom for the "Scroll to
+    /// bottom" pill to mean something (a chat shorter than the viewport
+    /// has nowhere to go). Written only on change.
+    @State private var showJump = false
     /// The floating composer's measured height — the transcript's content
     /// insets by it (via safeAreaInset) and the "fill the viewport" floor
     /// subtracts it, so a short chat still reads from the top.
@@ -716,6 +720,20 @@ struct ChatBrowserView: View {
                             }
                             .padding(.leading, 8)
                         }
+                        // Away from a followed stream: one click snaps back
+                        // to the bottom and resumes following.
+                        .overlay(alignment: .bottom) {
+                            if !stickToBottom, showJump {
+                                ScrollToBottomButton {
+                                    stickToBottom = true
+                                    withAnimation(.easeOut(duration: 0.2)) {
+                                        proxy.scrollTo("chat-bottom", anchor: .bottom)
+                                    }
+                                }
+                                .padding(.bottom, 12)
+                            }
+                        }
+                        .animation(.easeOut(duration: 0.15), value: stickToBottom && showJump)
                         .onPreferenceChange(ChatBottomYKey.self) { y in
                             // Distance of the sentinel below the viewport
                             // bottom. Following turns back ON only when
@@ -732,6 +750,8 @@ struct ChatBrowserView: View {
                             // comparison, not a state write.
                             let distance = y - geo.size.height
                             scrollMetrics.bottomDistance = distance
+                            let far = distance > 40
+                            if far != showJump { showJump = far }
                             if distance <= 8, !stickToBottom {
                                 stickToBottom = true
                             }
@@ -800,8 +820,6 @@ struct ChatBrowserView: View {
             initialModel: ChatModelChoice.remembered(for: ref.filePath)
                 ?? hub.sessions[ref.filePath]?.lastModel
                 ?? .fallback(for: ref.harness),
-            ghostContext: ghostContext,
-            replyInvited: replyInvited,
             runningSession: hub.sessions[ref.filePath],
             draftKey: ref.filePath,
             projectPath: activeProject,
@@ -837,7 +855,6 @@ struct ChatBrowserView: View {
                     placeholder: "Let's do it…",
                     initialModel: ChatModelChoice.projectDefault(for: activeProject)
                         ?? .fallback(for: .claude),
-                    ghostContext: nil,
                     projectChoices: projects,
                     selectedProject: activeProject,
                     onSelectProject: { chosenProject = $0 },
@@ -896,7 +913,6 @@ struct ChatBrowserView: View {
             ChatComposer(
                 placeholder: "What's next?",
                 initialModel: session.lastModel ?? .fallback(for: session.harness),
-                ghostContext: nil,
                 runningSession: session,
                 // Same key as the new-chat composer: a draft chat is that
                 // conversation continuing, pre-promotion.
@@ -1414,64 +1430,6 @@ struct ChatBrowserView: View {
         }
         return out
     }
-
-    /// The transcript's autocomplete context: the conversation's tail,
-    /// present whenever the agent spoke last. What's worth suggesting is
-    /// decided downstream (`refreshGhost` → `ChatTitler`): an empty field
-    /// only gets a reply when the agent's last message asks or offers
-    /// something, and a partial one only gets a completion that refers to
-    /// something actually in this conversation.
-    private var ghostContext: String? {
-        guard let messages, let last = messages.last, last.role == .assistant
-        else { return nil }
-        var parts: [String] = []
-        let tail = Array(messages.suffix(4))
-        for (index, message) in tail.enumerated() {
-            let text = message.blocks.compactMap { block -> String? in
-                if case let .text(t) = block { return t }
-                return nil
-            }.joined(separator: "\n")
-            guard !text.isEmpty else { continue }
-            let role = message.role == .user ? "User" : "Assistant"
-            // The agent's last message clips from the END — where its
-            // question or offer lives; earlier ones keep their opening.
-            let clipped = index == tail.count - 1
-                ? String(text.suffix(700)) : String(text.prefix(400))
-            parts.append("\(role): \(clipped)")
-        }
-        let joined = parts.joined(separator: "\n\n")
-        return joined.isEmpty ? nil : joined
-    }
-
-    /// Whether the agent's last message is waiting on the user.
-    private var replyInvited: Bool {
-        guard let last = messages?.last, last.role == .assistant else { return false }
-        return Self.invitesReply(last)
-    }
-
-    /// A question or an offer in the message's closing paragraph — where
-    /// agents put "Want me to…?" / "I can also…". A question buried
-    /// mid-reply that the agent then answered itself doesn't count.
-    static func invitesReply(_ message: ChatMessage) -> Bool {
-        guard let text = message.blocks.reversed().lazy.compactMap({ block -> String? in
-            if case let .text(t) = block,
-               !t.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return t }
-            return nil
-        }).first else { return false }
-        let closing = (text.components(separatedBy: "\n\n").last ?? text)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let stripped = closing.trimmingCharacters(
-            in: CharacterSet(charactersIn: "*_`\"'“”’)] \n\t"))
-        if stripped.hasSuffix("?") { return true }
-        let lower = closing.lowercased()
-        let offers = [
-            "want me to", "should i ", "shall i ", "would you like",
-            "do you want", "let me know if", "if you'd like", "if you want",
-            "i can also", "happy to", "ready when you are",
-        ]
-        return offers.contains { lower.contains($0) }
-    }
-
 }
 
 /// The floating composer bar's measured height — drives the transcript's
@@ -1483,9 +1441,36 @@ private struct ComposerHeightKey: PreferenceKey {
     }
 }
 
+/// The floating "Scroll to bottom" pill, shown over a transcript (or a
+/// thread) once the user has scrolled away from a followed stream.
+/// Clicking it is the one way back into following.
+struct ScrollToBottomButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                LucideIcon("chevron-down", size: 13)
+                Text("Scroll to bottom")
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(Capsule().fill(hovered ? Theme.rowHovered : Theme.menuFill))
+            .overlay(Capsule().strokeBorder(Theme.buttonStroke, lineWidth: 1))
+            .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .transition(.opacity.combined(with: .offset(y: 6)))
+    }
+}
+
 /// The bottom sentinel's offset within the transcript's viewport — how
 /// far down the user is scrolled, measured against the viewport height.
-private struct ChatBottomYKey: PreferenceKey {
+struct ChatBottomYKey: PreferenceKey {
     static let defaultValue: CGFloat = 0
     static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
         value = nextValue()
@@ -2284,7 +2269,7 @@ struct ApprovalButton: View {
         Button(action: action) {
             Text(label)
                 .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(primary ? .white : Theme.text)
+                .foregroundStyle(primary ? Theme.ctaText : Theme.text)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 5)
                 .background(
@@ -2499,8 +2484,7 @@ private struct StagedFragment: Identifiable {
     }
 }
 
-/// The chat input bar: image attach, model picker, ghost-text autocomplete
-/// (on-device model — dimmed inline continuation, Tab accepts), send.
+/// The chat input bar: image attach, model picker, send.
 /// Half-typed composer text, kept per chat while the app runs — navigate
 /// away and back and the draft is still there. In-memory by design:
 /// drafts die with Houston, like sessions do.
@@ -2513,16 +2497,6 @@ private struct ChatComposer: View {
     let placeholder: String
     /// Menu selection before the user touches it — the session's harness.
     let initialModel: ChatModelChoice
-    /// Conversation tail for autocomplete — non-nil whenever the agent
-    /// spoke last; nil disables the ghost text entirely (both the typed
-    /// completion and the empty-field suggested reply).
-    let ghostContext: String?
-    /// The agent's last message asks a question or offers a next step —
-    /// the ONLY time an empty field gets a suggested reply. Decided in
-    /// code (`ChatBrowserView.invitesReply`), never by the model: told to
-    /// answer NONE otherwise, it still suggested "Yes, make it better"
-    /// under a plain summary.
-    var replyInvited: Bool = false
     /// The chat's live session, when one exists — the send button turns
     /// into Stop while its turn runs.
     var runningSession: ChatAgentSession? = nil
@@ -2561,8 +2535,6 @@ private struct ChatComposer: View {
     @State private var effort: String?
     /// nil = follow the initial model's mode (the session's last send).
     @State private var permission: ChatPermissionMode?
-    @State private var suggestion = ""
-    @State private var ghostTask: Task<Void, Never>?
     @State private var dropTargeted = false
     /// Slash / @ completions for the token being typed (see
     /// `ComposerCompletions`); empty = no list.
@@ -2578,7 +2550,7 @@ private struct ChatComposer: View {
     @State private var stagedCapsules: [ChatCapsule] = []
     /// Quoted fragments staged for the next send — shown as small chips
     /// (the full quote never touches the draft editor; big pasted text
-    /// there made every keystroke re-run layout + ghost autocomplete).
+    /// there made every keystroke re-run layout).
     @State private var stagedFragments: [StagedFragment] = []
     @FocusState private var inputFocused: Bool
 
@@ -2615,6 +2587,8 @@ private struct ChatComposer: View {
     /// — shown inline above the input for a few seconds instead of
     /// failing silently.
     @State private var dropError: String?
+    /// The docked bar's measured width, for its wide / narrow layout.
+    @State private var barWidth: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -2624,6 +2598,7 @@ private struct ChatComposer: View {
             if !attachments.isEmpty || !stagedCapsules.isEmpty
                 || !stagedFragments.isEmpty {
                 attachmentRow
+                    .padding(.horizontal, noticeInset)
             }
             if let dropError {
                 HStack(spacing: 5) {
@@ -2633,6 +2608,7 @@ private struct ChatComposer: View {
                         .lineLimit(2)
                 }
                 .foregroundStyle(Theme.textDanger)
+                .padding(.horizontal, noticeInset)
                 .transition(.opacity)
             }
             // Signed out of Claude (the CLI's own `auth status` says so):
@@ -2653,6 +2629,7 @@ private struct ChatComposer: View {
                     .help("Opens the project's terminal and runs claude /login")
                 }
                 .foregroundStyle(Theme.textWarning)
+                .padding(.horizontal, noticeInset)
                 .transition(.opacity)
             }
             if !completions.isEmpty {
@@ -2662,100 +2639,43 @@ private struct ChatComposer: View {
                     onPick: accept
                 )
                 .padding(.bottom, 2)
+                .padding(.horizontal, noticeInset)
             }
-            // The card (Figma 778:1732 / 778:1733): in a transcript, a
-            // compact 42px bar — one vertically centered line, growing
-            // with the draft — send riding INSIDE at the right. On the
-            // new-chat sky, the taller text-area card with send at the
-            // bottom-right. The picker strip sits OUT, in its own bar
-            // below either way.
-            ZStack(alignment: attached ? .trailing : .bottomTrailing) {
-                inputField
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 12)
-                    // Clears the send button.
-                    .padding(.trailing, 36)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(minHeight: attached ? 42 : 64)
-                    // The WHOLE padded area is the input: a click anywhere
-                    // on the card — the padding around the text, the empty
-                    // lines under it — focuses the field (only the inner
-                    // text well used to, so a click near the card's edge
-                    // did nothing). The send button sits above and keeps
-                    // its own click.
-                    .contentShape(Rectangle())
-                    .onTapGesture { inputFocused = true }
-                    // The cursor says so. NOT an onHover + NSCursor.set():
-                    // AppKit's cursor-rect pass resets the cursor on every
-                    // mouse move until the field is first responder, so
-                    // set() just flickered. pointerStyle is the
-                    // system-managed way.
-                    .modifier(IBeamCursor())
-                Group {
-                    if let runningSession {
-                        SendStopButton(
-                            session: runningSession, sendDisabled: draftEmpty,
-                            onSendTap: send
-                        )
-                    } else {
-                        SendGlyphButton(disabled: draftEmpty, action: send)
+            if attached {
+                dockedBar
+            } else {
+                // The new-chat sky: the taller text-area card with send
+                // at the bottom-right, the picker strip in its own bar
+                // below.
+                inputArea
+                    // Frosted glass: the sky reads through the blur. The
+                    // sidebarFill wash on top keeps the text at full
+                    // contrast.
+                    .background(
+                        barFill(RoundedRectangle(cornerRadius: cardRadius))
+                            .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 3)
+                    )
+                    // Borderless (2026-09-23 mock); only a drag-target ring.
+                    .overlay {
+                        if dropTargeted {
+                            RoundedRectangle(cornerRadius: cardRadius)
+                                .strokeBorder(Theme.link, lineWidth: 1.5)
+                        }
                     }
-                }
-                .padding(attached ? 9 : 10)
-            }
-            // Frosted glass: the transcript scrolls behind the card and
-            // reads through the blur. The sidebarFill wash on top keeps
-            // the text at full contrast.
-            .background(
-                ZStack {
-                    RoundedRectangle(cornerRadius: cardRadius)
-                        .fill(.ultraThinMaterial)
-                    RoundedRectangle(cornerRadius: cardRadius)
-                        .fill(Theme.sidebarFill.opacity(0.6))
-                }
-                .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 3)
-            )
-            // Borderless (2026-09-23 mock); only a drag-target ring.
-            .overlay {
-                if dropTargeted {
-                    RoundedRectangle(cornerRadius: cardRadius)
-                        .strokeBorder(Theme.link, lineWidth: 1.5)
-                }
-            }
 
-            // The bar under the card, CENTERED: the attach "+" as its own
-            // frosted square, then the picker pill (project + model +
-            // harness + effort + meter) beside it.
-            HStack(alignment: .center, spacing: 6) {
-                Button(action: attachImage) {
-                    LucideIcon("plus", size: 14)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Attach an image (inserts its path)")
-                .background(pickerFill)
+                // The bar under the card, CENTERED: the attach "+" as its
+                // own frosted square, then the picker pill (project +
+                // model + harness + effort + meter) beside it.
                 HStack(alignment: .center, spacing: 6) {
-                    if projectChoices != nil { projectMenu }
-                    modelMenu
-                    harnessMenu
-                    // Hidden for local models (the local server decides)
-                    // and ACP harnesses (no effort flag — the menu would
-                    // be empty).
-                    if model.provider == nil,
-                       !ChatModelChoice.efforts(for: model.harness).isEmpty {
-                        effortMenu
-                    }
-                    if let runningSession {
-                        ContextMeter(session: runningSession)
-                    }
+                    attachButton
+                        .background(pickerFill)
+                    HStack(alignment: .center, spacing: 6) { pickerChips }
+                        .padding(.horizontal, 9)
+                        .frame(height: 30)
+                        .background(pickerFill)
                 }
-                .padding(.horizontal, 9)
-                .frame(height: 30)
-                .background(pickerFill)
+                .frame(maxWidth: .infinity)
             }
-            .frame(maxWidth: .infinity)
         }
         // Text only (capsule/fragment chips, plain text): the ring is
         // the target hint for those. Images and files are the WINDOW's
@@ -2860,18 +2780,149 @@ private struct ChatComposer: View {
             stagedCapsules.append(capsule)
             inputFocused = true
         }
-        // Same column as the transcript: 800 cap, and the bar's 20px
-        // gutter plus its 12px inner padding lands the input text on the
-        // transcript text's own 32px line — the glass extends wider, the
-        // words align.
-        .padding(.horizontal, 20)
-        .frame(maxWidth: 800)
+        // A transcript's bar docks: full width, flush on the bottom edge.
+        // The new-chat card floats in the transcript's 800 column.
+        .padding(.horizontal, attached ? 0 : 20)
+        .frame(maxWidth: attached ? .infinity : 800)
         .frame(maxWidth: .infinity)
-        // The card floats now — it never docks flush, so the bottom
-        // margin holds in both contexts.
-        .padding(.bottom, 16)
+        .padding(.bottom, attached ? 0 : 16)
         .padding(.top, 8)
         .onAppear { localModels.refresh() }
+    }
+
+    /// Side inset for the rows riding above a docked bar (staged chips,
+    /// notices, completions), which no longer has an outer gutter.
+    private var noticeInset: CGFloat { attached ? 12 : 0 }
+
+    /// At or past this width the docked bar is one row.
+    private static let wideBar: CGFloat = 1000
+
+    /// A transcript's docked bar (2026-12-07 mocks). Wide: the input on
+    /// the left half, a hairline, the controls on the right half. Narrow:
+    /// the controls in a tab standing on the bar's top left, the input
+    /// across the full width under it.
+    private var dockedBar: some View {
+        let wide = barWidth >= Self.wideBar
+        let tab = UnevenRoundedRectangle(topTrailingRadius: 10)
+        return VStack(alignment: .leading, spacing: 0) {
+            if !wide {
+                dockedControls
+                    .padding(.horizontal, 14)
+                    .frame(height: 34)
+                    .background(barFill(tab))
+                    .overlay(tab.strokeBorder(Theme.borderSidebar, lineWidth: 1))
+                    // The bar's own top line closes the tab's bottom.
+                    .padding(.bottom, -1)
+            }
+            HStack(spacing: 0) {
+                inputArea
+                if wide {
+                    Rectangle()
+                        .fill(Theme.borderSidebar)
+                        .frame(width: 1)
+                    dockedControls
+                        .padding(.horizontal, 20)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .background(barFill(Rectangle()))
+            .overlay(alignment: .top) {
+                Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+            }
+            .overlay {
+                if dropTargeted {
+                    Rectangle().strokeBorder(Theme.link, lineWidth: 1.5)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
+    }
+
+    /// The docked bar's controls: flat on the bar, no pill of their own.
+    private var dockedControls: some View {
+        HStack(alignment: .center, spacing: 10) {
+            attachButton
+            pickerChips
+        }
+    }
+
+    private var attachButton: some View {
+        Button(action: attachImage) {
+            LucideIcon("plus", size: 14)
+                .foregroundStyle(Theme.text)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Attach an image (inserts its path)")
+    }
+
+    /// Project + model + harness + effort + meter.
+    @ViewBuilder
+    private var pickerChips: some View {
+        if projectChoices != nil { projectMenu }
+        modelMenu
+        harnessMenu
+        // Hidden for local models (the local server decides) and ACP
+        // harnesses (no effort flag, so the menu would be empty).
+        if model.provider == nil,
+           !ChatModelChoice.efforts(for: model.harness).isEmpty {
+            effortMenu
+        }
+        if let runningSession {
+            ContextMeter(session: runningSession)
+        }
+    }
+
+    /// Frosted glass + the sidebarFill wash that keeps text at full
+    /// contrast over whatever scrolls behind.
+    private func barFill<S: Shape>(_ shape: S) -> some View {
+        ZStack {
+            shape.fill(.ultraThinMaterial)
+            shape.fill(Theme.sidebarFill.opacity(0.6))
+        }
+    }
+
+    /// The text field with send riding inside: vertically centered on a
+    /// transcript's one-line bar (growing with the draft), bottom-right
+    /// on the taller new-chat card.
+    private var inputArea: some View {
+        ZStack(alignment: attached ? .trailing : .bottomTrailing) {
+            inputField
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                // Clears the send button.
+                .padding(.trailing, 36)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: attached ? 42 : 64)
+                // The WHOLE padded area is the input: a click anywhere
+                // on the card — the padding around the text, the empty
+                // lines under it — focuses the field (only the inner
+                // text well used to, so a click near the card's edge
+                // did nothing). The send button sits above and keeps
+                // its own click.
+                .contentShape(Rectangle())
+                .onTapGesture { inputFocused = true }
+                // The cursor says so. NOT an onHover + NSCursor.set():
+                // AppKit's cursor-rect pass resets the cursor on every
+                // mouse move until the field is first responder, so
+                // set() just flickered. pointerStyle is the
+                // system-managed way.
+                .modifier(IBeamCursor())
+            Group {
+                if let runningSession {
+                    SendStopButton(
+                        session: runningSession, sendDisabled: draftEmpty,
+                        onSendTap: send
+                    )
+                } else {
+                    SendGlyphButton(disabled: draftEmpty, action: send)
+                }
+            }
+            .padding(attached ? 9 : 10)
+        }
     }
 
     /// The card's corner radius: 12 on a transcript's compact bar
@@ -3135,7 +3186,7 @@ private struct ChatComposer: View {
             if session.running {
                 Button(action: { session.interrupt() }) {
                     LucideIcon("square", size: 13)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(Theme.ctaText)
                         .frame(width: 32, height: 32)
                         .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.ctaFill))
                         .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
@@ -3155,7 +3206,7 @@ private struct ChatComposer: View {
         var body: some View {
             Button(action: action) {
                 LucideIcon("arrow-up", size: 14)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.ctaText)
                     .frame(width: 32, height: 32)
                     .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.ctaFill))
                     .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
@@ -3178,24 +3229,9 @@ private struct ChatComposer: View {
         .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
     }
 
-    /// The field with the ghost suggestion painted behind it: the typed
-    /// prefix rendered clear so the dimmed continuation lands exactly
-    /// where the caret is, wrapping included.
     private var inputField: some View {
         ZStack(alignment: .topLeading) {
-            if !suggestion.isEmpty {
-                (Text(draft).foregroundColor(.clear)
-                    + Text(suggestion).foregroundColor(Theme.textSecondary.opacity(0.55)))
-                    .font(.system(size: 14))
-                    .lineLimit(10)
-                    .allowsHitTesting(false)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            // Suppress the placeholder while a ghost suggestion is showing:
-            // the dimmed suggestion IS the affordance (Tab accepts), and a
-            // live placeholder underneath it just printed two strings on
-            // the same line.
-            TextField(suggestion.isEmpty ? placeholder : "", text: $draft, axis: .vertical)
+            TextField(placeholder, text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(.system(size: 14))
                 .lineLimit(1...10)
@@ -3217,10 +3253,7 @@ private struct ChatComposer: View {
                         accept(completions[min(completionIndex, completions.count - 1)])
                         return .handled
                     }
-                    guard !suggestion.isEmpty else { return .ignored }
-                    draft += suggestion
-                    suggestion = ""
-                    return .handled
+                    return .ignored
                 }
                 .onKeyPress(.upArrow) {
                     guard !completions.isEmpty else { return .ignored }
@@ -3240,17 +3273,11 @@ private struct ChatComposer: View {
                 .onChange(of: draft) { _, text in
                     promoteDroppedImagePaths(text)
                     refreshCompletions(text)
-                    // The ghost never competes with a completion list.
-                    if completions.isEmpty { refreshGhost(text) } else { suggestion = "" }
                 }
                 // The file index lands async; re-run the @ query when it does.
                 .onChange(of: fileIndex.files(for: projectPath ?? "").count) { _, _ in
                     refreshCompletions(draft)
                 }
-                // A finished turn changes the tail (a question appears or
-                // the old one clears) — re-derive the empty-field ghost.
-                .onChange(of: ghostContext) { _, _ in refreshGhost(draft) }
-                .onAppear { refreshGhost(draft) }
         }
         // Transcript bar: a single centered line (the card's 42px
         // minHeight sets the resting height); more lines grow it, to 10.
@@ -3314,53 +3341,6 @@ private struct ChatComposer: View {
         ))
     }
 
-    /// Debounced on-device ghost text; anything typed since the request
-    /// went out invalidates the answer. Two cases, both strict — a wrong
-    /// guess is worse than none (2026-09-29):
-    /// - EMPTY field: a suggested reply, only when the agent's last
-    ///   message asks a question or offers a next step ("Yes, build it" —
-    ///   Tab drops it in, Enter sends).
-    /// - PARTIAL draft: the rest of the sentence, only when it refers to
-    ///   something already in the conversation (a file, feature, option
-    ///   the chat named) — `ChatTitler.completeDraft` checks the
-    ///   grounding, so generic continuations never show.
-    private func refreshGhost(_ text: String) {
-        suggestion = ""
-        ghostTask?.cancel()
-        guard let ghostContext else { return }
-        if text.isEmpty {
-            guard replyInvited else { return }
-            ghostTask = Task {
-                try? await Task.sleep(for: .milliseconds(250))
-                // Post-send the field is empty too, but the turn is
-                // running — no suggestion for a message already answered.
-                // (.settling passes: that's a FINISHED turn absorbing, the
-                // moment a fresh question lands.)
-                guard !Task.isCancelled, runningSession?.phase != .working
-                else { return }
-                let reply = await ChatTitler.suggestReply(context: ghostContext)
-                guard !Task.isCancelled, draft.isEmpty, let reply else { return }
-                suggestion = reply
-            }
-            return
-        }
-        // A finished sentence or a fresh line is the user's own thought —
-        // nothing to complete.
-        let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard trimmed.count >= 4, !text.hasSuffix("\n"),
-              let lastChar = trimmed.last, !".?!".contains(lastChar)
-        else { return }
-        ghostTask = Task {
-            try? await Task.sleep(for: .milliseconds(400))
-            guard !Task.isCancelled else { return }
-            let completed = await ChatTitler.completeDraft(
-                context: ghostContext, draft: text
-            )
-            guard !Task.isCancelled, draft == text, let completed else { return }
-            suggestion = completed
-        }
-    }
-
     private var draftEmpty: Bool {
         draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && attachments.isEmpty && stagedCapsules.isEmpty
@@ -3388,7 +3368,6 @@ private struct ChatComposer: View {
         // draft view), so the mirror never runs and the next composer —
         // same "new:<project>" key — restored the just-sent prompt.
         if let key = draftKey { ComposerDraftStore.texts[key] = nil }
-        suggestion = ""
         attachments = []
         stagedCapsules = []
         stagedFragments = []
@@ -3501,7 +3480,7 @@ private struct ChatComposer: View {
 
     /// Reference text (a dragged capsule or fragment, an insert button)
     /// stages as a chip — never into the draft editor, where a 6KB quote
-    /// slowed every keystroke (layout + ghost autocomplete over all of
+    /// slowed every keystroke (layout over all of
     /// it). Plain dropped text still joins the draft.
     private func stageText(_ text: String) {
         if text.hasPrefix("[Capsule \""),
@@ -3524,7 +3503,6 @@ private struct ChatComposer: View {
     private func appendToDraft(_ text: String) {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         draft = trimmed.isEmpty ? text : trimmed + "\n\n" + text
-        suggestion = ""
         inputFocused = true
     }
 
@@ -3719,8 +3697,9 @@ enum ComposerDropLoader {
 
 // MARK: - Chat style
 
-/// The user-picked colors for their side of the chat, persisted in
-/// settings.json. Empty hex = the brand defaults.
+/// The app's accent: the user's chat bubble and every primary button
+/// (mirrored into `AccentBox` for the Theme tokens), persisted in
+/// settings.json. Empty hex = the defaults.
 @MainActor
 final class ChatStyleStore: ObservableObject {
     static let shared = ChatStyleStore()
@@ -3759,6 +3738,7 @@ final class ChatStyleStore: ObservableObject {
         settings.chatBubbleColor = bubbleHex
         settings.chatTextColor = textHex
         HoustonSettings.write(settings)
+        AccentBox.shared.set(fillHex: bubbleHex, textHex: textHex)
     }
 
     private static func color(_ hex: String) -> Color? {

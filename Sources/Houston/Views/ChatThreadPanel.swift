@@ -316,9 +316,17 @@ struct ChatThreadPanel: View {
     @State private var exchanges: [ChatMessage] = []
     @State private var question = ""
     @FocusState private var inputFocused: Bool
+    /// Follow the streaming reply until the user scrolls up; the "Scroll
+    /// to bottom" pill is the way back (same rules as the main chat).
+    @State private var stickToBottom = true
+    @State private var showJump = false
+    @State private var scrollMonitor: Any?
+    @State private var panelFrame: CGRect = .zero
+    @State private var sendTick = 0
 
     var body: some View {
         VStack(spacing: 0) {
+            GeometryReader { geo in
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
@@ -346,22 +354,64 @@ struct ChatThreadPanel: View {
                                 harness: target.harness,
                                 showsApproval: target.isTerminalThread,
                                 onGrow: {
+                                    guard stickToBottom else { return }
                                     proxy.scrollTo("thread-bottom", anchor: .bottom)
                                 },
                                 onTurnEnd: { reload() }
                             )
                         }
                         Color.clear.frame(height: 1).id("thread-bottom")
+                            .background(GeometryReader { sentinel in
+                                Color.clear.preference(
+                                    key: ChatBottomYKey.self,
+                                    value: sentinel.frame(in: .named("threadScroll")).minY
+                                )
+                            })
                     }
-                    .padding(.horizontal, 4)
-                    .padding(.top, 4)
-                    .padding(.bottom, 10)
+                    .padding(24)
                     .frame(maxWidth: .infinity, alignment: .leading)
+                    .slimScrollbar()
                 }
+                .coordinateSpace(name: "threadScroll")
+                .onPreferenceChange(ChatBottomYKey.self) { y in
+                    // Back ON only when actually at the bottom; OFF only
+                    // by scroll-wheel input (the monitor below), never by
+                    // distance — a growth blip would read as the user
+                    // leaving.
+                    let distance = y - geo.size.height
+                    let far = distance > 40
+                    if far != showJump { showJump = far }
+                    if distance <= 8, !stickToBottom { stickToBottom = true }
+                }
+                .overlay(alignment: .bottom) {
+                    if !stickToBottom, showJump {
+                        ScrollToBottomButton {
+                            stickToBottom = true
+                            withAnimation(.easeOut(duration: 0.2)) {
+                                proxy.scrollTo("thread-bottom", anchor: .bottom)
+                            }
+                        }
+                        .padding(.bottom, 8)
+                    }
+                }
+                .animation(.easeOut(duration: 0.15), value: stickToBottom && showJump)
+                .onChange(of: sendTick) {
+                    // Asking again re-follows the new answer.
+                    stickToBottom = true
+                    proxy.scrollTo("thread-bottom", anchor: .bottom)
+                }
+            }
+            .onAppear {
+                panelFrame = geo.frame(in: .global)
+                installScrollMonitor()
+            }
+            .onChange(of: geo.size) { _, _ in panelFrame = geo.frame(in: .global) }
+            .onDisappear { removeScrollMonitor() }
             }
             composer
         }
         .task(id: target.file + "|" + target.anchor) {
+            stickToBottom = true
             reload()
             // A terminal thread boots its fork on open, like a chat
             // prewarms — the fork load is the slow part, not the reply.
@@ -411,7 +461,7 @@ struct ChatThreadPanel: View {
                 .onSubmit(send)
             Button(action: send) {
                 LucideIcon("arrow-up", size: 13)
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.ctaText)
                     .frame(width: 26, height: 26)
                     .background(Circle().fill(Theme.ctaFill))
             }
@@ -437,10 +487,31 @@ struct ChatThreadPanel: View {
         question.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
+    /// Scrolling UP over the thread ends the follow — user input, not
+    /// geometry. Positive scrollingDeltaY is "toward the top" after
+    /// AppKit applies natural-scroll inversion.
+    private func installScrollMonitor() {
+        removeScrollMonitor()
+        scrollMonitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel]) { event in
+            guard stickToBottom, event.scrollingDeltaY > 0,
+                  let content = event.window?.contentView else { return event }
+            let location = event.locationInWindow
+            let global = CGPoint(x: location.x, y: content.bounds.height - location.y)
+            if panelFrame.contains(global) { stickToBottom = false }
+            return event
+        }
+    }
+
+    private func removeScrollMonitor() {
+        if let monitor = scrollMonitor { NSEvent.removeMonitor(monitor) }
+        scrollMonitor = nil
+    }
+
     private func send() {
         let q = trimmedQuestion
         guard !q.isEmpty else { return }
         question = ""
+        sendTick += 1
         let session = threadSession()
         session.send(
             text: ChatThread.compose(anchor: target.anchor, question: q),

@@ -259,35 +259,35 @@ struct GitPlainRows: View {
                 if !info.changes.isEmpty {
                     row(
                         title: "\(info.changes.count) changed file\(info.changes.count == 1 ? "" : "s")",
-                        detail: "Save them to the project's history. Nothing leaves your Mac.",
+                        detail: "Saves them to this project's history. Nothing leaves your Mac.",
                         button: "Commit…", key: "commit"
                     ) { committing = true }
                 }
                 if info.ahead > 0 {
                     row(
                         title: "\(info.ahead) commit\(info.ahead == 1 ? "" : "s") to push",
-                        detail: "Send them to the remote (GitHub) so other machines and people can get them.",
+                        detail: "Sends them to the remote so others can get them.",
                         button: "Push", key: "push"
                     ) { run("push", { GitActions.push(in: path) }, success: "Pushed.") }
                 } else if info.isRepo, !info.hasUpstream, info.changes.isEmpty, !info.commits.isEmpty {
                     row(
                         title: "Not on the remote yet",
-                        detail: "Push this branch to the remote so it exists there too.",
+                        detail: "This branch only exists on your Mac so far.",
                         button: "Push", key: "push"
                     ) { run("push", { GitActions.push(in: path) }, success: "Pushed.") }
                 }
                 if info.behind > 0 {
                     row(
                         title: "\(info.behind) commit\(info.behind == 1 ? "" : "s") to pull",
-                        detail: "Get what was pushed to the remote since your last pull.",
+                        detail: "Brings in what was pushed since your last pull.",
                         button: "Pull", key: "pull"
                     ) { run("pull", { GitActions.pull(in: path) }, success: "Pulled.") }
                 }
                 if let target = defaultBranch, !onDefault {
                     row(
                         title: "On \(info.branchLabel)",
-                        detail: "Bring this branch's commits into \(target). You stay on \(info.branchLabel); nothing is pushed.",
-                        button: "Merge into \(target)", key: "merge"
+                        detail: "Adds this branch's commits to \(target). Nothing is pushed.",
+                        button: "Merge", key: "merge"
                     ) { merge(into: target) }
                 }
                 if info.changes.isEmpty, info.ahead == 0, info.behind == 0, onDefault, notice == nil {
@@ -320,21 +320,26 @@ struct GitPlainRows: View {
     private func row(
         title: String, detail: String, button: String, key: String, action: @escaping () -> Void
     ) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            VStack(alignment: .leading, spacing: 1) {
+        // What needs doing and its button share a line; the one-line
+        // explanation runs the full column under them. Beside the
+        // button it wrapped into a five-line sliver.
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
                 Text(title)
                     .font(Theme.Fonts.bodyMedium)
                     .foregroundStyle(Theme.text)
-                Text(detail)
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .lineLimit(1)
+                Spacer(minLength: 6)
+                ApprovalButton(label: busy == key ? "…" : button, primary: key == "commit", enabled: busy == nil, action: action)
             }
-            Spacer(minLength: 6)
-            ApprovalButton(label: busy == key ? "…" : button, primary: key == "commit", enabled: busy == nil, action: action)
+            Text(detail)
+                .font(Theme.Fonts.secondary)
+                .foregroundStyle(Theme.textSecondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 8)
-        .padding(.vertical, 4)
+        .padding(.vertical, 6)
     }
 
     private func show(_ text: String, error: Bool) {
