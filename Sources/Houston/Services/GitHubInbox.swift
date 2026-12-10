@@ -418,6 +418,36 @@ enum GitHubAPI {
         }
     }
 
+    /// Whether the signed-in user opened the pull request, is assigned
+    /// to it, was asked to review it, reviewed it or joined the
+    /// conversation. Asked one PR at a time: the same fields across the
+    /// 100-PR listing exceed GitHub's query limits on a busy repo.
+    /// False when GitHub can't be asked.
+    static func involvesViewer(_ repo: GitHubRepo, number: Int) -> Bool {
+        let query = "query($owner:String!,$name:String!,$number:Int!){"
+            + "repository(owner:$owner,name:$name){pullRequest(number:$number){"
+            + "viewerDidAuthor viewerLatestReview{id} viewerLatestReviewRequest{id} "
+            + "assignees(first:20){nodes{isViewer}} participants(first:100){nodes{isViewer}}}}}"
+        let reply = gh([
+            "api", "graphql", "-f", "query=" + query,
+            "-f", "owner=" + repo.owner, "-f", "name=" + repo.name,
+            "-F", "number=" + String(number),
+        ])
+        guard case let .success(data) = reply,
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let repository = (root["data"] as? [String: Any])?["repository"] as? [String: Any],
+              let pull = repository["pullRequest"] as? [String: Any]
+        else { return false }
+        if pull["viewerDidAuthor"] as? Bool == true { return true }
+        // Both are null unless the viewer has one.
+        if pull["viewerLatestReview"] is [String: Any]
+            || pull["viewerLatestReviewRequest"] is [String: Any] { return true }
+        return ["assignees", "participants"].contains { key in
+            let users = (pull[key] as? [String: Any])?["nodes"] as? [[String: Any]]
+            return users?.contains { $0["isViewer"] as? Bool == true } == true
+        }
+    }
+
     private static func api(_ endpoint: String) -> Result<Data, Failure> {
         gh(["api", endpoint])
     }

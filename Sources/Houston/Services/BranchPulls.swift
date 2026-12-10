@@ -175,29 +175,37 @@ final class BranchPullStore: ObservableObject {
     }
 
     /// A PR whose checks were running at the last look and have now
-    /// finished gets a banner and a bell entry, pass or fail (2026-12-09).
+    /// finished gets a banner and a bell entry, pass or fail (2026-12-09),
+    /// when it involves the user; other people's stay quiet.
     /// Only that one transition announces: a PR first seen already
     /// finished (launch, a new branch) says nothing.
     private func announceFinishedChecks(project: String, new: [String: [BranchPull]]) {
-        guard let old = pulls[project] else { return }
+        guard let old = pulls[project], let repo = repos[project] else { return }
         var was: [Int: BranchPull.Checks] = [:]
         for pull in old.values.flatMap({ $0 }) { was[pull.number] = pull.checks }
         var seen = Set<Int>()
         for pull in new.values.flatMap({ $0 }) where seen.insert(pull.number).inserted {
             guard was[pull.number] == .pending,
                   pull.checks == .passing || pull.checks == .failing else { continue }
-            let passed = pull.checks == .passing
-            let name = (project as NSString).lastPathComponent
-            let headline = "PR #\(pull.number) checks \(passed ? "passed" : "failed") · \(name)"
-            EventFeed.shared.post(
-                .inboxNeedsYou, title: headline, detail: pull.title,
-                projectPath: project, inboxNumber: pull.number
-            )
-            NotifyStore.shared.deliverInboxBanner(
-                project: project, number: pull.number,
-                title: headline, body: pull.title
-            )
+            Task.detached(priority: .utility) {
+                guard GitHubAPI.involvesViewer(repo, number: pull.number) else { return }
+                await MainActor.run { Self.announce(pull, project: project) }
+            }
         }
+    }
+
+    private static func announce(_ pull: BranchPull, project: String) {
+        let passed = pull.checks == .passing
+        let name = (project as NSString).lastPathComponent
+        let headline = "PR #\(pull.number) checks \(passed ? "passed" : "failed") · \(name)"
+        EventFeed.shared.post(
+            .inboxNeedsYou, title: headline, detail: pull.title,
+            projectPath: project, inboxNumber: pull.number
+        )
+        NotifyStore.shared.deliverInboxBanner(
+            project: project, number: pull.number,
+            title: headline, body: pull.title
+        )
     }
 
     func refreshPulls() {
