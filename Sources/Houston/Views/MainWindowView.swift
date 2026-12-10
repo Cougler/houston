@@ -314,7 +314,12 @@ struct MainWindowView: View {
                 // minWidth 0 + clip: the column yields before it can
                 // push the sidebar and sheet off the window's edges.
                 .frame(minWidth: 0, maxWidth: .infinity)
-                .clipped()
+                // Clipped to the column, except the top bar's band,
+                // which may run on over the module cards' column (the
+                // cards start below it).
+                .clipShape(BarOverhangClip(
+                    overhang: barOverhang, band: Self.topBarSlot + 6
+                ))
             // The project workspace panel (2026-09-23): a floating
             // rounded canvas on the right holding whichever workspace
             // items were placed in it. No items — no panel. ALWAYS
@@ -4387,7 +4392,7 @@ struct MainWindowView: View {
     /// across the line once the window grew back (2026-09-27).
     private static let minWorkspaceSurface: CGFloat = 560
     /// The panel column's full slot: card + its air on both sides.
-    private static let workspacePanelSlot: CGFloat = subSidebarWidth + 1
+    private static let workspacePanelSlot: CGFloat = subSidebarWidth + 24 + 14
 
     /// The window is too narrow for the side panel: the items are forced
     /// back into the top bar without touching the user's saved layout —
@@ -4451,42 +4456,55 @@ struct MainWindowView: View {
         }
     }
 
-    /// The workspace panel's layout slot: a docked column on the right,
-    /// full height, behind a hairline (2026-12-07; it was a stack of
-    /// floating cards). The slot's right edge is pinned (the sheet
-    /// reservation sits after it), so the trailing-anchored column holds
-    /// a FIXED integral x while the width animates: opening reads as a
-    /// leftward reveal, and no frame can rasterize the rows at a
-    /// fractional offset.
-    private func workspacePanelColumn(_ path: String?) -> some View {
-        let open = path != nil && !shownPanelItems.isEmpty
-        return Color.clear
-            .overlay(alignment: .trailing) {
-                if let path {
-                    HStack(spacing: 0) {
-                        Rectangle().fill(Theme.borderSidebar).frame(width: 1)
-                        workspaceCard(path)
-                    }
-                    .frame(width: Self.workspacePanelSlot)
-                }
-            }
-            .modifier(WholePixelWidth(width: open ? Self.workspacePanelSlot : 0))
-            .clipped()
+    /// How far the top bar may run past the detail column: across the
+    /// module cards' column, when it is showing.
+    private var barOverhang: CGFloat {
+        guard !showHistory, chatTarget != nil, !shownPanelItems.isEmpty else { return 0 }
+        return Self.workspacePanelSlot
     }
 
-    /// The docked workspace panel: one flat column on the side chrome.
-    /// Hierarchy is three steps (2026-12-09): a module title (13pt
-    /// semibold, with its controls), its rows (13pt), and any sub-group
-    /// inside it (10pt caps, indented with its rows). Modules are set
-    /// apart by air and a hairline, not boxes. Scrolls when the modules
-    /// outgrow the window.
-    private func workspaceCard(_ path: String) -> some View {
+    /// The workspace panel's layout slot: the cards hang top-right and
+    /// the rest of the slot is empty air, so the modules read as
+    /// floating (2026-12-10, back from the docked column). They start
+    /// BELOW the top bar's band, which a long bar may run across. The
+    /// slot's right edge is pinned (the sheet reservation sits after
+    /// it), so the trailing-anchored cards hold a FIXED integral x while
+    /// the width animates: opening reads as a leftward reveal, and no
+    /// frame can rasterize the rows at a fractional offset.
+    private func workspacePanelColumn(_ path: String?) -> some View {
+        let open = path != nil && !shownPanelItems.isEmpty
+        let top = Self.topBarSlot + 10
+        return GeometryReader { geo in
+            if let path {
+                workspaceCard(path, maxHeight: geo.size.height - top - 14)
+                    .padding(.top, top)
+                    .frame(
+                        maxWidth: .infinity, maxHeight: .infinity,
+                        alignment: .topTrailing
+                    )
+                    // Air on BOTH sides: the cards never touch the
+                    // window edge or the surface beside them.
+                    .padding(.trailing, 24)
+                    .frame(width: Self.workspacePanelSlot)
+            }
+        }
+        .modifier(WholePixelWidth(width: open ? Self.workspacePanelSlot : 0))
+        .clipped()
+    }
+
+    /// The floating workspace panel: each module is its OWN rounded
+    /// card on the side chrome, stacked with a gap. Inside a card the
+    /// hierarchy is three steps: the module title (13pt semibold, with
+    /// its controls), its rows (13pt), and any sub-group (10pt caps).
+    /// The stack is sized to CONTENT (capped at the window) and scrolls
+    /// past the cap.
+    private func workspaceCard(_ path: String, maxHeight: CGFloat) -> some View {
         let order: [WorkspaceItem] = [.branches, .servers, .chats, .inbox, .docs, .tasks]
         let shown = order.filter { shownPanelItems.contains($0) }
         return ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(Array(shown.enumerated()), id: \.element) { index, item in
-                    moduleCard(first: index == 0) {
+            VStack(alignment: .leading, spacing: 12) {
+                ForEach(shown, id: \.self) { item in
+                    moduleCard {
                         switch item {
                         case .branches: subBranchesSection(path)
                         case .servers: subServersSection(path)
@@ -4499,35 +4517,36 @@ struct MainWindowView: View {
                     }
                 }
             }
-            .padding(.bottom, 16)
+            .background(GeometryReader { proxy in
+                Color.clear.preference(
+                    key: WorkspacePanelHeightKey.self,
+                    value: proxy.size.height
+                )
+            })
         }
         // No scrollbar (2026-09-27): an indicator over the modules read
         // as a glitch.
         .hiddenScrollbar()
         .frame(width: Self.subSidebarWidth)
-        .frame(maxHeight: .infinity, alignment: .top)
-        .background(ChromeGlass(shape: Rectangle(), flat: inTerminalView))
+        .frame(height: min(max(workspaceContentHeight, 120), max(maxHeight, 120)))
+        .onPreferenceChange(WorkspacePanelHeightKey.self) {
+            workspaceContentHeight = $0
+        }
         .task(id: path) { chatIndex.refresh(path, force: true) }
     }
 
-    /// One module's section: 12pt gutters (the rows' own 8pt padding
-    /// puts text on a 20pt margin) and a hairline above every module but
-    /// the first, inset to the gutters so it reads as a break in one
-    /// list rather than a box edge.
+    /// One module's card: a uniform inset (the rows' own 8pt padding
+    /// carries the text alignment) on the rounded side chrome.
     private func moduleCard<Content: View>(
-        first: Bool, @ViewBuilder _ content: () -> Content
+        @ViewBuilder _ content: () -> Content
     ) -> some View {
         content()
-            .padding(.horizontal, 12)
-            .padding(.top, first ? 14 : 12)
-            .padding(.bottom, 12)
+            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) {
-                if !first {
-                    Rectangle().fill(Theme.borderSidebar).frame(height: 1)
-                        .padding(.horizontal, 20)
-                }
-            }
+            .background(ChromeGlass(
+                shape: RoundedRectangle(cornerRadius: Theme.radiusFloat),
+                flat: inTerminalView
+            ))
     }
 
     /// The top bar's layout slot: 30pt of air (clear of the titlebar's
@@ -4545,20 +4564,29 @@ struct MainWindowView: View {
         // wider (2026-10-01), but an always-on scroll view made the
         // chips flaky to click (a click with any travel read as a pan).
         let items = barItems(path)
+        let overhang = barOverhang
         return ViewThatFits(in: .horizontal) {
-            // Widest first: every chip, then one fewer each time with
-            // the rest folded into "More". The bar never outgrows its
-            // column.
-            ForEach(Array(stride(from: items.count, through: 0, by: -1)), id: \.self) { shown in
-                // A lone leftover would only trade its chip for a More
-                // chip of the same size.
-                if items.count - shown != 1 {
-                    chatHeaderPill(path, items: items, shown: shown)
+            // Everything, centered over the surface, when it fits there.
+            chatHeaderPill(path, items: items, shown: items.count)
+            // Otherwise the lane widens across the module cards' column
+            // (they start below the bar), and only then do chips fold.
+            GeometryReader { geo in
+                ViewThatFits(in: .horizontal) {
+                    // Widest first: every chip, then one fewer each time
+                    // with the rest folded into the "…" menu.
+                    ForEach(Array(stride(from: items.count, through: 0, by: -1)), id: \.self) { shown in
+                        // A lone leftover would only trade its chip for
+                        // a "…" button of the same size.
+                        if items.count - shown != 1 {
+                            chatHeaderPill(path, items: items, shown: shown)
+                        }
+                    }
+                    // Many terminals expanded can still outrun it: scroll.
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        chatHeaderPill(path, items: items, shown: 0)
+                    }
                 }
-            }
-            // Many terminals expanded can still outrun it: scroll.
-            ScrollView(.horizontal, showsIndicators: false) {
-                chatHeaderPill(path, items: items, shown: 0)
+                .frame(width: geo.size.width + overhang, height: 40)
             }
         }
         .frame(maxWidth: .infinity)
@@ -6753,6 +6781,29 @@ private struct ProjectDragGhost: View {
                 .strokeBorder(Theme.borderSidebar, lineWidth: 1)
         )
         .fixedSize()
+    }
+}
+
+/// The detail column's clip: its own bounds, plus a band along the top
+/// that runs `overhang` further right, for a long top bar.
+private struct BarOverhangClip: Shape {
+    var overhang: CGFloat
+    var band: CGFloat
+
+    var animatableData: CGFloat {
+        get { overhang }
+        set { overhang = newValue }
+    }
+
+    func path(in rect: CGRect) -> Path {
+        var path = Path(rect)
+        if overhang > 0 {
+            path.addRect(CGRect(
+                x: rect.maxX - 1, y: rect.minY,
+                width: overhang + 1, height: min(band, rect.height)
+            ))
+        }
+        return path
     }
 }
 

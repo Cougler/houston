@@ -40,6 +40,11 @@ struct BranchPull: Hashable, Identifiable {
     let url: String
     let branch: String
     let status: Status
+    /// The head commit's CI on its own. `status` folds checks in with
+    /// draft and review state, which can hide them.
+    var checks: Checks = .none
+
+    enum Checks: String { case none, pending, passing, failing }
 
     var id: Int { number }
 
@@ -76,7 +81,15 @@ struct BranchPull: Hashable, Identifiable {
             title: node["title"] as? String ?? "",
             url: node["url"] as? String ?? "",
             branch: branch,
-            status: status
+            status: status,
+            checks: {
+                switch rollup {
+                case "SUCCESS": .passing
+                case "FAILURE", "ERROR": .failing
+                case "PENDING", "EXPECTED": .pending
+                default: .none
+                }
+            }()
         )
     }
 }
@@ -111,9 +124,12 @@ final class BranchPullStore: ObservableObject {
     private var pullTimer: Timer?
     private var scanInFlight = false
     private var pullsInFlight = false
+    private var followUpScheduled = false
 
     static let scanInterval: TimeInterval = 5
     static let pullInterval: TimeInterval = 60
+    /// The follow-up look while any PR's checks are still running.
+    static let pendingInterval: TimeInterval = 20
 
     func pulls(project: String, branch: String) -> [BranchPull] {
         pulls[project]?[branch] ?? []
@@ -158,6 +174,32 @@ final class BranchPullStore: ObservableObject {
         }
     }
 
+    /// A PR whose checks were running at the last look and have now
+    /// finished gets a banner and a bell entry, pass or fail (2026-12-09).
+    /// Only that one transition announces: a PR first seen already
+    /// finished (launch, a new branch) says nothing.
+    private func announceFinishedChecks(project: String, new: [String: [BranchPull]]) {
+        guard let old = pulls[project] else { return }
+        var was: [Int: BranchPull.Checks] = [:]
+        for pull in old.values.flatMap({ $0 }) { was[pull.number] = pull.checks }
+        var seen = Set<Int>()
+        for pull in new.values.flatMap({ $0 }) where seen.insert(pull.number).inserted {
+            guard was[pull.number] == .pending,
+                  pull.checks == .passing || pull.checks == .failing else { continue }
+            let passed = pull.checks == .passing
+            let name = (project as NSString).lastPathComponent
+            let headline = "PR #\(pull.number) checks \(passed ? "passed" : "failed") · \(name)"
+            EventFeed.shared.post(
+                .inboxNeedsYou, title: headline, detail: pull.title,
+                projectPath: project, inboxNumber: pull.number
+            )
+            NotifyStore.shared.deliverInboxBanner(
+                project: project, number: pull.number,
+                title: headline, body: pull.title
+            )
+        }
+    }
+
     func refreshPulls() {
         guard !pullsInFlight else { return }
         let wanted = projects.filter { listings[$0] != nil }
@@ -185,8 +227,25 @@ final class BranchPullStore: ObservableObject {
                 self.repos.merge(repos) { _, new in new }
                 // A project whose fetch failed keeps what it had.
                 var merged = self.pulls
-                for (project, list) in result { merged[project] = list }
+                for (project, list) in result {
+                    self.announceFinishedChecks(project: project, new: list)
+                    merged[project] = list
+                }
                 if merged != self.pulls { self.pulls = merged }
+                // While CI is running somewhere, look again sooner than
+                // the minute poll, so the banner lands close to the end.
+                let running = merged.values.contains { branches in
+                    branches.values.contains { $0.contains { $0.checks == .pending } }
+                }
+                // One follow-up at a time: every finished look would
+                // otherwise start its own chain.
+                if running, !self.followUpScheduled {
+                    self.followUpScheduled = true
+                    DispatchQueue.main.asyncAfter(deadline: .now() + Self.pendingInterval) {
+                        self.followUpScheduled = false
+                        self.refreshPulls()
+                    }
+                }
             }
         }
     }

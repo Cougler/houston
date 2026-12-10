@@ -260,7 +260,7 @@ struct GitPlainRows: View {
                     row(
                         title: "\(info.changes.count) changed file\(info.changes.count == 1 ? "" : "s")",
                         detail: "Saves them to this project's history. Nothing leaves your Mac.",
-                        button: "Commit…", key: "commit"
+                        button: "Commit", key: "commit"
                     ) { committing = true }
                 }
                 if info.ahead > 0 {
@@ -320,23 +320,23 @@ struct GitPlainRows: View {
     private func row(
         title: String, detail: String, button: String, key: String, action: @escaping () -> Void
     ) -> some View {
-        // What needs doing and its button share a line; the one-line
-        // explanation runs the full column under them. Beside the
-        // button it wrapped into a five-line sliver.
+        // What needs doing, a line on what the action does, then the
+        // button across the full column under both.
         VStack(alignment: .leading, spacing: 4) {
-            HStack(spacing: 8) {
-                Text(title)
-                    .font(Theme.Fonts.bodyMedium)
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(1)
-                Spacer(minLength: 6)
-                ApprovalButton(label: busy == key ? "…" : button, primary: key == "commit", enabled: busy == nil, action: action)
-            }
+            Text(title)
+                .font(Theme.Fonts.bodyMedium)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
             Text(detail)
                 .font(Theme.Fonts.secondary)
                 .foregroundStyle(Theme.textSecondary)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
+            ApprovalButton(
+                label: busy == key ? "…" : button, primary: key == "commit",
+                enabled: busy == nil, fullWidth: true, action: action
+            )
+            .padding(.top, 4)
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

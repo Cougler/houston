@@ -2263,6 +2263,8 @@ struct ApprovalButton: View {
     let label: String
     var primary = false
     var enabled = true
+    /// Stretch across the container (a row's CTA under its text).
+    var fullWidth = false
     let action: () -> Void
 
     var body: some View {
@@ -2271,12 +2273,14 @@ struct ApprovalButton: View {
                 .font(.system(size: 11, weight: .semibold))
                 .foregroundStyle(primary ? Theme.ctaText : Theme.text)
                 .padding(.horizontal, 12)
-                .padding(.vertical, 5)
+                .padding(.vertical, fullWidth ? 7 : 5)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.radiusControl)
                         .fill(primary ? Theme.ctaFill : Theme.rowHovered)
                 )
                 .opacity(enabled ? 1 : 0.5)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .disabled(!enabled)
@@ -2804,6 +2808,7 @@ private struct ChatComposer: View {
     private var dockedBar: some View {
         let wide = barWidth >= Self.wideBar
         let tab = UnevenRoundedRectangle(topTrailingRadius: 10)
+        let bar = UnevenRoundedRectangle(topTrailingRadius: 14)
         return VStack(alignment: .leading, spacing: 0) {
             if !wide {
                 dockedControls
@@ -2826,13 +2831,18 @@ private struct ChatComposer: View {
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .background(barFill(Rectangle()))
-            .overlay(alignment: .top) {
-                Rectangle().fill(Theme.borderSidebar).frame(height: 1)
-            }
+            .background(barFill(bar))
+            // One line: along the top, round the top right corner, and
+            // down the right side. The mask drops the left and bottom
+            // runs, which sit flush with the column's edges.
+            .overlay(
+                bar.strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                    .mask(Rectangle().padding(.leading, 1).padding(.bottom, 1))
+            )
+            .clipShape(bar)
             .overlay {
                 if dropTargeted {
-                    Rectangle().strokeBorder(Theme.link, lineWidth: 1.5)
+                    bar.strokeBorder(Theme.link, lineWidth: 1.5)
                 }
             }
         }
@@ -3202,18 +3212,24 @@ private struct ChatComposer: View {
     private struct SendGlyphButton: View {
         let disabled: Bool
         let action: () -> Void
+        @Environment(\.colorScheme) private var scheme
 
         var body: some View {
+            // Nothing to send: a quiet ink wash (black on light, white
+            // on dark) at 5%, the arrow at 20%. Not the accent dimmed.
+            let ink: Color = scheme == .dark ? .white : .black
             Button(action: action) {
                 LucideIcon("arrow-up", size: 14)
-                    .foregroundStyle(Theme.ctaText)
+                    .foregroundStyle(disabled ? ink.opacity(0.2) : Theme.ctaText)
                     .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.ctaFill))
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                            .fill(disabled ? ink.opacity(0.05) : Theme.ctaFill)
+                    )
                     .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
             }
             .buttonStyle(.plain)
             .disabled(disabled)
-            .opacity(disabled ? 0.4 : 1)
         }
     }
 
