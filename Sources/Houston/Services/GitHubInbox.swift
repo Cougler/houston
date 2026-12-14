@@ -400,21 +400,33 @@ enum GitHubAPI {
     /// the head's check rollup, in one GraphQL request (the REST listing
     /// carries neither). Feeds the sidebar's branch rows.
     static func pulls(_ repo: GitHubRepo) -> Result<[BranchPull], Failure> {
-        let query = "query($owner:String!,$name:String!){repository(owner:$owner,name:$name){"
+        // `viewer` + each PR's author say which are the user's own
+        // (`BranchPull.mine`). The `viewerDidAuthor` family of fields is
+        // NOT usable here: across 100 PRs it times out on a busy repo
+        // (ghostty-org/ghostty, measured), and the listing fails whole.
+        let query = "query($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){"
             + "pullRequests(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{"
             + "number title url state isDraft headRefName reviewDecision "
+            + "author{login} "
             + "commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}"
         return gh([
             "api", "graphql", "-f", "query=" + query,
             "-f", "owner=" + repo.owner, "-f", "name=" + repo.name,
         ]).flatMap { data in
             guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                  let repository = (root["data"] as? [String: Any])?["repository"] as? [String: Any],
+                  let payload = root["data"] as? [String: Any],
+                  let repository = payload["repository"] as? [String: Any],
                   let nodes = (repository["pullRequests"] as? [String: Any])?["nodes"] as? [[String: Any]]
             else {
                 return .failure(Failure(message: "Unexpected reply from GitHub.", isGHMissing: false))
             }
-            return .success(nodes.compactMap(BranchPull.from))
+            let viewer = (payload["viewer"] as? [String: Any])?["login"] as? String
+            return .success(nodes.compactMap { node in
+                guard var pull = BranchPull.from(node) else { return nil }
+                let author = (node["author"] as? [String: Any])?["login"] as? String
+                pull.mine = viewer != nil && author == viewer
+                return pull
+            })
         }
     }
 

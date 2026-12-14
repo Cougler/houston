@@ -43,6 +43,9 @@ struct BranchPull: Hashable, Identifiable {
     /// The head commit's CI on its own. `status` folds checks in with
     /// draft and review state, which can hide them.
     var checks: Checks = .none
+    /// The signed-in user opened it. History lists only these;
+    /// notifications also ask GitHub about reviews and comments.
+    var mine = false
 
     enum Checks: String { case none, pending, passing, failing }
 
@@ -188,7 +191,8 @@ final class BranchPullStore: ObservableObject {
             guard was[pull.number] == .pending,
                   pull.checks == .passing || pull.checks == .failing else { continue }
             Task.detached(priority: .utility) {
-                guard GitHubAPI.involvesViewer(repo, number: pull.number) else { return }
+                guard pull.mine || GitHubAPI.involvesViewer(repo, number: pull.number)
+                else { return }
                 await MainActor.run { Self.announce(pull, project: project) }
             }
         }
@@ -301,7 +305,7 @@ final class BranchPullStore: ObservableObject {
     }
 
     /// `origin/HEAD` when the clone recorded it, else main / master.
-    nonisolated private static func defaultBranch(gitDir: String, among names: Set<String>) -> String {
+    nonisolated static func defaultBranch(gitDir: String, among names: Set<String>) -> String {
         let prefix = "ref: refs/remotes/origin/"
         if let head = try? String(contentsOfFile: gitDir + "/refs/remotes/origin/HEAD", encoding: .utf8),
            head.hasPrefix(prefix) {

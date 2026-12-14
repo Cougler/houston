@@ -323,15 +323,22 @@ final class InboxTriageStore: ObservableObject {
         Self.writeEscalated(escalated)
         guard policy.notify else { return }
         let detail = triage.reasons.joined(separator: " ")
-        EventFeed.shared.post(
-            .inboxNeedsYou, title: "#\(item.number) " + item.title, detail: detail,
-            projectPath: project, inboxNumber: item.number
-        )
-        NotifyStore.shared.deliverInboxBanner(
-            project: project, number: item.number,
-            title: "PR #\(item.number) needs you · " + (project as NSString).lastPathComponent,
-            body: item.title + "\n" + detail
-        )
+        // Someone else's pull request (a dependency bot's, say) stays
+        // quiet: only ones the user is part of announce.
+        Task.detached(priority: .utility) {
+            guard GitHubAPI.involvesViewer(repo, number: item.number) else { return }
+            await MainActor.run {
+                EventFeed.shared.post(
+                    .inboxNeedsYou, title: "#\(item.number) " + item.title, detail: detail,
+                    projectPath: project, inboxNumber: item.number
+                )
+                NotifyStore.shared.deliverInboxBanner(
+                    project: project, number: item.number,
+                    title: "PR #\(item.number) needs you · " + (project as NSString).lastPathComponent,
+                    body: item.title + "\n" + detail
+                )
+            }
+        }
     }
 
     // MARK: disk

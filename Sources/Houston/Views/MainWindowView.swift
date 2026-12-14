@@ -91,6 +91,24 @@ struct MainWindowView: View {
     /// The History page has the main area (sidebar ▸ History). Any
     /// navigation elsewhere puts it away.
     @State private var showHistory = false
+    /// The branch whose history page is up (a sidebar branch row).
+    @State private var branchHistory: BranchRef?
+
+    private var historyShowing: Bool { showHistory || branchHistory != nil }
+
+    private func closeHistory() {
+        showHistory = false
+        branchHistory = nil
+    }
+
+    private func toggleHistory() {
+        if branchHistory != nil {
+            branchHistory = nil
+            showHistory = true
+        } else {
+            showHistory.toggle()
+        }
+    }
     @StateObject private var statusFeed = StatusLineStore()
     @StateObject private var mcp = MCPStatusStore()
     @ObservedObject private var terminals = TerminalSessionManager.shared
@@ -328,7 +346,7 @@ struct MainWindowView: View {
             // HStack through fractional layouts, and the card's rows
             // re-render mid-slide (chatIndex refresh, snippets, titler)
             // — the same baked-subpixel blur the right sheet had.
-            workspacePanelColumn(showHistory ? nil : chatTarget?.path)
+            workspacePanelColumn(historyShowing ? nil : chatTarget?.path)
             // Reserve the sheet's width in the layout. The sheet itself
             // always draws in the overlay flush with the right edge, so
             // pin/unpin animates nothing but this width (and the scrim) —
@@ -359,7 +377,7 @@ struct MainWindowView: View {
     /// A terminal is the visible surface: a plain terminal selection
     /// (no workspace), or the workspace showing its project's terminal.
     private var terminalSurfaceShowing: Bool {
-        guard !showHistory else { return false }
+        guard !historyShowing else { return false }
         guard let path = selection?.projectPath, terminals.hasPane(for: path) else {
             return false
         }
@@ -635,8 +653,8 @@ struct MainWindowView: View {
     private var consentDialogs: some View {
         Color.clear
             // Going anywhere puts the History page away.
-            .onChange(of: chatTarget) { _, _ in showHistory = false }
-            .onChange(of: detailShowsTerminal) { _, _ in showHistory = false }
+            .onChange(of: chatTarget) { _, _ in closeHistory() }
+            .onChange(of: detailShowsTerminal) { _, _ in closeHistory() }
             // Clicking into a terminal pane dismisses a floating sheet — ghostty
             // eats the click, so it arrives as a notification instead.
             .onReceive(NotificationCenter.default.publisher(for: .houstonTerminalClicked)) { _ in
@@ -963,7 +981,7 @@ struct MainWindowView: View {
                 active: chatTarget == ChatTarget(
                     path: NSHomeDirectory(), sessionFile: nil),
                 action: {
-                    showHistory = false
+                    closeHistory()
                     chatTarget = ChatTarget(
                         path: NSHomeDirectory(), sessionFile: nil)
                 }
@@ -1014,7 +1032,7 @@ struct MainWindowView: View {
             RailButton(
                 help: "",
                 active: showHistory,
-                action: { showHistory.toggle() }
+                action: { toggleHistory() }
             ) {
                 LucideIcon("history", size: 15)
                     .foregroundStyle(Theme.textSecondary)
@@ -2714,7 +2732,7 @@ struct MainWindowView: View {
                     && !detailShowsTerminal,
                 help: "Start a new chat",
                 action: {
-                    showHistory = false
+                    closeHistory()
                     chatTarget = ChatTarget(
                         path: NSHomeDirectory(), sessionFile: nil)
                 }
@@ -2752,7 +2770,7 @@ struct MainWindowView: View {
                 label: "History",
                 active: showHistory,
                 help: "What you were last working on, project by project",
-                action: { showHistory.toggle() }
+                action: { toggleHistory() }
             )
         }
         // The table's `.fullWidth` style insets every cell 6pt from the
@@ -3684,7 +3702,15 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private var detailContent: some View {
-        if showHistory {
+        if let ref = branchHistory {
+            BranchHistoryPage(
+                repo: ref.repo, branch: ref.name,
+                projectName: displayProjectName(ref.repo),
+                pulls: branchPulls.pulls(project: ref.repo, branch: ref.name),
+                onOpenProject: { openProjectChats(ref.repo) }
+            )
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if showHistory {
             historyPage
         } else {
             workspaceContent
@@ -4147,7 +4173,7 @@ struct MainWindowView: View {
     /// Open a chat from the chats panel — never moves the terminal
     /// selection. The panel stays put: it's part of the project view.
     private func openChat(project: String, file: String) {
-        showHistory = false
+        closeHistory()
         chatTarget = ChatTarget(path: project, sessionFile: file.isEmpty ? nil : file)
         detailShowsTerminal = false
         docTarget = nil
@@ -4161,7 +4187,7 @@ struct MainWindowView: View {
     /// right sheet (2026-09-20 layout — chats live in the right sidebar,
     /// not nested under the project row).
     private func openProjectChats(_ path: String) {
-        showHistory = false
+        closeHistory()
         // Click a project → type immediately, whether this lands on a
         // fresh composer or the chat already open.
         defer { NotificationCenter.default.post(name: .houstonFocusComposer, object: nil) }
@@ -4459,7 +4485,7 @@ struct MainWindowView: View {
     /// How far the top bar may run past the detail column: across the
     /// module cards' column, when it is showing.
     private var barOverhang: CGFloat {
-        guard !showHistory, chatTarget != nil, !shownPanelItems.isEmpty else { return 0 }
+        guard !historyShowing, chatTarget != nil, !shownPanelItems.isEmpty else { return 0 }
         return Self.workspacePanelSlot
     }
 
@@ -5994,7 +6020,12 @@ struct MainWindowView: View {
                 name: branch,
                 current: branchPulls.listings[repo]?.current == branch,
                 pulls: branchPulls.pulls(project: repo, branch: branch),
-                hovered: hovered
+                hovered: hovered,
+                selected: branchHistory == BranchRef(repo: repo, name: branch),
+                onOpen: {
+                    showHistory = false
+                    branchHistory = BranchRef(repo: repo, name: branch)
+                }
             )
 
         case let .row(id, title):
@@ -6065,7 +6096,8 @@ struct MainWindowView: View {
                 + (draggedPin == path ? "|d" + chatStyle.bubbleHex : "")
         case let .branch(repo, branch):
             let current = branchPulls.listings[repo]?.current == branch
-            return "b:\(branch)|\(current ? "c" : "-")|\(hovered ? "h" : "-")"
+            let open = branchHistory == BranchRef(repo: repo, name: branch)
+            return "b:\(branch)|\(current ? "c" : "-")|\(hovered ? "h" : "-")|\(open ? "s" : "-")"
                 + "|\(pullKey(branchPulls.pulls(project: repo, branch: branch)))"
         case let .row(id, title):
             // Only what the row RENDERS rides in the key — folding in
@@ -6261,7 +6293,7 @@ struct MainWindowView: View {
     /// path (table click, quick-open, "+", server jump) runs in an event
     /// context where creating the pane synchronously is safe.
     private func select(_ target: SidebarSelection?) {
-        showHistory = false
+        closeHistory()
         if case let .project(path) = target {
             terminals.pane(for: path)
         }
@@ -6782,6 +6814,12 @@ private struct ProjectDragGhost: View {
         )
         .fixedSize()
     }
+}
+
+/// One branch of one repo.
+struct BranchRef: Equatable {
+    let repo: String
+    let name: String
 }
 
 /// The detail column's clip: its own bounds, plus a band along the top

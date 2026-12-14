@@ -13,6 +13,9 @@ struct ProjectHistory: Identifiable, Equatable, Sendable {
         let isMerge: Bool
         /// The branch the commit sits at the tip of, when it is one.
         let branch: String?
+        /// Written by this machine's git identity.
+        var mine = true
+        var author = ""
         var id: String { hash }
     }
 
@@ -121,32 +124,68 @@ final class WorkHistoryStore: ObservableObject {
 
         // Every local branch, newest first: the work may not be on the
         // branch that is checked out.
-        let sep = "\u{1f}"
-        if let log = git(
-            ["log", "--branches", "-n", "40", "--date-order",
-             "--pretty=format:%h\(sep)%p\(sep)%ct\(sep)%D\(sep)%s"],
-            in: path
-        ) {
-            for line in log.split(separator: "\n") {
-                let fields = line.components(separatedBy: sep)
-                guard fields.count >= 5, let stamp = TimeInterval(fields[2]) else { continue }
-                let refs = fields[3].components(separatedBy: ", ")
-                    .map { $0.replacingOccurrences(of: "HEAD -> ", with: "") }
-                    .filter { !$0.isEmpty && $0 != "HEAD" && !$0.hasPrefix("tag: ")
-                        && !$0.hasPrefix("origin/") }
-                history.commits.append(ProjectHistory.Commit(
-                    hash: fields[0],
-                    subject: fields[4...].joined(separator: sep),
-                    date: Date(timeIntervalSince1970: stamp),
-                    isMerge: fields[1].split(separator: " ").count > 1,
-                    branch: refs.first
-                ))
-            }
-        }
+        // The user's own commits only: a bot's or a teammate's, pulled
+        // in, are not what they were working on.
+        history.commits = log(["--branches", "-n", "200", "--date-order"], in: path)
+            .filter(\.mine).prefix(40).map { $0 }
         return history
     }
 
-    nonisolated private static func git(_ args: [String], in path: String) -> String? {
+    /// One branch's commits, newest first: the ones the default branch
+    /// doesn't have (`base` names it), or, when there are none (the
+    /// default branch itself, a branch already merged), its latest.
+    nonisolated static func branchLog(
+        repo: String, branch: String
+    ) -> (commits: [ProjectHistory.Commit], base: String?) {
+        let names = Set(
+            (git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], in: repo) ?? "")
+                .split(separator: "\n").map(String.init)
+        )
+        let base = BranchPullStore.defaultBranch(gitDir: repo + "/.git", among: names)
+        if base != branch, names.contains(base) {
+            let own = log(["-n", "200", base + ".." + branch], in: repo)
+            if !own.isEmpty { return (own, base) }
+        }
+        return (log(["-n", "60", branch], in: repo), nil)
+    }
+
+    nonisolated private static func log(_ args: [String], in path: String) -> [ProjectHistory.Commit] {
+        let email = (git(["config", "user.email"], in: path) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let name = (git(["config", "user.name"], in: path) ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let sep = "\u{1f}"
+        guard let out = git(
+            ["log"] + args
+                + ["--pretty=format:%h\(sep)%p\(sep)%ct\(sep)%D\(sep)%ae\(sep)%an\(sep)%s"],
+            in: path
+        ) else { return [] }
+        var commits: [ProjectHistory.Commit] = []
+        for line in out.split(separator: "\n") {
+            let fields = line.components(separatedBy: sep)
+            guard fields.count >= 7, let stamp = TimeInterval(fields[2]) else { continue }
+            let refs = fields[3].components(separatedBy: ", ")
+                .map { $0.replacingOccurrences(of: "HEAD -> ", with: "") }
+                .filter { !$0.isEmpty && $0 != "HEAD" && !$0.hasPrefix("tag: ")
+                    && !$0.hasPrefix("origin/") }
+            // No identity configured: nothing to tell them apart by.
+            let mine = (email.isEmpty && name.isEmpty)
+                || (!email.isEmpty && fields[4].lowercased() == email)
+                || (!name.isEmpty && fields[5] == name)
+            commits.append(ProjectHistory.Commit(
+                hash: fields[0],
+                subject: fields[6...].joined(separator: sep),
+                date: Date(timeIntervalSince1970: stamp),
+                isMerge: fields[1].split(separator: " ").count > 1,
+                branch: refs.first,
+                mine: mine,
+                author: fields[5]
+            ))
+        }
+        return commits
+    }
+
+    nonisolated static func git(_ args: [String], in path: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = ["-C", path] + args

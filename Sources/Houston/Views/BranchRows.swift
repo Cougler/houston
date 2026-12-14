@@ -38,6 +38,10 @@ struct BranchSidebarRow: View {
     let current: Bool
     let pulls: [BranchPull]
     let hovered: Bool
+    /// Its history is the page on screen.
+    var selected = false
+    /// Open the branch's history.
+    var onOpen: () -> Void = {}
 
     @State private var anchor = PullHoverAnchor()
 
@@ -58,13 +62,9 @@ struct BranchSidebarRow: View {
             }
         }
         .padding(.leading, 16)
-        .modifier(RowChrome(hovered: hovered, selected: false))
+        .modifier(RowChrome(hovered: hovered, selected: selected))
         .modifier(PullHover(hovered: hovered, pulls: pulls, shared: anchor))
-        .onTapGesture {
-            if let view = anchor.view {
-                PullHoverPanel.shared.hover(anchor: view, pulls: pulls, immediately: true)
-            }
-        }
+        .onTapGesture(perform: onOpen)
     }
 }
 

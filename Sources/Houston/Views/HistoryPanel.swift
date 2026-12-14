@@ -51,7 +51,8 @@ struct HistoryPage: View {
     private var entries: [Entry] {
         projects.compactMap { path -> Entry? in
             guard let history = store.projects[path] else { return nil }
-            let all = pulls(path)
+            // Only pull requests the user is part of.
+            let all = pulls(path).filter(\.mine)
             let entry = Entry(
                 history: history,
                 chats: chats(path).sorted { $0.date > $1.date },
@@ -101,12 +102,18 @@ struct HistoryPage: View {
     private func events(_ entries: [Entry]) -> [Item] {
         let cutoff = Date().addingTimeInterval(-30 * 86_400)
         var out: [Item] = []
-        for entry in entries {
+        // A repo pinned twice (a worktree beside its main checkout)
+        // reports the same commits from each: list one, under the main
+        // checkout. Uncommitted files are not repeated here: they lead
+        // the page under Waiting on you.
+        var seen = Set<String>()
+        let mainFirst = entries.sorted { Self.isMainCheckout($0.id) && !Self.isMainCheckout($1.id) }
+        for entry in mainFirst {
             let history = entry.history
-            if !history.changedFiles.isEmpty, history.lastEdit != nil {
-                out.append(uncommittedItem(history, dated: true))
+            for commit in history.commits
+            where seen.insert("\(commit.hash)|\(commit.date.timeIntervalSince1970)").inserted {
+                out.append(commitItem(commit, in: history))
             }
-            out += history.commits.map { commitItem($0, in: history) }
             out += entry.chats.prefix(20).map { chatItem($0, in: history.path) }
         }
         return Array(
@@ -262,7 +269,9 @@ struct HistoryPage: View {
 
     @ViewBuilder
     private func timeline(_ all: [Entry]) -> some View {
-        let waiting = all.flatMap(standing)
+        // One row per pull request, however many checkouts carry it.
+        var listed = Set<String>()
+        let waiting = all.flatMap(standing).filter { listed.insert($0.url ?? $0.id).inserted }
         if !waiting.isEmpty {
             sectionHeading("Waiting on you", note: "\(waiting.count)")
             ForEach(waiting) { row($0, when: nil, showProject: true) }
@@ -317,6 +326,12 @@ struct HistoryPage: View {
         }
     }
 
+    private static func isMainCheckout(_ path: String) -> Bool {
+        var isDir: ObjCBool = false
+        return FileManager.default.fileExists(atPath: path + "/.git", isDirectory: &isDir)
+            && isDir.boolValue
+    }
+
     /// "a.swift, b.swift, c.swift +3"
     private static func fileSummary(_ files: [String]) -> String {
         let names = files.prefix(3).map { ($0 as NSString).lastPathComponent }
@@ -325,7 +340,7 @@ struct HistoryPage: View {
     }
 
     /// "Today · Dec 9", "Yesterday · Dec 8", then "Monday · Dec 7".
-    private static func dayTitle(_ day: Date) -> (name: String, date: String) {
+    static func dayTitle(_ day: Date) -> (name: String, date: String) {
         let calendar = Calendar.current
         let short = DateFormatter()
         short.dateFormat = "MMM d"
@@ -337,7 +352,7 @@ struct HistoryPage: View {
         return (weekday.string(from: day), date)
     }
 
-    private static func clock(_ date: Date) -> String {
+    static func clock(_ date: Date) -> String {
         date.formatted(date: .omitted, time: .shortened)
     }
 
@@ -354,6 +369,127 @@ struct HistoryPage: View {
             formatter.dateFormat = "MMM d"
             return formatter.string(from: date)
         }
+    }
+}
+
+/// One branch's history (main area), opened from its sidebar row: its
+/// pull requests, then its commits by day. The commits are the ones the
+/// default branch doesn't have; a branch with none of its own shows its
+/// latest instead.
+struct BranchHistoryPage: View {
+    let repo: String
+    let branch: String
+    let projectName: String
+    let pulls: [BranchPull]
+    let onOpenProject: () -> Void
+
+    @State private var commits: [ProjectHistory.Commit] = []
+    @State private var base: String?
+    @State private var loaded = false
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(branch)
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(subtitle)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .padding(.horizontal, 12)
+                // Clear of the titlebar strip.
+                .padding(.top, 56)
+                .padding(.bottom, 4)
+
+                if !pulls.isEmpty {
+                    heading("Pull requests", note: nil)
+                    ForEach(pulls, id: \.number) { pull in
+                        HistoryRow(
+                            when: nil, kind: pull.status.label, icon: pull.status.icon,
+                            tint: Theme.textSecondary, text: pull.title,
+                            detail: "#\(pull.number)", project: nil,
+                            help: "Open on GitHub"
+                        ) { Actions.openExternal(pull.url) }
+                    }
+                }
+                if commits.isEmpty {
+                    Text(loaded ? "No commits on this branch." : "Reading the branch…")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.textSecondary)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 24)
+                }
+                let days = Dictionary(grouping: commits) {
+                    Calendar.current.startOfDay(for: $0.date)
+                }
+                ForEach(days.keys.sorted(by: >), id: \.self) { day in
+                    let title = HistoryPage.dayTitle(day)
+                    heading(title.name, note: title.date)
+                    ForEach(days[day] ?? []) { commit in
+                        HistoryRow(
+                            when: HistoryPage.clock(commit.date),
+                            kind: commit.isMerge ? "Merge" : "Commit",
+                            icon: commit.isMerge ? "git-merge" : "git-commit-horizontal",
+                            tint: commit.isMerge ? Theme.link : Theme.textSecondary,
+                            text: commit.subject, detail: commit.hash,
+                            project: commit.author, help: "Open the project",
+                            action: onOpenProject
+                        )
+                    }
+                }
+            }
+            .padding(.horizontal, 28)
+            .padding(.bottom, 40)
+            .frame(maxWidth: 1100)
+            .frame(maxWidth: .infinity)
+        }
+        .slimScrollbar()
+        // Fresh on open, then every 30s while the page is up.
+        .task(id: repo + "\u{1f}" + branch) {
+            commits = []
+            loaded = false
+            while !Task.isCancelled {
+                let (repo, branch) = (repo, branch)
+                let log = await Task.detached(priority: .utility) {
+                    WorkHistoryStore.branchLog(repo: repo, branch: branch)
+                }.value
+                if Task.isCancelled { return }
+                commits = log.commits
+                base = log.base
+                loaded = true
+                try? await Task.sleep(for: .seconds(30))
+            }
+        }
+    }
+
+    private var subtitle: String {
+        guard loaded, !commits.isEmpty else { return projectName }
+        let count = "\(commits.count) commit\(commits.count == 1 ? "" : "s")"
+        return projectName + "  ·  "
+            + (base.map { count + " not on " + $0 } ?? "latest " + count)
+    }
+
+    private func heading(_ title: String, note: String?) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                if let note {
+                    Text(note)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textSecondary)
+                }
+            }
+            .padding(.horizontal, 12)
+            Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+        }
+        .padding(.top, 30)
+        .padding(.bottom, 4)
     }
 }
 
