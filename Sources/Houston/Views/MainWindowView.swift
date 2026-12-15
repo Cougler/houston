@@ -489,7 +489,8 @@ struct MainWindowView: View {
         // root body is at the type-checker's limit, and the delegate also
         // gates on the drag's flavor so text drags never light the field.
         .onDrop(of: [.image, .fileURL], delegate: WindowImageDropDelegate(
-            targeted: $imageDropTargeted, accepts: chatSurfaceShowing
+            targeted: $imageDropTargeted, accepts: { chatTarget != nil },
+            reveal: revealChatForDrop
         ))
         .overlayPreferenceValue(SidebarFlyoutAnchorKey.self, sidebarFlyoutsResolved)
         // The titlebar region is a safe area, so without this the whole
@@ -2985,7 +2986,12 @@ struct MainWindowView: View {
                     Spacer(minLength: 8)
                     // Branches has no "+": New Worktree lives in the
                     // branch row's menu.
-                    if item != .branches {
+                    if item == .branches {
+                        PanelControlButton(
+                            icon: "ellipsis", help: "Options",
+                            action: { popBranchOptions(path) }
+                        )
+                    } else {
                         PanelControlButton(
                             icon: "plus", help: addHelp(item),
                             action: {
@@ -3014,6 +3020,8 @@ struct MainWindowView: View {
                     }
                 }
                 .frame(height: 28)
+                // Its controls' tips hang below, over the rows.
+                .zIndex(1)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 2) {
                         dropdownRows(item, path: path)
@@ -3109,6 +3117,10 @@ struct MainWindowView: View {
                     withAnimation(Theme.quick) { barDropdown = nil }
                     openChat(project: path, file: ref.filePath)
                 }
+            }
+            CreateRow(title: "New chat") {
+                withAnimation(Theme.quick) { barDropdown = nil }
+                newChat(in: path)
             }
         case .inbox:
             inboxRows(path, dismiss: true)
@@ -3746,6 +3758,17 @@ struct MainWindowView: View {
     /// True while the detail surface is a chat (sky, draft, or
     /// transcript) — i.e. a composer is mounted to receive a drop. The
     /// same test `detailContent` makes when it picks the terminal card.
+    /// A drop for the active chat landed while something else filled
+    /// the detail (a terminal, a history page, an inbox item): bring the
+    /// chat back so its composer mounts and takes the staged file.
+    private func revealChatForDrop() {
+        guard let chatTarget else { return }
+        if historyShowing { closeHistory() }
+        if !chatSurfaceShowing() || inboxTarget != nil {
+            showChatSurface(chatTarget.path)
+        }
+    }
+
     private func chatSurfaceShowing() -> Bool {
         guard let chatTarget else { return false }
         if detailShowsTerminal, let path = selection?.projectPath,
@@ -4074,6 +4097,31 @@ struct MainWindowView: View {
     }
 
     static let mergedKeyPrefix = "merged:"
+
+    /// The Branches module's list: the repo's branches without the old
+    /// merged ones the sidebar folds away.
+    private func branchListItems(_ path: String) -> [BranchListItem] {
+        let repo = owningProject(path)
+        let current = BranchPeek.branch(path)
+        let listing = branchPulls.listings[repo]
+        // Only pinned projects are watched; any other falls back to what
+        // git itself reported for the open project.
+        let names = listing?.branches
+            ?? (git.path == path ? git.info?.branches : nil) ?? []
+        let defaultBranch = listing?.defaultBranch
+            ?? names.first { $0 == "main" || $0 == "master" }
+        return names
+            .filter { $0 == current || !isOldMerged($0, in: repo) }
+            .map { name in
+                BranchListItem(
+                    name: name,
+                    isCurrent: current == name,
+                    isDefault: defaultBranch == name,
+                    merged: branchPulls.mergedBranches[repo]?[name] != nil,
+                    pulls: branchPulls.pulls(project: repo, branch: name)
+                )
+            }
+    }
 
     /// A branch whose work landed in the default branch over a day ago.
     /// Never the default branch or the one checked out.
@@ -5035,7 +5083,8 @@ struct MainWindowView: View {
             // No "+": New Worktree lives in the branch row's menu.
             SubSectionHeader(
                 title: "BRANCHES", addHelp: "",
-                onMoveToBar: { moveToBar(.branches) }
+                onMoveToBar: { moveToBar(.branches) },
+                onOptions: { popBranchOptions(path) }
             )
             branchesModule(path)
         }
@@ -5053,10 +5102,16 @@ struct MainWindowView: View {
             dirty: git.rowStatuses[path]?.isDirty == true,
             status: info?.moduleStatus ?? "",
             worktrees: worktreeRows(for: path),
+            branches: branchListItems(path),
+            onNewBranch: {
+                closeBarDropdown()
+                newBranch(in: path)
+            },
+            onOpenBranch: { name in popBranchActions(path, branch: name) },
             path: path,
             info: info,
             onChanged: { git.refresh() },
-            onBranchMenu: { popBranchMenu(path) },
+            onBranchMenu: { popBranchOptions(path) },
             onInitialize: {
                 closeBarDropdown()
                 runGit("git init", in: path, execute: true)
@@ -5105,7 +5160,9 @@ struct MainWindowView: View {
     /// The branch row's menu, popped at the pointer: switch branch, new
     /// branch / worktree, worktree merge-back, then the git command
     /// catalog, each run in the project's terminal.
-    private func popBranchMenu(_ path: String) {
+    /// The Branches module's options (its ⋯): switch branch, new
+    /// branch / worktree, worktree merge-back.
+    private func popBranchOptions(_ path: String) {
         let menu = NSMenu()
         let info = git.path == path ? git.info : nil
         let current = BranchPeek.branch(path)
@@ -5113,10 +5170,7 @@ struct MainWindowView: View {
             for branch in branches {
                 let item = ClosureMenuItem(branch) {
                     guard branch != current else { return }
-                    runGit(
-                        "git switch " + branch.strippingTerminalControls.shellQuoted,
-                        in: path, execute: true
-                    )
+                    switchBranch(branch, in: path)
                 }
                 item.state = branch == current ? .on : .off
                 menu.addItem(item)
@@ -5132,7 +5186,21 @@ struct MainWindowView: View {
             ) { mergeWorktree(path) })
             menu.addItem(ClosureMenuItem("Remove Worktree…") { removeWorktree(path) })
         }
-        menu.addItem(.separator())
+        if menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) {
+            closeBarDropdown()
+        }
+    }
+
+    /// A branch row's menu: the git command catalog, then the remote.
+    /// The commands act on the checkout, so a branch that isn't checked
+    /// out leads with switching to it.
+    private func popBranchActions(_ path: String, branch: String) {
+        let menu = NSMenu()
+        let info = git.path == path ? git.info : nil
+        if branch != BranchPeek.branch(path) {
+            menu.addItem(ClosureMenuItem("Switch to \(branch)") { switchBranch(branch, in: path) })
+            menu.addItem(.separator())
+        }
         for section in gitCommandSections {
             let sub = NSMenu()
             for spec in section.commands {
@@ -5151,6 +5219,13 @@ struct MainWindowView: View {
         if menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) {
             closeBarDropdown()
         }
+    }
+
+    private func switchBranch(_ branch: String, in path: String) {
+        runGit(
+            "git switch " + branch.strippingTerminalControls.shellQuoted,
+            in: path, execute: true
+        )
     }
 
     private func runGitCommand(_ spec: GitCommandSpec, in path: String) {
@@ -5402,6 +5477,7 @@ struct MainWindowView: View {
                     chatsPagesRevealed += 1
                 }
             }
+            CreateRow(title: "New chat") { newChat(in: path) }
         }
     }
 
@@ -5926,7 +6002,7 @@ struct MainWindowView: View {
             // "New" stands in for the first terminal row — same height as one
             // (28pt), so the sections below don't jump when it's swapped out.
             if key == Self.otherProjectsKey { return 30 }
-            if key.hasPrefix(Self.mergedKeyPrefix) { return 26 }
+            if key.hasPrefix(Self.mergedKeyPrefix) { return 24 }
             return key == "new-terminal" ? 28 : 24
         case .row:
             return 28
@@ -6045,28 +6121,12 @@ struct MainWindowView: View {
             let nested = isNestedWorktree(path)
             let pulls = nested ? worktreePulls(path) : []
             HStack(spacing: 9) {
-                // Every project wears an icon (2026-09-17): its own
-                // favicon/app icon when it ships one, the generic project
-                // glyph otherwise. A worktree wears the branch glyph.
-                ZStack {
-                    if nested {
-                        // The branch's pull request status, when it has one.
-                        PullStatusIcon(pulls: pulls)
-                    } else if let logo = ProjectLogoCache.logo(for: path) {
-                        Image(nsImage: logo)
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
-                            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
-                            // Tints template logos (dark monochrome glyphs)
-                            // with the appearance; full-color ones ignore it.
-                            .foregroundStyle(Theme.text)
-                    } else {
-                        LucideIcon("package", size: 14)
-                            .foregroundStyle(Theme.textSecondary)
-                    }
+                // Projects carry no icon (2026-12-14): names sit flush
+                // left. A worktree keeps its branch's pull request status.
+                if nested {
+                    PullStatusIcon(pulls: pulls)
+                        .frame(width: 18, height: 18)
                 }
-                .frame(width: 18, height: 18)
                 Text(folderName)
                     // Regular weight at 0.85 — headers should sit in the
                     // chrome, not shout over the rows (2026-09-12).
@@ -6096,7 +6156,7 @@ struct MainWindowView: View {
             }
             // Worktrees indent under their project; the hover chrome
             // still spans the row.
-            .padding(.leading, nested ? 16 : 0)
+            .padding(.leading, nested ? 8 : 0)
             // The breathing room lives inside the row (and its hover
             // chrome), not as a gap between rows.
             .padding(.vertical, 2)
@@ -6122,6 +6182,7 @@ struct MainWindowView: View {
                 hovered: hovered,
                 isDefault: branchPulls.listings[repo]?.defaultBranch == branch,
                 merged: branchPulls.mergedBranches[repo]?[branch] != nil,
+                muted: isOldMerged(branch, in: repo),
                 selected: branchHistory == BranchRef(repo: repo, name: branch),
                 onOpen: {
                     showHistory = false
@@ -6204,6 +6265,7 @@ struct MainWindowView: View {
             return "b:\(branch)|\(current ? "c" : "-")|\(hovered ? "h" : "-")|\(open ? "s" : "-")"
                 + (base ? "|m" : "")
                 + (branchPulls.mergedBranches[repo]?[branch] != nil ? "|g" : "")
+                + (isOldMerged(branch, in: repo) ? "|o" : "")
                 + "|\(pullKey(branchPulls.pulls(project: repo, branch: branch)))"
         case let .row(id, title):
             // Only what the row RENDERS rides in the key — folding in
@@ -7886,6 +7948,8 @@ private struct SubSectionHeader: View {
     var onAdd: (() -> Void)? = nil
     /// Sends this section back to the top bar.
     var onMoveToBar: (() -> Void)? = nil
+    /// The module's options menu (Branches: the git menu).
+    var onOptions: (() -> Void)? = nil
 
     var body: some View {
         HStack(spacing: 6) {
@@ -7893,11 +7957,14 @@ private struct SubSectionHeader: View {
             // heavier than them, where the 10pt caps labels are the
             // sub-groups INSIDE a module.
             Text(title.capitalized)
-                .font(.system(size: 13, weight: .semibold))
+                .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             if let onAdd {
                 PanelControlButton(icon: "plus", help: addHelp, action: onAdd)
+            }
+            if let onOptions {
+                PanelControlButton(icon: "ellipsis", help: "Options", action: onOptions)
             }
             if let onMoveToBar {
                 PanelControlButton(
@@ -7909,6 +7976,8 @@ private struct SubSectionHeader: View {
         .padding(.leading, 8)
         .frame(height: 28)
         .padding(.bottom, 4)
+        // Its controls' tips hang below, over the rows.
+        .zIndex(1)
     }
 }
 
@@ -7946,11 +8015,11 @@ struct PanelControlButton: View {
     var body: some View {
         Button(action: action) {
             ZStack {
-                RoundedRectangle(cornerRadius: 6).fill(Theme.controlChip)
+                // Bare glyph at rest; the wash only on hover.
                 if hovered {
                     RoundedRectangle(cornerRadius: 6).fill(Theme.rowHovered)
                 }
-                LucideIcon(icon, size: 13)
+                LucideIcon(icon, size: 15)
                     .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
             }
             .frame(width: 24, height: 24)
@@ -7967,12 +8036,18 @@ struct PanelControlButton: View {
         // these controls sit at the right edge of their header. The
         // spacer is the button's height plus the gap — fixed frames, so
         // the placement can't drift with the card's text height.
-        .overlay(alignment: .bottomTrailing) {
+        // Below the button, not above: the controls sit at the top of a
+        // card or dropdown, whose clip cut a tip above them off. Shifted
+        // left of the button, clear of the pointer's arrow (which only
+        // extends down-right from its hotspot).
+        .overlay(alignment: .topTrailing) {
             if hovered {
                 VStack(alignment: .trailing, spacing: 0) {
-                    TipCard(text: help)
                     Color.clear.frame(width: 1, height: 24 + 6)
+                    TipCard(text: help)
                 }
+                .fixedSize()
+                .offset(x: -24)
                 .allowsHitTesting(false)
             }
         }
@@ -8218,6 +8293,8 @@ extension Notification.Name {
 private struct WindowImageDropDelegate: DropDelegate {
     @Binding var targeted: Bool
     let accepts: () -> Bool
+    /// Show the chat whose composer will take the drop.
+    let reveal: () -> Void
 
     func validateDrop(info: DropInfo) -> Bool {
         accepts() && info.hasItemsConforming(to: [.image, .fileURL])
@@ -8246,6 +8323,7 @@ private struct WindowImageDropDelegate: DropDelegate {
     func performDrop(info: DropInfo) -> Bool {
         ImageDragHold.shared.cancel()
         targeted = false
+        reveal()
         return ComposerDropLoader.load(info.itemProviders(for: [.image, .fileURL]))
     }
 }

@@ -47,6 +47,9 @@ struct BranchSidebarRow: View {
     var isDefault = false
     /// Its work is in the default branch.
     var merged = false
+    /// Old and merged (listed under the fold): drawn quieter than live
+    /// branches.
+    var muted = false
     /// Its history is the page on screen.
     var selected = false
     /// Open the branch's history.
@@ -78,7 +81,8 @@ struct BranchSidebarRow: View {
                     .foregroundStyle(Theme.textSecondary)
             }
         }
-        .padding(.leading, 16)
+        .opacity(muted ? 0.6 : 1)
+        .padding(.leading, 8)
         .modifier(RowChrome(hovered: hovered, selected: selected))
         .modifier(PullHover(hovered: hovered, pulls: pulls, shared: anchor))
         .onTapGesture(perform: onOpen)
@@ -92,17 +96,24 @@ struct MergedBranchesRow: View {
     let hovered: Bool
 
     var body: some View {
+        // A quiet caption, not a row: small chevron in the icon column,
+        // "Merged" and its count in the muted meta size.
         HStack(spacing: 9) {
-            LucideIcon(expanded ? "chevron-down" : "chevron-right", size: 13)
-                .foregroundStyle(Theme.textSecondary)
+            LucideIcon(expanded ? "chevron-down" : "chevron-right", size: 11)
+                .foregroundStyle(Theme.textSecondary.opacity(0.8))
                 .frame(width: 18, height: 18)
-            Text("\(count) merged")
-                .font(.system(size: 13))
+            Text("Merged")
+                .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
-                .lineLimit(1)
+            Text("\(count)")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+                .padding(.horizontal, 6)
+                .frame(height: 16)
+                .background(Capsule().fill(Theme.text.opacity(0.07)))
             Spacer(minLength: 0)
         }
-        .padding(.leading, 16)
+        .padding(.leading, 8)
         .modifier(RowChrome(hovered: hovered, selected: false))
         .contentShape(Rectangle())
     }

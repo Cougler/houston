@@ -13,6 +13,11 @@ struct BranchesModuleRows: View {
     /// Every other checkout of this repo: the main one (when this is a
     /// worktree) and the linked ones.
     let worktrees: [WorktreeRowModel]
+    /// The repo's branches, listed in order. Fewer than two and the module
+    /// falls back to the single current-branch row.
+    var branches: [BranchListItem] = []
+    var onNewBranch: () -> Void = {}
+    var onOpenBranch: (String) -> Void = { _ in }
     /// The project path + its live git info, for the plain-language
     /// action rows (commit / push / pull / merge). nil hides them.
     var path: String? = nil
@@ -26,18 +31,23 @@ struct BranchesModuleRows: View {
 
     var body: some View {
         if let branch {
-            BranchMenuRow(title: branch, dirty: dirty, action: onBranchMenu)
-            if !status.isEmpty {
-                Text(status)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-                    .padding(.horizontal, 8)
-                    .padding(.bottom, 2)
+            // The branches as a plain list (the git menu lives on the
+            // module's options button): each opens its history.
+            let items = branches.isEmpty
+                ? [BranchListItem(name: branch, isCurrent: true,
+                                  isDefault: branch == "main" || branch == "master",
+                                  merged: false, pulls: [])]
+                : branches
+            // One line per branch, its state at the right; a click opens
+            // the branch's git menu.
+            ForEach(items) { item in
+                BranchListRow(
+                    item: item,
+                    detail: detail(for: item),
+                    onTap: { onOpenBranch(item.name) }
+                )
             }
-            if let path, let info, info.isRepo {
-                GitPlainRows(path: path, info: info, onChanged: onChanged)
-            }
+            CreateRow(title: "New branch", action: onNewBranch)
             if !worktrees.isEmpty {
                 Text("WORKTREES")
                     .font(.system(size: 10, weight: .semibold))
@@ -61,6 +71,109 @@ struct BranchesModuleRows: View {
             )
             .help("Run git init in this project")
         }
+    }
+}
+
+extension BranchesModuleRows {
+    /// The right-hand note: the checked-out branch's working state, a
+    /// pull request's number, or "Merged".
+    fileprivate func detail(for item: BranchListItem) -> String {
+        if item.isCurrent {
+            return info?.isRepo == true ? (info?.moduleStatus ?? status) : status
+        }
+        if let pull = BranchPull.lead(item.pulls) { return "#\(pull.number)" }
+        return item.merged ? "Merged" : ""
+    }
+}
+
+struct BranchListItem: Identifiable, Equatable {
+    let name: String
+    let isCurrent: Bool
+    let isDefault: Bool
+    let merged: Bool
+    let pulls: [BranchPull]
+    var id: String { name }
+}
+
+/// One branch in the module's list: status glyph, name, and on the right
+/// its PR number. The checked-out branch reads brighter and wears a
+/// check. Every row opens the branch's history.
+private struct BranchListRow: View {
+    let item: BranchListItem
+    let detail: String
+    let onTap: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 8) {
+            BranchGlyph(item: item)
+                .frame(width: 18, height: 18)
+            Text(item.name)
+                .font(.system(size: 14, weight: item.isCurrent ? .semibold : .regular))
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(item.isCurrent ? "Checked out" : "")
+            Spacer(minLength: 8)
+            if !detail.isEmpty {
+                Text(detail)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .layoutPriority(1)
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(height: 34)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.radiusControl)
+                .fill(hovered ? Theme.rowHovered : .clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(perform: onTap)
+    }
+}
+
+/// A branch's leading mark: a house for the default branch, else its
+/// pull request's status.
+struct BranchGlyph: View {
+    let item: BranchListItem
+
+    var body: some View {
+        if item.isDefault {
+            LucideIcon("house", size: 14).foregroundStyle(Theme.text)
+        } else {
+            PullStatusIcon(pulls: item.pulls, merged: item.merged)
+        }
+    }
+}
+
+/// The create affordance under a module's list ("New branch", "New
+/// chat"): a plus and the words, quieter than the rows above it.
+struct CreateRow: View {
+    let title: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 9) {
+            LucideIcon("plus", size: 14)
+                .frame(width: 18, height: 18)
+            Text(title)
+                .font(.system(size: 14, weight: .medium))
+            Spacer(minLength: 0)
+        }
+        .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+        .padding(.horizontal, 8)
+        .frame(height: 34)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.radiusControl)
+                .fill(hovered ? Theme.rowHovered : .clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(perform: action)
     }
 }
 

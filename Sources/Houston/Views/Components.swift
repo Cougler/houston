@@ -182,7 +182,7 @@ struct CircleIconButton: View {
 /// not a hand-rolled label.
 struct HoustonButton: View {
     enum Variant { case primary, secondary, outline, ghost, destructive }
-    enum Size { case sm, regular }
+    enum Size { case xs, sm, regular }
 
     let title: String
     var variant: Variant = .secondary
@@ -197,13 +197,13 @@ struct HoustonButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: size == .sm ? 12 : 13, weight: .medium))
+                .font(.system(size: size == .regular ? 13 : 12, weight: .medium))
                 .lineLimit(1)
                 .fixedSize(horizontal: !fullWidth, vertical: false)
                 .foregroundStyle(ink)
-                .padding(.horizontal, size == .sm ? 12 : 16)
+                .padding(.horizontal, size == .xs ? 10 : size == .sm ? 12 : 16)
                 .frame(maxWidth: fullWidth ? .infinity : nil)
-                .frame(height: size == .sm ? 32 : 36)
+                .frame(height: size == .xs ? 24 : size == .sm ? 32 : 36)
                 .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(fill))
                 .overlay {
                     if variant == .outline {

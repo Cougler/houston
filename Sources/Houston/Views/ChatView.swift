@@ -2584,6 +2584,9 @@ private struct ChatComposer: View {
     /// — shown inline above the input for a few seconds instead of
     /// failing silently.
     @State private var dropError: String?
+    /// ⌘V with a picture (or files) on the pasteboard stages it like a
+    /// drop; plain text pastes as usual.
+    @State private var pasteMonitor: Any?
     /// The docked bar's measured width, for its wide / narrow layout.
     @State private var barWidth: CGFloat = 0
 
@@ -2595,7 +2598,7 @@ private struct ChatComposer: View {
             if !attachments.isEmpty || !stagedCapsules.isEmpty
                 || !stagedFragments.isEmpty {
                 attachmentRow
-                    .padding(.horizontal, noticeInset)
+                    .modifier(AboveInputRow(attached: attached))
             }
             if let dropError {
                 HStack(spacing: 5) {
@@ -2605,7 +2608,7 @@ private struct ChatComposer: View {
                         .lineLimit(2)
                 }
                 .foregroundStyle(Theme.textDanger)
-                .padding(.horizontal, noticeInset)
+                .modifier(AboveInputRow(attached: attached))
                 .transition(.opacity)
             }
             // A connector the project uses has lost its sign-in.
@@ -2614,7 +2617,7 @@ private struct ChatComposer: View {
                     .filter { $0.state == .needsAuth && !dismissedMCP.contains($0.name) }
                 if !needing.isEmpty {
                     mcpNotice(needing, path: projectPath)
-                        .padding(.horizontal, noticeInset)
+                        .modifier(AboveInputRow(attached: attached))
                         .transition(.opacity)
                 }
             }
@@ -2640,7 +2643,7 @@ private struct ChatComposer: View {
                 .padding(.vertical, 8)
                 .background(RoundedRectangle(cornerRadius: 12).fill(Theme.inputFill.opacity(0.5)))
                 .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.inputBorder, lineWidth: 1))
-                .padding(.horizontal, noticeInset)
+                .modifier(AboveInputRow(attached: attached))
                 .transition(.opacity)
             }
             // Signed out of Claude (the CLI's own `auth status` says so):
@@ -2661,7 +2664,7 @@ private struct ChatComposer: View {
                     .help("Opens the project's terminal and runs claude /login")
                 }
                 .foregroundStyle(Theme.textWarning)
-                .padding(.horizontal, noticeInset)
+                .modifier(AboveInputRow(attached: attached))
                 .transition(.opacity)
             }
             if !completions.isEmpty {
@@ -2671,7 +2674,7 @@ private struct ChatComposer: View {
                     onPick: accept
                 )
                 .padding(.bottom, 2)
-                .padding(.horizontal, noticeInset)
+                .modifier(AboveInputRow(attached: attached))
             }
             if attached {
                 dockedBar
@@ -2720,7 +2723,7 @@ private struct ChatComposer: View {
         // target and dropping the "Drop image anywhere" cue over the
         // composer (2026-09-27). validateDrop declines anything with an
         // image/file flavor so the window's delegate keeps it.
-        .onDrop(of: [.plainText], delegate: ComposerTextDropDelegate(
+        .onDrop(of: [.image, .fileURL, .plainText], delegate: ComposerTextDropDelegate(
             targeted: $dropTargeted, perform: handleDrop
         ))
         // Draft persistence: restore on mount, mirror every edit into the
@@ -2752,7 +2755,16 @@ private struct ChatComposer: View {
         // Type-ready: a fresh composer (a project or chat just opened)
         // takes the keyboard, a click on a project/chat row re-asserts it,
         // and so does coming back to the window.
-        .onAppear { focusInput() }
+        .onAppear {
+            focusInput()
+            // A drop that landed while this chat wasn't on screen.
+            drainPendingDrops()
+            installPasteMonitor()
+        }
+        .onDisappear {
+            if let pasteMonitor { NSEvent.removeMonitor(pasteMonitor) }
+            pasteMonitor = nil
+        }
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonFocusComposer)
         ) { _ in focusInput() }
@@ -2791,8 +2803,8 @@ private struct ChatComposer: View {
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonComposerStageDrop)
         ) { note in
-            if let path = note.userInfo?["path"] as? String {
-                stage(URL(fileURLWithPath: path))
+            if note.userInfo?["path"] != nil {
+                drainPendingDrops()
             } else if let text = note.userInfo?["text"] as? String {
                 stageText(text)
             } else if let error = note.userInfo?["error"] as? String {
@@ -3299,7 +3311,7 @@ private struct ChatComposer: View {
         ZStack(alignment: .topLeading) {
             TextField(placeholder, text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 14))
+                .font(.system(size: 16))
                 .lineLimit(1...10)
                 .focused($inputFocused)
                 .onSubmit(send)
@@ -3311,7 +3323,13 @@ private struct ChatComposer: View {
                         return .handled
                     }
                     guard press.modifiers.contains(.shift) else { return .ignored }
-                    draft += "\n"
+                    // At the caret, not the end: text after it moves to
+                    // the new line.
+                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                        editor.insertNewlineIgnoringFieldEditor(nil)
+                    } else {
+                        draft += "\n"
+                    }
                     return .handled
                 }
                 .onKeyPress(.tab) {
@@ -3595,12 +3613,22 @@ private struct ChatComposer: View {
         @Binding var targeted: Bool
         let perform: ([NSItemProvider]) -> Bool
 
-        func validateDrop(info: DropInfo) -> Bool {
-            !info.hasItemsConforming(to: [.image, .fileURL])
-                && info.hasItemsConforming(to: [.plainText])
+        // Images and files are taken here too (2026-12-15): a nested
+        // drop target that declines a drag still owns its area, so
+        // declining them left a dead zone over the input. The window's
+        // "drop anywhere" cue stays up across it (`ImageDragHold`).
+        private func carriesMedia(_ info: DropInfo) -> Bool {
+            info.hasItemsConforming(to: [.image, .fileURL])
         }
 
-        func dropEntered(info: DropInfo) { targeted = true }
+        func validateDrop(info: DropInfo) -> Bool {
+            carriesMedia(info) || info.hasItemsConforming(to: [.plainText])
+        }
+
+        func dropEntered(info: DropInfo) {
+            // The ring is the text-drop hint; media shows the window cue.
+            if !carriesMedia(info) { targeted = true }
+        }
         func dropExited(info: DropInfo) { targeted = false }
 
         func dropUpdated(info: DropInfo) -> DropProposal? {
@@ -3609,7 +3637,30 @@ private struct ChatComposer: View {
 
         func performDrop(info: DropInfo) -> Bool {
             targeted = false
+            if carriesMedia(info) {
+                return perform(info.itemProviders(for: [.image, .fileURL]))
+            }
             return perform(info.itemProviders(for: [.plainText]))
+        }
+    }
+
+    private func drainPendingDrops() {
+        let paths = PendingComposerDrops.paths
+        guard !paths.isEmpty else { return }
+        PendingComposerDrops.paths = []
+        for path in paths { stage(URL(fileURLWithPath: path)) }
+    }
+
+    private func installPasteMonitor() {
+        guard pasteMonitor == nil else { return }
+        pasteMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            guard inputFocused,
+                  event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command,
+                  event.charactersIgnoringModifiers == "v",
+                  let staged = ComposerPaste.stage(from: .general)
+            else { return event }
+            for path in staged { stage(URL(fileURLWithPath: path)) }
+            return nil
         }
     }
 
@@ -3735,6 +3786,11 @@ enum ComposerDropLoader {
 
     private static func post(_ userInfo: [String: String]) {
         DispatchQueue.main.async {
+            // Paths queue until a composer takes them: the chat may be
+            // mounting (the drop just brought it back on screen).
+            if let path = userInfo["path"] {
+                MainActor.assumeIsolated { PendingComposerDrops.paths.append(path) }
+            }
             NotificationCenter.default.post(
                 name: .houstonComposerStageDrop, object: nil, userInfo: userInfo
             )
@@ -3747,7 +3803,7 @@ enum ComposerDropLoader {
     /// both read it off disk. nil = not decodable as an image at all
     /// (a mislabeled or corrupt file), which surfaces as the inline
     /// composer error instead of silence.
-    private static func save(_ data: Data) -> String? {
+    static func save(_ data: Data) -> String? {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("HoustonDrops", isDirectory: true)
         try? FileManager.default.createDirectory(
@@ -5283,5 +5339,52 @@ enum ChatRenderSelfTest {
 
         print(failures == 0 ? "all chat render checks passed" : "\(failures) chat render check(s) failed")
         return failures == 0 ? 0 : 1
+    }
+}
+
+/// A row riding above the composer. Docked, the composer card is the
+/// transcript's 800 column centered in the pane, so these rows take the
+/// same column and 14pt gutter instead of the pane's left edge.
+struct AboveInputRow: ViewModifier {
+    let attached: Bool
+
+    func body(content: Content) -> some View {
+        if attached {
+            content
+                .padding(.horizontal, 14)
+                .frame(maxWidth: 800, alignment: .leading)
+                .frame(maxWidth: .infinity)
+        } else {
+            content
+        }
+    }
+}
+
+/// Dropped files waiting for a composer to stage them.
+@MainActor
+enum PendingComposerDrops {
+    static var paths: [String] = []
+}
+
+/// What ⌘V in the composer stages instead of pasting: copied files
+/// (Finder), else picture data (a screenshot, "Copy Image"). nil when the
+/// pasteboard is text, so the paste goes through.
+enum ComposerPaste {
+    @MainActor
+    static func stage(from board: NSPasteboard) -> [String]? {
+        if let urls = board.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]
+        ) as? [URL], !urls.isEmpty {
+            return urls.map(\.path)
+        }
+        // Text wins: rich text from some apps carries a picture of
+        // itself too.
+        if let text = board.string(forType: .string), !text.isEmpty { return nil }
+        let imageTypes: [NSPasteboard.PasteboardType] = [.png, .tiff]
+        guard let type = board.availableType(from: imageTypes),
+              let data = board.data(forType: type),
+              let saved = ComposerDropLoader.save(data)
+        else { return nil }
+        return [saved]
     }
 }

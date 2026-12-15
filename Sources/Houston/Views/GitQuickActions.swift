@@ -220,19 +220,81 @@ struct ChangesCard: View {
 struct GitPlainRows: View {
     let path: String
     let info: GitInfo
+    /// The checked-out branch this row stands for.
+    let item: BranchListItem
     let onChanged: () -> Void
+    /// The row's body: the branch's history.
+    var onOpen: () -> Void = {}
 
     @State private var committing = false
     @State private var busy: String?
     @State private var notice: (text: String, isError: Bool)?
     @State private var defaultBranch: String?
+    @State private var hovered = false
 
     private var onDefault: Bool {
         defaultBranch == nil || info.branchLabel == defaultBranch
     }
 
+    /// The one next step, if any: commit, then push, then pull, then
+    /// merge back into the default branch.
+    private var next: (title: String, key: String, run: () -> Void)? {
+        if !info.changes.isEmpty {
+            return ("Commit", "commit", { committing = true })
+        }
+        if info.ahead > 0 || (!info.hasUpstream && !info.commits.isEmpty) {
+            return ("Push", "push", { run("push", { GitActions.push(in: path) }, success: "Pushed.") })
+        }
+        if info.behind > 0 {
+            return ("Pull", "pull", { run("pull", { GitActions.pull(in: path) }, success: "Pulled.") })
+        }
+        if let target = defaultBranch, !onDefault {
+            return ("Merge", "merge", { merge(into: target) })
+        }
+        return nil
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
+            // The branch: glyph, name over its state, the next step's
+            // button at the right.
+            HStack(alignment: .center, spacing: 9) {
+                BranchGlyph(item: item)
+                    .frame(width: 18, height: 18)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 1)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(item.name)
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(info.moduleStatus)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.text.opacity(0.85))
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let next, !committing {
+                    HoustonButton(
+                        title: busy == next.key ? "…" : next.title,
+                        variant: next.key == "commit" ? .primary : .secondary,
+                        size: .xs,
+                        enabled: busy == nil, action: next.run
+                    )
+                    .help(help(for: next.key))
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.radiusControl)
+                    .fill(hovered ? Theme.rowHovered : .clear)
+            )
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+            .onTapGesture(perform: onOpen)
             if committing {
                 CommitFlowView(
                     path: path,
@@ -248,47 +310,6 @@ struct GitPlainRows: View {
                     RoundedRectangle(cornerRadius: Theme.radiusSurface)
                         .fill(Theme.attachedWellFill.opacity(0.6))
                 )
-            } else {
-                if !info.changes.isEmpty {
-                    row(
-                        title: "\(info.changes.count) changed file\(info.changes.count == 1 ? "" : "s")",
-                        detail: "Saves them to this project's history. Nothing leaves your Mac.",
-                        button: "Commit", key: "commit"
-                    ) { committing = true }
-                }
-                if info.ahead > 0 {
-                    row(
-                        title: "\(info.ahead) commit\(info.ahead == 1 ? "" : "s") to push",
-                        detail: "Sends them to the remote so others can get them.",
-                        button: "Push", key: "push"
-                    ) { run("push", { GitActions.push(in: path) }, success: "Pushed.") }
-                } else if info.isRepo, !info.hasUpstream, info.changes.isEmpty, !info.commits.isEmpty {
-                    row(
-                        title: "Not on the remote yet",
-                        detail: "This branch only exists on your Mac so far.",
-                        button: "Push", key: "push"
-                    ) { run("push", { GitActions.push(in: path) }, success: "Pushed.") }
-                }
-                if info.behind > 0 {
-                    row(
-                        title: "\(info.behind) commit\(info.behind == 1 ? "" : "s") to pull",
-                        detail: "Brings in what was pushed since your last pull.",
-                        button: "Pull", key: "pull"
-                    ) { run("pull", { GitActions.pull(in: path) }, success: "Pulled.") }
-                }
-                if let target = defaultBranch, !onDefault {
-                    row(
-                        title: "On \(info.branchLabel)",
-                        detail: "Adds this branch's commits to \(target). Nothing is pushed.",
-                        button: "Merge", key: "merge"
-                    ) { merge(into: target) }
-                }
-                if info.changes.isEmpty, info.ahead == 0, info.behind == 0, onDefault, notice == nil {
-                    Text(info.hasUpstream ? "Everything is committed and pushed." : "Everything is committed.")
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 8)
-                }
             }
             if let notice {
                 HStack(alignment: .top, spacing: 6) {
@@ -302,7 +323,6 @@ struct GitPlainRows: View {
                 .padding(.horizontal, 8)
             }
         }
-        .padding(.vertical, 4)
         .task(id: path) {
             defaultBranch = await Task.detached(priority: .utility) {
                 GitActions.defaultBranch(in: path)
@@ -310,29 +330,13 @@ struct GitPlainRows: View {
         }
     }
 
-    private func row(
-        title: String, detail: String, button: String, key: String, action: @escaping () -> Void
-    ) -> some View {
-        // What needs doing, a line on what the action does, then the
-        // button across the full column under both.
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title)
-                .font(Theme.Fonts.bodyMedium)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-            Text(detail)
-                .font(Theme.Fonts.secondary)
-                .foregroundStyle(Theme.textSecondary)
-                .lineSpacing(2)
-                .fixedSize(horizontal: false, vertical: true)
-            ApprovalButton(
-                label: busy == key ? "…" : button, primary: key == "commit",
-                enabled: busy == nil, fullWidth: true, action: action
-            )
-            .padding(.top, 4)
+    private func help(for key: String) -> String {
+        switch key {
+        case "commit": "Save these changes to the project's history. Nothing leaves your Mac."
+        case "push": "Send your commits to the remote."
+        case "pull": "Bring in what others pushed."
+        default: "Add this branch's commits to \(defaultBranch ?? "the default branch"). Nothing is pushed."
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
     }
 
     private func show(_ text: String, error: Bool) {
