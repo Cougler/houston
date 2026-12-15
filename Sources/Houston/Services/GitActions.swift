@@ -130,6 +130,91 @@ enum GitActions {
         return .merged(into: target)
     }
 
+    // MARK: - Branch page actions (2026-12-15)
+
+    /// Commit ONE file's changes (new, edited or deleted), leaving every
+    /// other change in the working tree alone.
+    static func commitFile(_ file: String, in path: String, message: String) -> Outcome {
+        let add = run(["add", "-A", "--", file], in: path)
+        guard add.ok else { return add }
+        return run(["commit", "-m", message, "--", file], in: path)
+    }
+
+    /// Throw away one file's uncommitted changes: back to the last
+    /// commit, or gone when git never knew it.
+    static func discard(_ file: String, in path: String) -> Outcome {
+        let tracked = run(["ls-files", "--error-unmatch", "--", file], in: path).ok
+            || run(["cat-file", "-e", "HEAD:" + file], in: path).ok
+        if tracked {
+            return run(["restore", "--staged", "--worktree", "--source=HEAD", "--", file], in: path)
+        }
+        return run(["clean", "-f", "--", file], in: path)
+    }
+
+    /// Put every uncommitted change (new files too) aside.
+    static func stash(in path: String) -> Outcome {
+        run(["stash", "push", "--include-untracked", "-m", "Stashed from Houston"], in: path)
+    }
+
+    /// Bring the most recent stash back.
+    static func restoreStash(in path: String) -> Outcome {
+        run(["stash", "pop"], in: path)
+    }
+
+    static func stashCount(in path: String) -> Int {
+        let out = run(["stash", "list"], in: path)
+        guard out.ok, !out.output.isEmpty else { return 0 }
+        return out.output.split(separator: "\n").count
+    }
+
+    /// Check a branch out in the repo's main folder.
+    static func switchTo(_ branch: String, in path: String) -> Outcome {
+        run(["switch", branch], in: path)
+    }
+
+    /// Delete a branch. `force` deletes even when its work isn't merged.
+    static func deleteBranch(_ branch: String, in path: String, force: Bool) -> Outcome {
+        run(["branch", force ? "-D" : "-d", branch], in: path)
+    }
+
+    /// Undo the last commit; its changes come back as uncommitted work.
+    static func undoLastCommit(in path: String) -> Outcome {
+        run(["reset", "--soft", "HEAD~1"], in: path)
+    }
+
+    /// A commit subject for ONE file's change, from its diff.
+    static func suggestFileMessage(_ file: String, status: String, in path: String) async -> String {
+        let name = (file as NSString).lastPathComponent
+        let fallback: String = switch status {
+        case "new": "Add " + name
+        case "deleted": "Remove " + name
+        default: "Update " + name
+        }
+        #if canImport(FoundationModels)
+        if #available(macOS 26.0, *), SystemLanguageModel.default.availability == .available {
+            var diff = run(["diff", "HEAD", "--", file], in: path).output
+            if diff.isEmpty, status == "new",
+               let text = try? String(contentsOfFile: path + "/" + file, encoding: .utf8) {
+                diff = "New file:\n" + text
+            }
+            guard !diff.isEmpty else { return fallback }
+            let session = LanguageModelSession(instructions: """
+            Write ONE git commit subject line describing what this change \
+            does. Imperative mood, at most 65 characters, no trailing \
+            period, no quotes, no file names unless needed, no preamble.
+            """)
+            let prompt = "File: \(file)\n\n" + String(diff.prefix(3000))
+            if let response = try? await session.respond(to: prompt) {
+                let line = response.content
+                    .split(separator: "\n").first.map(String.init)?
+                    .trimmingCharacters(in: CharacterSet(charactersIn: " \"'`.`")) ?? ""
+                if line.count >= 6, line.count <= 90 { return line }
+            }
+        }
+        #endif
+        return fallback
+    }
+
     /// A one-line commit subject for the working tree's changes: the
     /// on-device model from the diff stat and what the chat was asked
     /// (macOS 26); otherwise the prompt itself, trimmed to a subject, or

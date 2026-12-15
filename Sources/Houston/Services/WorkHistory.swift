@@ -76,6 +76,45 @@ final class UncommittedSummaryStore: ObservableObject {
     }
 }
 
+/// One commit subject per uncommitted FILE (the branch page's rows),
+/// written on-device from that file's diff. Keyed by checkout, file and
+/// line counts, so an edit asks again. One at a time.
+@MainActor
+final class FileChangeSummaryStore: ObservableObject {
+    static let shared = FileChangeSummaryStore()
+
+    @Published private(set) var text: [String: String] = [:]
+    private var queue: [(key: String, file: String, status: String, path: String)] = []
+    private var running = false
+
+    static func key(_ path: String, _ change: WorkHistoryStore.FileChange) -> String {
+        "\(path)\u{1f}\(change.path)\u{1f}\(change.added ?? -1),\(change.removed ?? -1)"
+    }
+
+    func want(path: String, changes: [WorkHistoryStore.FileChange]) {
+        for change in changes.prefix(40) {
+            let key = Self.key(path, change)
+            guard text[key] == nil, !queue.contains(where: { $0.key == key }) else { continue }
+            queue.append((key, change.path, change.status, path))
+        }
+        pump()
+    }
+
+    private func pump() {
+        guard !running, !queue.isEmpty else { return }
+        running = true
+        let job = queue.removeFirst()
+        Task {
+            let line = await Task.detached(priority: .utility) {
+                await GitActions.suggestFileMessage(job.file, status: job.status, in: job.path)
+            }.value
+            text[job.key] = line
+            running = false
+            pump()
+        }
+    }
+}
+
 @MainActor
 final class WorkHistoryStore: ObservableObject {
     @Published private(set) var projects: [String: ProjectHistory] = [:]
@@ -179,6 +218,28 @@ final class WorkHistoryStore: ObservableObject {
         /// That checkout's folder.
         var checkout: String?
         var changedFiles: [String] = []
+        /// The same files with what happened to each and line counts.
+        var changes: [FileChange] = []
+        /// Stashed change sets in the repo.
+        var stashes = 0
+        /// When the branch landed in `base` (its merge commit there).
+        var mergedAt: Date?
+        /// When the remote copy last moved (a push from here).
+        var pushedAt: Date?
+        /// When the branch was made, and from what.
+        var createdAt: Date?
+        var createdFrom: String?
+        /// This branch's stashes, newest first.
+        var stashedAt: [Date] = []
+    }
+
+    struct FileChange: Equatable, Sendable, Identifiable {
+        let path: String
+        /// "new", "deleted", "renamed" or "edited".
+        let status: String
+        var added: Int?
+        var removed: Int?
+        var id: String { path }
     }
 
     nonisolated static func branchState(repo: String, branch: String) -> BranchState {
@@ -226,8 +287,80 @@ final class WorkHistoryStore: ObservableObject {
                 guard field.count > 3 else { continue }
                 let code = field.prefix(2)
                 if code.contains("R") || code.contains("C") { skip = true }
-                state.changedFiles.append(String(field.dropFirst(3)))
+                let file = String(field.dropFirst(3))
+                state.changedFiles.append(file)
+                let status = code == "??" || code.contains("A") ? "new"
+                    : code.contains("D") ? "deleted"
+                    : code.contains("R") ? "renamed" : "edited"
+                state.changes.append(FileChange(path: file, status: status))
             }
+            // Line counts against the last commit (new files have none
+            // until added).
+            for line in (git(["diff", "HEAD", "--numstat"], in: checkout) ?? "").split(separator: "\n") {
+                let parts = line.split(separator: "\t", maxSplits: 2).map(String.init)
+                guard parts.count == 3,
+                      let index = state.changes.firstIndex(where: { $0.path == parts[2] })
+                else { continue }
+                state.changes[index].added = Int(parts[0])
+                state.changes[index].removed = Int(parts[1])
+            }
+        }
+        state.stashes = (git(["stash", "list"], in: repo) ?? "")
+            .split(separator: "\n").count
+        // Dates for the page's timeline.
+        func date(_ text: Substring?) -> Date? {
+            text.flatMap { Double($0.trimmingCharacters(in: .whitespaces)) }
+                .map { Date(timeIntervalSince1970: $0) }
+        }
+        if let base = state.base, state.mergedIntoBase {
+            let merges = git(
+                ["log", "--ancestry-path", "--merges", "--reverse", "--format=%ct",
+                 branch + ".." + base], in: repo
+            ) ?? ""
+            state.mergedAt = date(merges.split(separator: "\n").first)
+            // A fast-forward leaves no merge commit: the moment base's
+            // reflog first holds the branch tip is when it landed.
+            // Binary search: containment only grows along the reflog.
+            if state.mergedAt == nil {
+                let entries = (git(["reflog", "show", "--format=%ct %H", "refs/heads/" + base], in: repo) ?? "")
+                    .split(separator: "\n").prefix(400).reversed()
+                    .map { $0.split(separator: " ") }
+                    .filter { $0.count == 2 }
+                var low = 0, high = entries.count - 1, found: Int?
+                while low <= high {
+                    let mid = (low + high) / 2
+                    if git(["merge-base", "--is-ancestor", branch, String(entries[mid][1])], in: repo) != nil {
+                        found = mid
+                        high = mid - 1
+                    } else {
+                        low = mid + 1
+                    }
+                }
+                if let found { state.mergedAt = date(entries[found][0]) }
+            }
+        }
+        if state.hasUpstream,
+           let ref = git(["rev-parse", "--symbolic-full-name", branch + "@{upstream}"], in: repo)?
+               .trimmingCharacters(in: .whitespacesAndNewlines), !ref.isEmpty {
+            state.pushedAt = date(
+                git(["log", "-g", "-1", "--format=%ct", ref], in: repo)?.split(separator: "\n").first
+            )
+        }
+        if let first = (git(["reflog", "show", "--format=%ct\u{1f}%gs", "refs/heads/" + branch], in: repo) ?? "")
+            .split(separator: "\n").last {
+            let parts = first.split(separator: "\u{1f}", maxSplits: 1)
+            if parts.count == 2, parts[1].hasPrefix("branch: Created from ") {
+                state.createdAt = date(parts[0])
+                let from = parts[1].dropFirst("branch: Created from ".count)
+                state.createdFrom = from == "HEAD" ? nil : String(from)
+            }
+        }
+        for line in (git(["stash", "list", "--format=%ct\u{1f}%gs"], in: repo) ?? "").split(separator: "\n") {
+            let parts = line.split(separator: "\u{1f}", maxSplits: 1)
+            guard parts.count == 2,
+                  parts[1].hasPrefix("On " + branch + ":") || parts[1].hasPrefix("WIP on " + branch + ":"),
+                  let when = date(parts[0]) else { continue }
+            state.stashedAt.append(when)
         }
         return state
     }
@@ -246,6 +379,16 @@ final class WorkHistoryStore: ObservableObject {
         if base != branch, names.contains(base) {
             let own = log(["-n", "200", base + ".." + branch], in: repo)
             if !own.isEmpty { return (own, base) }
+            // Already merged, so base has every commit: the branch's own
+            // are the ones since it was made (its reflog's first entry).
+            // Without that, main's older history would read as the
+            // branch's.
+            let reflog = (git(["reflog", "show", "--format=%H\u{1f}%gs", "refs/heads/" + branch], in: repo) ?? "")
+                .split(separator: "\n")
+            if let first = reflog.last?.split(separator: "\u{1f}", maxSplits: 1),
+               first.count == 2, first[1].hasPrefix("branch: Created from ") {
+                return (log(["-n", "200", String(first[0]) + ".." + branch], in: repo), nil)
+            }
         }
         return (log(["-n", "60", branch], in: repo), nil)
     }

@@ -399,37 +399,76 @@ struct BranchHistoryPage: View {
     @State private var commits: [ProjectHistory.Commit] = []
     @State private var base: String?
     @State private var state = WorkHistoryStore.BranchState()
-    @ObservedObject private var summaries = UncommittedSummaryStore.shared
+    @ObservedObject private var summaries = FileChangeSummaryStore.shared
     @State private var loaded = false
+    /// Bumped after an action so the page re-reads at once.
+    @State private var reload = 0
+    @State private var busy: String?
+    @State private var notice: (text: String, isError: Bool)?
+    @State private var committingAll = false
+    @State private var committingFile: String?
+    @State private var fileMessage = ""
 
     var body: some View {
         ZStack {
             if !loaded { LoadingSplash() }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(branch)
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
-                }
-                .padding(.horizontal, 12)
-                // Clear of the titlebar strip.
-                .padding(.top, 56)
-                .padding(.bottom, 4)
-
+                header
                 if loaded {
-                    heading("Where it stands", note: nil)
-                    ForEach(standing, id: \.kind) { fact in
-                        HistoryRow(
-                            when: nil, kind: fact.kind, icon: fact.icon, tint: fact.tint,
-                            text: fact.text, detail: fact.detail, project: nil,
-                            help: "Open the project", action: onOpenProject
+                    actionBar
+                        .padding(.horizontal, 12)
+                        .padding(.top, 16)
+                    if let notice {
+                        HStack(alignment: .top, spacing: 6) {
+                            LucideIcon(notice.isError ? "circle-x" : "circle-check", size: 13)
+                            Text(notice.text)
+                                .textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        .font(.system(size: 12))
+                        .foregroundStyle(notice.isError ? Theme.textDanger : Theme.textPositive)
+                        .padding(.horizontal, 12)
+                        .padding(.top, 10)
+                    }
+                    if committingAll, let work = state.checkout {
+                        CommitFlowView(
+                            path: work,
+                            onCommitted: { pushed in
+                                committingAll = false
+                                show(pushed ? "Committed and pushed." : "Committed.", error: false)
+                                reload += 1
+                            },
+                            onCancel: { committingAll = false }
                         )
+                        .frame(maxWidth: 560)
+                        .padding(12)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                                .fill(Theme.attachedWellFill.opacity(0.6))
+                        )
+                        .padding(.horizontal, 12)
+                        .padding(.top, 12)
+                    }
+                    if !state.changes.isEmpty, let work = state.checkout {
+                        heading(
+                            "Uncommitted changes",
+                            note: "\(state.changes.count) file\(state.changes.count == 1 ? "" : "s"), commit them one at a time or all together"
+                        )
+                        ForEach(state.changes) { change in
+                            fileRow(change, in: work)
+                        }
+                    }
+                    // Open questions with no date: what's waiting now.
+                    if !standing.isEmpty {
+                        heading("Now", note: nil)
+                        ForEach(standing, id: \.kind) { fact in
+                            HistoryRow(
+                                when: nil, kind: fact.kind, icon: fact.icon, tint: fact.tint,
+                                text: fact.text, detail: fact.detail, project: nil,
+                                help: "Open the project", action: onOpenProject
+                            )
+                        }
                     }
                 }
                 if !pulls.isEmpty {
@@ -445,28 +484,33 @@ struct BranchHistoryPage: View {
                         ) { Actions.openExternal(pull.url) }
                     }
                 }
-                if commits.isEmpty {
+                if loaded, timeline.isEmpty {
                     Text("No commits on this branch.")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.textSecondary)
                         .padding(.horizontal, 12)
                         .padding(.top, 24)
                 }
-                let days = Dictionary(grouping: commits) {
+                // Commits, merges, pushes, stashes and the branch's
+                // creation, newest first, by day.
+                let days = Dictionary(grouping: timeline) {
                     Calendar.current.startOfDay(for: $0.date)
                 }
                 ForEach(days.keys.sorted(by: >), id: \.self) { day in
                     let title = HistoryPage.dayTitle(day)
                     heading(title.name, note: title.date)
-                    ForEach(days[day] ?? []) { commit in
+                    // Newest first; events in the same minute fall in the
+                    // order they happen (made, committed, pushed, merged).
+                    ForEach((days[day] ?? []).sorted {
+                        Int($0.date.timeIntervalSince1970 / 60) != Int($1.date.timeIntervalSince1970 / 60)
+                            ? $0.date > $1.date : $0.rank > $1.rank
+                    }) { event in
                         HistoryRow(
-                            when: HistoryPage.clock(commit.date),
-                            kind: commit.isMerge ? "Merge" : "Commit",
-                            icon: commit.isMerge ? "git-merge" : "git-commit-horizontal",
-                            tint: commit.isMerge ? Theme.link : Theme.textSecondary,
-                            text: commit.subject, detail: commit.hash,
-                            project: commit.author, help: "Open the project",
-                            action: onOpenProject
+                            when: HistoryPage.clock(event.date),
+                            kind: event.kind, icon: event.icon, tint: event.tint,
+                            text: event.text, detail: event.detail,
+                            project: event.who, help: event.help,
+                            action: event.action ?? onOpenProject
                         )
                     }
                 }
@@ -479,10 +523,8 @@ struct BranchHistoryPage: View {
         .slimScrollbar()
         .opacity(loaded ? 1 : 0)
         }
-        // Fresh on open, then every 30s while the page is up.
-        .task(id: repo + "\u{1f}" + branch) {
-            commits = []
-            loaded = false
+        // Fresh on open and after every action, then every 30s.
+        .task(id: repo + "\u{1f}" + branch + "\u{1f}\(reload)") {
             while !Task.isCancelled {
                 let (repo, branch) = (repo, branch)
                 let log = await Task.detached(priority: .utility) {
@@ -494,11 +536,309 @@ struct BranchHistoryPage: View {
                 base = log.0.base
                 state = log.1
                 if let checkout = log.1.checkout {
-                    summaries.want(path: checkout, files: log.1.changedFiles)
+                    summaries.want(path: checkout, changes: log.1.changes)
                 }
                 loaded = true
                 try? await Task.sleep(for: .seconds(30))
             }
+        }
+        .onChange(of: branch) {
+            loaded = false
+            commits = []
+            notice = nil
+            committingAll = false
+            committingFile = nil
+        }
+    }
+
+    // MARK: Header + actions
+
+    /// The main folder has this branch out.
+    private var isCurrent: Bool {
+        guard let checkout = state.checkout else { return false }
+        return Self.same(checkout, repo)
+    }
+
+    private static func same(_ a: String, _ b: String) -> Bool {
+        URL(fileURLWithPath: a).resolvingSymlinksInPath().standardizedFileURL.path
+            == URL(fileURLWithPath: b).resolvingSymlinksInPath().standardizedFileURL.path
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center, spacing: 10) {
+                Text(branch)
+                    .font(.system(size: 26, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if loaded { checkoutBadge }
+            }
+            Text(subtitle)
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .padding(.horizontal, 12)
+        // Clear of the titlebar strip.
+        .padding(.top, 56)
+    }
+
+    /// Whether this is the branch you're working on.
+    private var checkoutBadge: some View {
+        let (label, color): (String, Color) = if isCurrent {
+            ("Current branch", Theme.dotActive)
+        } else if let checkout = state.checkout {
+            ("Open in " + (checkout as NSString).lastPathComponent, Theme.dotActive)
+        } else {
+            ("Not checked out", Theme.dotIdle)
+        }
+        return HStack(spacing: 6) {
+            Circle().fill(color).frame(width: 7, height: 7)
+            Text(label)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Theme.textSecondary)
+        }
+        .padding(.horizontal, 9)
+        .frame(height: 24)
+        .background(Capsule().fill(Theme.text.opacity(0.06)))
+    }
+
+    /// Everything you can do with the branch from here, the likely next
+    /// step first.
+    @ViewBuilder
+    private var actionBar: some View {
+        HStack(spacing: 8) {
+            if let work = state.checkout {
+                if !state.changes.isEmpty {
+                    HoustonButton(
+                        title: "Commit all", variant: .primary, enabled: busy == nil
+                    ) { committingAll = true; committingFile = nil }
+                    .help("Save every change on this branch as one commit.")
+                    button("Stash", key: "stash", help: "Put the changes aside without committing; restore them later.") {
+                        GitActions.stash(in: work)
+                    } success: { "Changes stashed." }
+                }
+                if state.stashes > 0 {
+                    button("Restore stash", key: "unstash", help: "Bring back the most recently stashed changes.") {
+                        GitActions.restoreStash(in: work)
+                    } success: { "Stash restored." }
+                }
+                if state.ahead > 0 || (!state.hasUpstream && !commits.isEmpty) {
+                    button(state.hasUpstream ? "Push" : "Publish", key: "push",
+                           help: "Send this branch's commits to GitHub.") {
+                        GitActions.push(in: work)
+                    } success: { "Pushed." }
+                }
+                if state.behind > 0 {
+                    button("Pull", key: "pull", help: "Bring in what was pushed to GitHub.") {
+                        GitActions.pull(in: work)
+                    } success: { "Pulled." }
+                }
+                if let base = state.base, !state.mergedIntoBase, state.changes.isEmpty {
+                    HoustonButton(
+                        title: busy == "merge" ? "…" : "Merge into " + base,
+                        enabled: busy == nil
+                    ) { merge(in: work) }
+                    .help("Add this branch's commits to \(base). Nothing is pushed.")
+                }
+            } else {
+                HoustonButton(
+                    title: busy == "switch" ? "…" : "Switch to this branch",
+                    variant: .primary, enabled: busy == nil
+                ) {
+                    let (repo, branch) = (repo, branch)
+                    run("switch", success: "Switched to \(branch).") {
+                        GitActions.switchTo(branch, in: repo)
+                    }
+                }
+                .help("Check this branch out in the project folder.")
+            }
+            moreMenu
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func button(
+        _ title: String, key: String, help: String,
+        _ work: @escaping @Sendable () -> GitActions.Outcome,
+        success: @escaping () -> String
+    ) -> some View {
+        HoustonButton(title: busy == key ? "…" : title, enabled: busy == nil) {
+            run(key, success: success(), work)
+        }
+        .help(help)
+    }
+
+    private var moreMenu: some View {
+        Menu {
+            if let work = state.checkout, !commits.isEmpty {
+                Button("Undo Last Commit") {
+                    run("undo", success: "Last commit undone. Its changes are back as uncommitted work.") {
+                        GitActions.undoLastCommit(in: work)
+                    }
+                }
+            }
+            Button("Copy Branch Name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(branch, forType: .string)
+            }
+            Button("Open Project", action: onOpenProject)
+            if let work = state.checkout {
+                Button("Show in Finder") { Actions.revealInFinder(path: work) }
+            }
+            if state.base != nil, state.checkout == nil {
+                Divider()
+                Button("Delete Branch…", role: .destructive) { deleteBranch() }
+            }
+        } label: {
+            LucideIcon("ellipsis", size: 14)
+                .foregroundStyle(Theme.text)
+                .frame(width: 32, height: 32)
+                .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(Theme.text.opacity(0.06)))
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("More")
+    }
+
+    // MARK: Uncommitted files
+
+    @ViewBuilder
+    private func fileRow(_ change: WorkHistoryStore.FileChange, in work: String) -> some View {
+        let summary = summaries.text[FileChangeSummaryStore.key(work, change)]
+        VStack(alignment: .leading, spacing: 0) {
+            UncommittedFileRow(
+                change: change, summary: summary,
+                busy: busy != nil,
+                onCommit: {
+                    committingAll = false
+                    committingFile = change.path
+                    fileMessage = summary ?? ""
+                },
+                onDiscard: { discard(change, in: work) }
+            )
+            if committingFile == change.path {
+                HStack(spacing: 8) {
+                    TextField("What changed, in one line", text: $fileMessage)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13))
+                        .padding(.horizontal, 10)
+                        .frame(height: 32)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.radiusControl)
+                                .fill(Theme.attachedWellFill)
+                        )
+                        .onSubmit { commitFile(change, in: work) }
+                    HoustonButton(
+                        title: busy == "file" ? "…" : "Commit", variant: .primary,
+                        enabled: busy == nil
+                            && !fileMessage.trimmingCharacters(in: .whitespaces).isEmpty
+                    ) { commitFile(change, in: work) }
+                    HoustonButton(title: "Cancel", variant: .ghost) { committingFile = nil }
+                }
+                .padding(.leading, 98)
+                .padding(.trailing, 12)
+                .padding(.vertical, 6)
+            }
+        }
+    }
+
+    private func commitFile(_ change: WorkHistoryStore.FileChange, in work: String) {
+        let message = fileMessage.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !message.isEmpty else { return }
+        let file = change.path
+        run("file", success: "Committed " + (file as NSString).lastPathComponent + ".") {
+            GitActions.commitFile(file, in: work, message: message)
+        }
+        committingFile = nil
+    }
+
+    private func discard(_ change: WorkHistoryStore.FileChange, in work: String) {
+        let alert = NSAlert()
+        alert.messageText = "Discard changes to \((change.path as NSString).lastPathComponent)?"
+        alert.informativeText = change.status == "new"
+            ? "The file is deleted. This can't be undone."
+            : "The file goes back to its last commit. This can't be undone."
+        alert.addButton(withTitle: "Discard")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let file = change.path
+        run("discard", success: "Changes discarded.") { GitActions.discard(file, in: work) }
+    }
+
+    private func deleteBranch() {
+        let alert = NSAlert()
+        alert.messageText = "Delete \(branch)?"
+        alert.informativeText = "The branch is removed from this Mac. GitHub's copy, if any, stays."
+        alert.addButton(withTitle: "Delete")
+        alert.addButton(withTitle: "Cancel")
+        alert.buttons.first?.hasDestructiveAction = true
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let (repo, branch) = (repo, branch)
+        busy = "delete"
+        Task {
+            var result = await Task.detached { GitActions.deleteBranch(branch, in: repo, force: false) }.value
+            if !result.ok, result.output.contains("not fully merged") {
+                let force = NSAlert()
+                force.messageText = "\(branch) has work that isn't merged"
+                force.informativeText = "Deleting it loses those commits unless GitHub has them."
+                force.addButton(withTitle: "Delete Anyway")
+                force.addButton(withTitle: "Cancel")
+                force.buttons.first?.hasDestructiveAction = true
+                if force.runModal() == .alertFirstButtonReturn {
+                    result = await Task.detached { GitActions.deleteBranch(branch, in: repo, force: true) }.value
+                }
+            }
+            busy = nil
+            if result.ok {
+                onOpenProject()
+            } else if !result.output.contains("not fully merged") {
+                show(result.output, error: true)
+            }
+        }
+    }
+
+    private func merge(in work: String) {
+        busy = "merge"
+        notice = nil
+        Task {
+            let result = await Task.detached { GitActions.mergeIntoDefault(in: work) }.value
+            busy = nil
+            switch result {
+            case let .merged(into):
+                show("Merged into \(into). Nothing was pushed.", error: false)
+            case let .conflicts(with):
+                show("\(branch) conflicts with \(with). Nothing was changed; resolve it in a terminal or ask an agent.", error: true)
+            case let .failed(message):
+                show(message, error: true)
+            }
+            reload += 1
+        }
+    }
+
+    private func run(
+        _ key: String, success: String,
+        _ work: @escaping @Sendable () -> GitActions.Outcome
+    ) {
+        busy = key
+        notice = nil
+        Task {
+            let result = await Task.detached(priority: .userInitiated, operation: work).value
+            busy = nil
+            show(result.ok ? success : (result.output.isEmpty ? "git failed." : result.output),
+                 error: !result.ok)
+            reload += 1
+        }
+    }
+
+    private func show(_ text: String, error: Bool) {
+        notice = (text, error)
+        guard !error else { return }
+        Task {
+            try? await Task.sleep(for: .seconds(5))
+            if notice?.text == text { notice = nil }
         }
     }
 
@@ -510,30 +850,11 @@ struct BranchHistoryPage: View {
         var detail: String? = nil
     }
 
-    /// Three answers, always in this order: is the work committed, is
-    /// it pushed, is it merged.
+    /// What's waiting, with no date to place it on the timeline: work
+    /// not pushed, not pulled, not merged. Done things are events below.
     private var standing: [Fact] {
         var out: [Fact] = []
-        let files = state.changedFiles
-        if !files.isEmpty {
-            let names = files.prefix(3).map { ($0 as NSString).lastPathComponent }
-            let more = files.count - names.count
-            out.append(Fact(
-                kind: "Uncommitted", icon: "file-pen-line", tint: Theme.textWarning,
-                // What changed, in words, once it has been written.
-                text: state.checkout.flatMap { summaries.text[$0] }
-                    ?? names.joined(separator: ", ") + (more > 0 ? " +\(more)" : ""),
-                detail: "\(files.count) file\(files.count == 1 ? "" : "s")"
-            ))
-        } else {
-            out.append(Fact(
-                kind: "Committed", icon: "git-commit-horizontal", tint: Theme.textPositive,
-                text: state.checkedOut
-                    ? "Nothing uncommitted" : "Not checked out, so nothing uncommitted"
-            ))
-        }
-
-        if !state.hasUpstream {
+        if !state.hasUpstream, !commits.isEmpty {
             out.append(Fact(
                 kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
                 text: "Only on this Mac"
@@ -543,11 +864,6 @@ struct BranchHistoryPage: View {
                 kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
                 text: "\(state.ahead) commit\(state.ahead == 1 ? "" : "s") to push"
             ))
-        } else {
-            out.append(Fact(
-                kind: "Pushed", icon: "arrow-up", tint: Theme.textPositive,
-                text: "GitHub has every commit"
-            ))
         }
         if state.behind > 0 {
             out.append(Fact(
@@ -555,22 +871,81 @@ struct BranchHistoryPage: View {
                 text: "\(state.behind) commit\(state.behind == 1 ? "" : "s") on GitHub not here"
             ))
         }
+        if let base = state.base, !merged {
+            out.append(Fact(
+                kind: "Not merged", icon: "git-merge", tint: Theme.textWarning,
+                text: "\(state.unmerged) commit\(state.unmerged == 1 ? "" : "s") not in " + base
+            ))
+        }
+        return out
+    }
 
-        if let base = state.base {
-            // A squash merge leaves the commits out of the default
-            // branch; the pull request is what says it landed.
-            let mergedPull = pulls.first { $0.status == .merged }
-            if state.mergedIntoBase || mergedPull != nil {
-                out.append(Fact(
-                    kind: "Merged", icon: "git-merge", tint: Theme.link,
-                    text: "In " + base, detail: mergedPull.map { "#\($0.number)" }
-                ))
-            } else {
-                out.append(Fact(
-                    kind: "Not merged", icon: "git-merge", tint: Theme.textWarning,
-                    text: "\(state.unmerged) commit\(state.unmerged == 1 ? "" : "s") not in " + base
-                ))
-            }
+    private var mergedPull: BranchPull? { pulls.first { $0.status == .merged } }
+
+    /// A squash merge leaves the commits out of the default branch; the
+    /// pull request is what says it landed.
+    private var merged: Bool { state.mergedIntoBase || mergedPull != nil }
+
+    private struct Event: Identifiable {
+        let id: String
+        let date: Date
+        let kind: String
+        let icon: String
+        let tint: Color
+        let text: String
+        var detail: String? = nil
+        var who: String? = nil
+        var help = "Open the project"
+        var action: (() -> Void)? = nil
+        /// Order within one minute: created 0, stashed 1, committed 2,
+        /// pushed 3, merged 4.
+        var rank = 2
+    }
+
+    /// Everything that happened to the branch, each at its time.
+    private var timeline: [Event] {
+        var out = commits.map { commit in
+            Event(
+                id: "c" + commit.hash, date: commit.date,
+                kind: commit.isMerge ? "Merge" : "Commit",
+                icon: commit.isMerge ? "git-merge" : "git-commit-horizontal",
+                tint: commit.isMerge ? Theme.link : Theme.textSecondary,
+                text: commit.subject, detail: commit.hash, who: commit.author
+            )
+        }
+        if let base = state.base, merged,
+           let when = mergedPull?.mergedAt ?? state.mergedAt {
+            let pull = mergedPull
+            out.append(Event(
+                id: "merged", date: when, kind: "Merged", icon: "git-merge",
+                tint: Theme.link, text: "Merged into " + base,
+                detail: pull.map { "#\($0.number)" },
+                help: pull == nil ? "Open the project" : "Open on GitHub",
+                action: pull.map { p in { Actions.openExternal(p.url) } },
+                rank: 4
+            ))
+        }
+        if let when = state.pushedAt {
+            out.append(Event(
+                id: "pushed", date: when, kind: "Pushed", icon: "arrow-up",
+                tint: Theme.textPositive,
+                text: state.ahead == 0 ? "Pushed to GitHub, nothing left to push" : "Pushed to GitHub",
+                rank: 3
+            ))
+        }
+        for (index, when) in state.stashedAt.enumerated() {
+            out.append(Event(
+                id: "stash\(index)", date: when, kind: "Stashed", icon: "archive",
+                tint: Theme.textSecondary, text: "Changes put aside", rank: 1
+            ))
+        }
+        if let when = state.createdAt {
+            out.append(Event(
+                id: "created", date: when, kind: "Created", icon: "git-branch",
+                tint: Theme.textSecondary,
+                text: state.createdFrom.map { "Branched from " + $0 } ?? "Branch created",
+                rank: 0
+            ))
         }
         return out
     }
@@ -578,8 +953,11 @@ struct BranchHistoryPage: View {
     private var subtitle: String {
         guard loaded, !commits.isEmpty else { return projectName }
         let count = "\(commits.count) commit\(commits.count == 1 ? "" : "s")"
-        return projectName + "  ·  "
-            + (base.map { count + " not on " + $0 } ?? "latest " + count)
+        if let base { return projectName + "  ·  " + count + " not on " + base }
+        if merged, let target = state.base {
+            return projectName + "  ·  " + count + ", all in " + target
+        }
+        return projectName + "  ·  latest " + count
     }
 
     private func heading(_ title: String, note: String?) -> some View {
@@ -599,6 +977,84 @@ struct BranchHistoryPage: View {
         }
         .padding(.top, 30)
         .padding(.bottom, 4)
+    }
+}
+
+/// One uncommitted file on the branch page: what happened to it, what
+/// changed in words (written on-device from its diff), the file, its
+/// line counts, and its own Commit button.
+private struct UncommittedFileRow: View {
+    let change: WorkHistoryStore.FileChange
+    let summary: String?
+    let busy: Bool
+    let onCommit: () -> Void
+    let onDiscard: () -> Void
+    @State private var hovered = false
+
+    private var kind: (label: String, icon: String, tint: Color) {
+        switch change.status {
+        case "new": ("New", "file-plus", Theme.textPositive)
+        case "deleted": ("Deleted", "file-minus", Theme.textDanger)
+        case "renamed": ("Renamed", "file-pen-line", Theme.textWarning)
+        default: ("Edited", "file-pen-line", Theme.textWarning)
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 14) {
+            HStack(spacing: 7) {
+                LucideIcon(kind.icon, size: 14)
+                Text(kind.label)
+                    .font(.system(size: 12, weight: .medium))
+            }
+            .foregroundStyle(kind.tint)
+            .frame(width: 72, alignment: .leading)
+            Text(summary ?? (change.path as NSString).lastPathComponent)
+                .font(.system(size: 13))
+                .foregroundStyle(summary == nil ? Theme.textSecondary : Theme.text)
+                .lineLimit(1)
+                .layoutPriority(1)
+            Text(change.path)
+                .font(.system(size: 11, design: .monospaced))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+                .truncationMode(.head)
+                .padding(.horizontal, 6)
+                .frame(height: 18)
+                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.text.opacity(0.05)))
+                .help(change.path)
+            if let added = change.added, let removed = change.removed {
+                HStack(spacing: 4) {
+                    Text("+\(added)").foregroundStyle(Theme.textPositive)
+                    Text("−\(removed)").foregroundStyle(Theme.textDanger)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .monospacedDigit()
+            }
+            Spacer(minLength: 8)
+            HoustonButton(
+                title: "Commit", size: .xs, enabled: !busy, hoverPrimary: true,
+                action: onCommit
+            )
+                .help("Commit just this file")
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.radiusControl)
+                .fill(hovered ? Theme.rowHovered : .clear)
+        )
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .contextMenu {
+            Button("Commit This File", action: onCommit)
+            Button("Copy Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(change.path, forType: .string)
+            }
+            Divider()
+            Button("Discard Changes…", role: .destructive, action: onDiscard)
+        }
     }
 }
 
@@ -643,7 +1099,7 @@ private struct HistoryRow: View {
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
+                    .fixedSize()
                     .padding(.horizontal, 6)
                     .frame(height: 18)
                     .background(RoundedRectangle(cornerRadius: 5).fill(Theme.text.opacity(0.05)))

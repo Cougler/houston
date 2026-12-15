@@ -190,9 +190,14 @@ struct HoustonButton: View {
     var enabled = true
     /// Stretch across the container.
     var fullWidth = false
+    /// Quiet at rest, primary (blue) under the pointer: a row's action
+    /// repeated down a list.
+    var hoverPrimary = false
     let action: () -> Void
 
     @State private var hovered = false
+
+    private var style: Variant { hoverPrimary && hovered ? .primary : variant }
 
     var body: some View {
         Button(action: action) {
@@ -220,7 +225,7 @@ struct HoustonButton: View {
     }
 
     private var ink: Color {
-        switch variant {
+        switch style {
         case .primary: Theme.ctaText
         case .destructive: .white
         case .secondary, .outline: Theme.text
@@ -229,8 +234,8 @@ struct HoustonButton: View {
     }
 
     private var fill: Color {
-        switch variant {
-        case .primary: Theme.ctaFill.opacity(hovered ? 0.9 : 1)
+        switch style {
+        case .primary: Theme.ctaFill.opacity(hovered && !hoverPrimary ? 0.9 : 1)
         case .destructive: Theme.closeRed.opacity(hovered ? 0.9 : 1)
         case .secondary: Theme.buttonFill.opacity(hovered ? 0.8 : 1)
         case .outline, .ghost: hovered ? Theme.buttonFill : .clear
