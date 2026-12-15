@@ -643,13 +643,18 @@ struct BranchHistoryPage: View {
                     ) { merge(in: work) }
                     .help("Add this branch's commits to \(base). Nothing is pushed.")
                 }
-                if state.base == nil, isCurrent, hasReleaseScript {
+                if state.base == nil, isCurrent {
+                    // Always on the default branch, so it can be found;
+                    // live once the project has a release script.
                     let ready = state.changes.isEmpty && state.hasUpstream
                         && state.ahead == 0 && state.behind == 0
-                    HoustonButton(title: "Release…", enabled: busy == nil && ready) {
-                        release()
-                    }
-                    .help(ready
+                    HoustonButton(
+                        title: "Release…",
+                        enabled: busy == nil && ready && hasReleaseScript
+                    ) { release() }
+                    .help(!hasReleaseScript
+                        ? "This project has no release script yet. Add an executable scripts/release.sh that takes a version (1.2.3) and Release runs it."
+                        : ready
                         ? "Package, publish and deploy a new version (runs scripts/release.sh in a terminal)."
                         : "Commit, push and pull first: a release ships what's on GitHub.")
                 }
