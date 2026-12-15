@@ -146,7 +146,12 @@ struct InboxItemView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Theme.borderSidebar).frame(height: 1)
-            if let item {
+            if let item, error == nil,
+               comments == nil || (item.isPullRequest && detail == nil) {
+                // Facts, review, comments and diff arrive separately:
+                // hold the page until they are all here.
+                LoadingSplash()
+            } else if let item {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
                         facts(item)

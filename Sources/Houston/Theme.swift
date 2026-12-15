@@ -52,49 +52,53 @@ enum Theme {
     // MARK: - Surfaces (shadcn: background / card / muted)
 
     /// Window / detail background — shadcn `background`.
-    static let background = Color(light: 0xFFFFFF, dark: 0x09090B)
+    static let background = Color(light: 0xFFFFFF, dark: 0x1A1A1D)
     /// The sidebar panel (and the chat composer, which matches it) —
     /// shadcn's sidebar surface: zinc-50 on light, zinc-900 on dark, so
     /// the column reads as its own surface either way.
-    static let sidebarFill = Color(light: 0xFAFAFA, dark: 0x18181B)
+    static let sidebarFill = Color(light: 0xFAFAFA, dark: 0x212125)
     /// The titlebar plate over the sidebar's top-left (traffic lights,
     /// collapse, settings): one step off `sidebarFill`, darker in light
     /// and lighter in dark, so the notch reads as part of the sidebar
     /// whatever the content surface is showing.
-    static let notchFill = Color(light: 0xEEEEF0, dark: 0x242427)
+    static let notchFill = Color(light: 0xEEEEF0, dark: 0x2A2A2F)
     /// The sidebar's top tiles — shadcn `muted` (zinc-100 / zinc-800);
     /// active lifts a step (white / zinc-700).
-    static let tileFill = Color(light: 0xF4F4F5, dark: 0x27272A)
-    static let tileActive = Color(light: 0xFFFFFF, dark: 0x3F3F46)
+    static let tileFill = Color(light: 0xF4F4F5, dark: 0x2D2D32)
+    static let tileActive = Color(light: 0xFFFFFF, dark: 0x3A3A40)
     /// The empty state's sky AND the chat page (2026-09-21, one content
     /// surface) — the plain background, so content reads a step apart
     /// from the zinc side panels in both modes.
-    static let emptyStateBackground = Color(light: 0xFFFFFF, dark: 0x09090B)
+    static let emptyStateBackground = Color(light: 0xFFFFFF, dark: 0x1A1A1D)
     /// Text sitting directly on the sky (empty state, onboarding chrome) —
     /// tracks the appearance along with it.
-    static let skyText = Color(light: 0x09090B, dark: 0xFAFAFA)
+    static let skyText = Color(light: 0x09090B, dark: 0xE8E8EA)
     static let skyTextSecondary = Color(light: 0x71717A, dark: 0xA1A1AA)
     /// Floating cards (skills panel, rail flyouts) — shadcn `card` /
     /// `popover`: white on light, zinc-900 on dark (a card on zinc-950
     /// needs the step plus the border to separate).
-    static let panelFill = Color(light: 0xFFFFFF, dark: 0x18181B)
+    static let panelFill = Color(light: 0xFFFFFF, dark: 0x212125)
     /// Floating menu/dropdown cards (tasks flyout, bar dropdowns, the
     /// servers/rail flyouts, hover pills) — a step lighter than
     /// panelFill in the dark theme so the card separates from the page.
-    static let menuFill = Color(light: 0xFFFFFF, dark: 0x222226)
+    static let menuFill = Color(light: 0xFFFFFF, dark: 0x2A2A2F)
     /// The git panel / sheet surface: zinc-50 in light, the deep
     /// background in dark.
-    static let gitPanelFill = Color(light: 0xFAFAFA, dark: 0x09090B)
+    static let gitPanelFill = Color(light: 0xFAFAFA, dark: 0x1A1A1D)
     /// The viewer-code row attached under the live-link field: barely off
     /// the drawer background so the row reads as recessed, not as a
     /// second field.
-    static let attachedWellFill = Color(light: 0xF4F4F5, dark: 0x18181B)
+    /// The chat input card: a step above the page, in both modes (the
+    /// page is the background; the card is one lift off it).
+    static let inputFill = Color(light: 0xF4F4F5, dark: 0x2B2B30)
+    static let inputBorder = Color(light: 0xE4E4E7, dark: 0x3A3A40)
+    static let attachedWellFill = Color(light: 0xF4F4F5, dark: 0x212125)
     /// The faded helmet on the empty state — a whisper, not a shape.
-    static let watermark = Color(light: 0xF4F4F5, dark: 0x27272A)
+    static let watermark = Color(light: 0xF4F4F5, dark: 0x2D2D32)
 
     // MARK: - Text (shadcn: foreground / muted-foreground)
 
-    static let text = Color(light: 0x09090B, dark: 0xFAFAFA)
+    static let text = Color(light: 0x09090B, dark: 0xE8E8EA)
     /// Server row subtitle — shadcn `muted-foreground`.
     static let textSecondary = Color(light: 0x71717A, dark: 0xA1A1AA)
     /// Section headings — same muted-foreground; hierarchy comes from
@@ -106,21 +110,21 @@ enum Theme {
     // MARK: - Borders (shadcn `border`: zinc-200 / zinc-800)
 
     /// Sidebar → detail split line.
-    static let borderSidebar = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x27272A))
+    static let borderSidebar = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x333338))
     /// Header underline.
-    static let borderHeader = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x27272A))
+    static let borderHeader = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x333338))
     /// Sidebar footer top line.
-    static let borderFooter = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x27272A))
+    static let borderFooter = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x333338))
     /// Solar-system orbit rings on the empty state.
     static let orbitRing = Color(
         light: .black.withAlphaComponent(0.08),
-        dark: NSColor(hex: 0x27272A).withAlphaComponent(0.6)
+        dark: NSColor(hex: 0x333338).withAlphaComponent(0.6)
     )
 
     // MARK: - Controls
 
     /// Secondary button fill — shadcn `secondary` (zinc-100 / zinc-800).
-    static let buttonFill = Color(light: 0xF4F4F5, dark: 0x27272A)
+    static let buttonFill = Color(light: 0xF4F4F5, dark: 0x2D2D32)
     /// Header button while its menu/panel is open: the accent, washed.
     static let buttonActiveFill = Color(nsColor: NSColor(name: nil) { appearance in
         let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
@@ -182,7 +186,7 @@ enum Theme {
     /// Assistant chat prose. Dark mode steps down from full foreground —
     /// full-brightness paragraphs glare at 16pt reading size; zinc-300
     /// still clears 10:1 on the chat background.
-    static let chatProse = Color(light: 0x09090B, dark: 0xD4D4D8)
+    static let chatProse = Color(light: 0x09090B, dark: 0xCFCFD4)
     /// Deepened in light mode: its only text use (diff hunk headers) sat at
     /// 3.1:1 with the fixed #3B82F6.
     static let dotServer = Color(light: 0x1D4ED8, dark: 0x3B82F6)
@@ -198,7 +202,7 @@ enum Theme {
     static let link = Color(light: 0x5B3FE0, dark: 0xA99BFF)
     /// The switch's off-state track (zinc-200 / zinc-800); the knob is
     /// white in both states.
-    static let switchTrack = Color(light: 0xE4E4E7, dark: 0x27272A)
+    static let switchTrack = Color(light: 0xE4E4E7, dark: 0x2D2D32)
     /// On-state track — green, per the server-card design (toggles read
     /// as "live"), deep enough that the white knob holds.
     static let switchTrackOn = Color(hex: 0x16A34A)

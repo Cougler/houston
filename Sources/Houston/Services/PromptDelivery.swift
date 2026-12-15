@@ -36,6 +36,28 @@ enum PromptDelivery {
     /// or `claude /login` at the shell); Codex through `codex login`. A
     /// pane busy with a *different* agent gets a fresh tab so the command
     /// can't land inside the wrong REPL.
+    /// Runs a command in the project's terminal, where the user watches
+    /// it (an install, say). A pane busy with an agent gets a fresh tab.
+    static func runCommand(_ command: String, project path: String) {
+        let manager = TerminalSessionManager.shared
+        if !manager.hasPane(for: path) { _ = manager.pane(for: path) }
+        var tabID: UUID?
+        if manager.agents[path] == nil {
+            manager.send(command + "\n", to: path)
+        } else if let tab = manager.newTab(in: path) {
+            tab.panes.first?.send(command + "\n")
+            tabID = tab.id
+        } else {
+            manager.send(command + "\n", to: path)
+        }
+        MainWindowController.present()
+        var info: [String: Any] = ["path": path]
+        if let tabID { info["tab"] = tabID.uuidString }
+        NotificationCenter.default.post(
+            name: .houstonOpenProject, object: nil, userInfo: info
+        )
+    }
+
     static func login(_ harness: ChatHarness, project path: String) {
         // Gemini's sign-in is Google OAuth driven through the CLI's ACP
         // surface, not a terminal command — hand it to ProviderAuthStore.

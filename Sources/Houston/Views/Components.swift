@@ -172,26 +172,103 @@ struct CircleIconButton: View {
     }
 }
 
-/// A traditional dialog button: filled rose CTA when primary, quiet
-/// chrome fill otherwise. Shared so every dialog's footer reads the same.
+/// THE text button (2026-12-14). Sizes, spacing and states follow
+/// shadcn/ui's Button so every one behaves the same: `sm` is 32pt tall
+/// with 12pt gutters and 12pt medium text, `regular` 36pt / 16pt / 13pt;
+/// 6pt corners; one line, never wrapped (a row that can't fit its
+/// buttons stacks them, see `ButtonRow`); hover dims a filled button to
+/// 90% (80% for secondary) and washes an outline or ghost one; pressed
+/// dims further; disabled is 50% and inert. New text buttons use this,
+/// not a hand-rolled label.
+struct HoustonButton: View {
+    enum Variant { case primary, secondary, outline, ghost, destructive }
+    enum Size { case sm, regular }
+
+    let title: String
+    var variant: Variant = .secondary
+    var size: Size = .sm
+    var enabled = true
+    /// Stretch across the container.
+    var fullWidth = false
+    let action: () -> Void
+
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: size == .sm ? 12 : 13, weight: .medium))
+                .lineLimit(1)
+                .fixedSize(horizontal: !fullWidth, vertical: false)
+                .foregroundStyle(ink)
+                .padding(.horizontal, size == .sm ? 12 : 16)
+                .frame(maxWidth: fullWidth ? .infinity : nil)
+                .frame(height: size == .sm ? 32 : 36)
+                .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(fill))
+                .overlay {
+                    if variant == .outline {
+                        RoundedRectangle(cornerRadius: Theme.radiusControl)
+                            .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                    }
+                }
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(PressDim())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.5)
+        .onHover { hovered = $0 && enabled }
+    }
+
+    private var ink: Color {
+        switch variant {
+        case .primary: Theme.ctaText
+        case .destructive: .white
+        case .secondary, .outline: Theme.text
+        case .ghost: hovered ? Theme.text : Theme.textSecondary
+        }
+    }
+
+    private var fill: Color {
+        switch variant {
+        case .primary: Theme.ctaFill.opacity(hovered ? 0.9 : 1)
+        case .destructive: Theme.closeRed.opacity(hovered ? 0.9 : 1)
+        case .secondary: Theme.buttonFill.opacity(hovered ? 0.8 : 1)
+        case .outline, .ghost: hovered ? Theme.buttonFill : .clear
+        }
+    }
+
+    private struct PressDim: ButtonStyle {
+        func makeBody(configuration: Configuration) -> some View {
+            configuration.label.opacity(configuration.isPressed ? 0.8 : 1)
+        }
+    }
+}
+
+/// A row of buttons that never squeezes them: side by side with 8pt
+/// between when they fit, otherwise stacked full width in the same
+/// order (shadcn's footer rule on a narrow surface).
+struct ButtonRow<Content: View>: View {
+    @ViewBuilder var content: (_ stacked: Bool) -> Content
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) { content(false) }
+            VStack(spacing: 6) { content(true) }
+        }
+    }
+}
+
+/// A dialog's footer button: `HoustonButton` at the regular size.
 struct DialogButton: View {
     let title: String
     var primary = false
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(primary ? Theme.ctaText : Theme.text)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 6)
-                .background(Capsule().fill(
-                    primary ? Theme.ctaFill : Theme.buttonFill
-                ))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        HoustonButton(
+            title: title, variant: primary ? .primary : .secondary,
+            size: .regular, action: action
+        )
     }
 }
 
@@ -499,6 +576,32 @@ func sheetSectionLabel(_ title: String) -> some View {
 /// a missing name renders nothing. Custom 24-grid UI glyphs that aren't
 /// Lucide's (dock-top, dock-right) live in Resources/icons/ and resolve
 /// via the fallback below, so every icon-name call site accepts them.
+/// A page that is still reading its content: the Houston mark, centered
+/// and breathing, in place of rows that would jump as they arrive.
+struct LoadingSplash: View {
+    @State private var lit = false
+
+    var body: some View {
+        Group {
+            if let logo = SVGIcon.template(named: "houstonlogo") {
+                Image(nsImage: logo)
+                    .renderingMode(.template)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(height: 28)
+                    .foregroundStyle(Theme.text)
+                    .opacity(lit ? 0.45 : 0.15)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onAppear {
+            withAnimation(.easeInOut(duration: 0.9).repeatForever(autoreverses: true)) {
+                lit = true
+            }
+        }
+    }
+}
+
 struct LucideIcon: View {
     let name: String
     var size: CGFloat = 14

@@ -22,6 +22,8 @@ struct StatusBarView: View {
     let onSelectEffort: (String) -> Void
     /// Types `/mcp` into the session — manual reconnects live there.
     let onManageMCP: () -> Void
+    /// Opens the MCP servers dialog.
+    var onOpenMCPDialog: () -> Void = {}
     let onRefreshMCP: () -> Void
     /// Run `claude mcp login/logout <name>` for a server.
     let onAuthenticateMCP: (String) -> Void
@@ -288,6 +290,7 @@ struct StatusBarView: View {
                 Text("No MCP servers configured")
                 Divider()
             }
+            Button("MCP Servers…") { onOpenMCPDialog() }
             Button("Manage in Session (/mcp)") { onManageMCP() }
             Button(mcp?.checking == true ? "Checking…" : "Refresh Status") {
                 onRefreshMCP()

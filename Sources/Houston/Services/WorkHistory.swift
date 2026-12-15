@@ -46,6 +46,36 @@ struct ProjectHistory: Identifiable, Equatable, Sendable {
     }
 }
 
+/// Uncommitted work in words. A commit has its message; files not yet
+/// committed have none, so one is written for them: the same on-device
+/// line the Commit button suggests (file names where there is no model).
+/// Rewritten when the set of changed files moves, and at most every ten
+/// minutes while it doesn't.
+@MainActor
+final class UncommittedSummaryStore: ObservableObject {
+    static let shared = UncommittedSummaryStore()
+
+    @Published private(set) var text: [String: String] = [:]
+    private var signature: [String: String] = [:]
+    private var busy = Set<String>()
+
+    func want(path: String, files: [String]) {
+        guard !files.isEmpty else { return }
+        let stamp = Int(Date().timeIntervalSince1970 / 600)
+        let wanted = files.joined(separator: "\n") + "|\(stamp)"
+        guard signature[path] != wanted, !busy.contains(path) else { return }
+        busy.insert(path)
+        Task {
+            let line = await Task.detached(priority: .utility) {
+                await GitActions.suggestCommitMessage(in: path, hint: nil)
+            }.value
+            text[path] = line
+            signature[path] = wanted
+            busy.remove(path)
+        }
+    }
+}
+
 @MainActor
 final class WorkHistoryStore: ObservableObject {
     @Published private(set) var projects: [String: ProjectHistory] = [:]
@@ -131,6 +161,77 @@ final class WorkHistoryStore: ObservableObject {
         return history
     }
 
+    /// Where one branch stands right now.
+    struct BranchState: Equatable, Sendable {
+        /// The default branch it is measured against; nil when it IS
+        /// the default branch (or there is none).
+        var base: String?
+        /// Every commit of the branch is already in `base`.
+        var mergedIntoBase = false
+        /// Commits `base` doesn't have.
+        var unmerged = 0
+        /// Has a remote counterpart.
+        var hasUpstream = false
+        var ahead = 0
+        var behind = 0
+        /// The branch is out in a checkout (main or a worktree).
+        var checkedOut = false
+        /// That checkout's folder.
+        var checkout: String?
+        var changedFiles: [String] = []
+    }
+
+    nonisolated static func branchState(repo: String, branch: String) -> BranchState {
+        var state = BranchState()
+        let names = Set(
+            (git(["for-each-ref", "--format=%(refname:short)", "refs/heads"], in: repo) ?? "")
+                .split(separator: "\n").map(String.init)
+        )
+        let base = BranchPullStore.defaultBranch(gitDir: repo + "/.git", among: names)
+        if base != branch, names.contains(base) {
+            state.base = base
+            if let count = git(["rev-list", "--count", base + ".." + branch], in: repo)
+                .flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) {
+                state.unmerged = count
+                state.mergedIntoBase = count == 0
+            }
+        }
+        if let counts = git(
+            ["rev-list", "--left-right", "--count", branch + "@{upstream}..." + branch], in: repo
+        ) {
+            let parts = counts.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
+            if parts.count == 2 {
+                state.hasUpstream = true
+                state.behind = parts[0]
+                state.ahead = parts[1]
+            }
+        }
+        // The checkout that has the branch out, if any: its working
+        // tree is where uncommitted changes to the branch live.
+        var tree: String?
+        var checkout: String?
+        for line in (git(["worktree", "list", "--porcelain"], in: repo) ?? "").split(separator: "\n") {
+            if line.hasPrefix("worktree ") {
+                tree = String(line.dropFirst("worktree ".count))
+            } else if line == "branch refs/heads/" + branch {
+                checkout = tree
+            }
+        }
+        if let checkout, let status = git(["status", "--porcelain", "-z"], in: checkout) {
+            state.checkedOut = true
+            state.checkout = checkout
+            var skip = false
+            for field in status.split(separator: "\0") {
+                if skip { skip = false; continue }
+                guard field.count > 3 else { continue }
+                let code = field.prefix(2)
+                if code.contains("R") || code.contains("C") { skip = true }
+                state.changedFiles.append(String(field.dropFirst(3)))
+            }
+        }
+        return state
+    }
+
     /// One branch's commits, newest first: the ones the default branch
     /// doesn't have (`base` names it), or, when there are none (the
     /// default branch itself, a branch already merged), its latest.
@@ -176,7 +277,10 @@ final class WorkHistoryStore: ObservableObject {
                 hash: fields[0],
                 subject: fields[6...].joined(separator: sep),
                 date: Date(timeIntervalSince1970: stamp),
-                isMerge: fields[1].split(separator: " ").count > 1,
+                // Two parents, or a squashed / rebased merge that kept
+                // its "Merge …" subject on a single parent.
+                isMerge: fields[1].split(separator: " ").count > 1
+                    || fields[6].hasPrefix("Merge "),
                 branch: refs.first,
                 mine: mine,
                 author: fields[5]

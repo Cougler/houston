@@ -406,7 +406,7 @@ enum GitHubAPI {
         // (ghostty-org/ghostty, measured), and the listing fails whole.
         let query = "query($owner:String!,$name:String!){viewer{login} repository(owner:$owner,name:$name){"
             + "pullRequests(first:100,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{"
-            + "number title url state isDraft headRefName reviewDecision "
+            + "number title url state isDraft headRefName reviewDecision mergedAt "
             + "author{login} "
             + "commits(last:1){nodes{commit{statusCheckRollup{state}}}}}}}}"
         return gh([

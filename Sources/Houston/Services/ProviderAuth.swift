@@ -115,8 +115,14 @@ final class ProviderAuthStore: ObservableObject {
            let stored = try? JSONDecoder().decode([String: String].self, from: data) {
             keys = stored
         }
-        // CLI-owned OAuth (gemini, grok) leaves a credential cache — count
-        // it as signed in. Derived, never saved to our file.
+        recheckCLICredentials()
+    }
+
+    /// CLI-owned OAuth (gemini, grok) leaves a credential cache — count
+    /// it as signed in. Derived, never saved to our file. Re-run while a
+    /// sign-in is in flight: the CLI writes the cache when the user
+    /// finishes in the browser, and nothing else tells us.
+    func recheckCLICredentials() {
         if keys[ChatProvider.gemini.id] == nil,
            FileManager.default.fileExists(
                atPath: NSHomeDirectory() + "/.gemini/oauth_creds.json") {

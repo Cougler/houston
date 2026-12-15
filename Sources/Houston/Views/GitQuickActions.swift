@@ -48,22 +48,23 @@ struct CommitFlowView: View {
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 6) {
-                ApprovalButton(label: busy ? "Committing…" : "Commit", primary: true, enabled: canCommit) {
-                    commit(push: false)
-                }
+            ButtonRow { stacked in
+                HoustonButton(
+                    title: busy ? "Committing…" : "Commit", variant: .primary,
+                    enabled: canCommit, fullWidth: stacked
+                ) { commit(push: false) }
                 if hasRemote {
-                    ApprovalButton(label: "Commit & Push", enabled: canCommit) {
-                        commit(push: true)
-                    }
+                    HoustonButton(
+                        title: "Commit & Push", enabled: canCommit, fullWidth: stacked
+                    ) { commit(push: true) }
                     .help("Commit, then send the commits to the remote (GitHub).")
                 }
-                Button("Cancel", action: onCancel)
-                    .buttonStyle(.plain)
-                    .font(Theme.Fonts.secondaryMedium)
-                    .foregroundStyle(Theme.textSecondary)
-                    .disabled(busy)
+                HoustonButton(
+                    title: "Cancel", variant: .ghost, enabled: !busy,
+                    fullWidth: stacked, action: onCancel
+                )
             }
+            .padding(.top, 2)
             if !compact {
                 Text("A commit saves a snapshot of the changed files in the project's history on this Mac. Push sends it to the remote.")
                     .font(Theme.Fonts.secondary)
@@ -138,11 +139,7 @@ struct ChangesCard: View {
                     ApprovalButton(label: "Commit…", primary: true) {
                         withAnimation(.easeOut(duration: 0.15)) { phase = .commit }
                     }
-                    Button("Not now", action: onDismiss)
-                        .buttonStyle(.plain)
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 6)
+                    HoustonButton(title: "Not now", variant: .ghost, action: onDismiss)
                 }
             case .commit:
                 CommitFlowView(
@@ -174,11 +171,7 @@ struct ChangesCard: View {
                 }
                 HStack(spacing: 6) {
                     ApprovalButton(label: "Push", primary: true) { push() }
-                    Button("Later", action: onDismiss)
-                        .buttonStyle(.plain)
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 6)
+                    HoustonButton(title: "Later", variant: .ghost, action: onDismiss)
                 }
             case .pushing:
                 HStack(spacing: 8) {

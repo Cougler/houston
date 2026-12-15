@@ -9,6 +9,7 @@ import SwiftUI
 /// commits not pushed) lead either view under WAITING ON YOU.
 struct HistoryPage: View {
     @ObservedObject var store: WorkHistoryStore
+    @ObservedObject private var summaries = UncommittedSummaryStore.shared
     let projects: [String]
     let displayName: (String) -> String
     /// The project's chats (title, file, last touched), any order.
@@ -93,7 +94,8 @@ struct HistoryPage: View {
             id: history.path + "|dirty" + (dated ? "|t" : ""),
             date: dated ? history.lastEdit : nil, project: history.path,
             kind: "Uncommitted", icon: "file-pen-line", tint: Theme.textWarning,
-            text: Self.fileSummary(history.changedFiles),
+            // What changed, in words, once it has been written.
+            text: summaries.text[history.path] ?? Self.fileSummary(history.changedFiles),
             detail: "\(count) file\(count == 1 ? "" : "s")"
         )
     }
@@ -178,6 +180,8 @@ struct HistoryPage: View {
 
     var body: some View {
         let all = entries
+        ZStack {
+            if store.loadedAt == nil { LoadingSplash() }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -199,6 +203,15 @@ struct HistoryPage: View {
             .frame(maxWidth: .infinity)
         }
         .slimScrollbar()
+        // Nothing but the splash until the first read lands: rows
+        // arriving one project at a time would shift the page.
+        .opacity(store.loadedAt == nil ? 0 : 1)
+        }
+        .onChange(of: store.loadedAt) { _, _ in
+            for history in store.projects.values {
+                summaries.want(path: history.path, files: history.changedFiles)
+            }
+        }
         // Fresh on open, then every 30s while the page is up.
         .task {
             while !Task.isCancelled {
@@ -385,9 +398,13 @@ struct BranchHistoryPage: View {
 
     @State private var commits: [ProjectHistory.Commit] = []
     @State private var base: String?
+    @State private var state = WorkHistoryStore.BranchState()
+    @ObservedObject private var summaries = UncommittedSummaryStore.shared
     @State private var loaded = false
 
     var body: some View {
+        ZStack {
+            if !loaded { LoadingSplash() }
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 VStack(alignment: .leading, spacing: 4) {
@@ -405,19 +422,31 @@ struct BranchHistoryPage: View {
                 .padding(.top, 56)
                 .padding(.bottom, 4)
 
+                if loaded {
+                    heading("Where it stands", note: nil)
+                    ForEach(standing, id: \.kind) { fact in
+                        HistoryRow(
+                            when: nil, kind: fact.kind, icon: fact.icon, tint: fact.tint,
+                            text: fact.text, detail: fact.detail, project: nil,
+                            help: "Open the project", action: onOpenProject
+                        )
+                    }
+                }
                 if !pulls.isEmpty {
                     heading("Pull requests", note: nil)
                     ForEach(pulls, id: \.number) { pull in
                         HistoryRow(
                             when: nil, kind: pull.status.label, icon: pull.status.icon,
-                            tint: Theme.textSecondary, text: pull.title,
+                            // Anything merged reads purple, like a merge commit.
+                            tint: pull.status == .merged ? Theme.link : Theme.textSecondary,
+                            text: pull.title,
                             detail: "#\(pull.number)", project: nil,
                             help: "Open on GitHub"
                         ) { Actions.openExternal(pull.url) }
                     }
                 }
                 if commits.isEmpty {
-                    Text(loaded ? "No commits on this branch." : "Reading the branch…")
+                    Text("No commits on this branch.")
                         .font(.system(size: 13))
                         .foregroundStyle(Theme.textSecondary)
                         .padding(.horizontal, 12)
@@ -448,6 +477,8 @@ struct BranchHistoryPage: View {
             .frame(maxWidth: .infinity)
         }
         .slimScrollbar()
+        .opacity(loaded ? 1 : 0)
+        }
         // Fresh on open, then every 30s while the page is up.
         .task(id: repo + "\u{1f}" + branch) {
             commits = []
@@ -455,15 +486,93 @@ struct BranchHistoryPage: View {
             while !Task.isCancelled {
                 let (repo, branch) = (repo, branch)
                 let log = await Task.detached(priority: .utility) {
-                    WorkHistoryStore.branchLog(repo: repo, branch: branch)
+                    (WorkHistoryStore.branchLog(repo: repo, branch: branch),
+                     WorkHistoryStore.branchState(repo: repo, branch: branch))
                 }.value
                 if Task.isCancelled { return }
-                commits = log.commits
-                base = log.base
+                commits = log.0.commits
+                base = log.0.base
+                state = log.1
+                if let checkout = log.1.checkout {
+                    summaries.want(path: checkout, files: log.1.changedFiles)
+                }
                 loaded = true
                 try? await Task.sleep(for: .seconds(30))
             }
         }
+    }
+
+    private struct Fact {
+        let kind: String
+        let icon: String
+        let tint: Color
+        let text: String
+        var detail: String? = nil
+    }
+
+    /// Three answers, always in this order: is the work committed, is
+    /// it pushed, is it merged.
+    private var standing: [Fact] {
+        var out: [Fact] = []
+        let files = state.changedFiles
+        if !files.isEmpty {
+            let names = files.prefix(3).map { ($0 as NSString).lastPathComponent }
+            let more = files.count - names.count
+            out.append(Fact(
+                kind: "Uncommitted", icon: "file-pen-line", tint: Theme.textWarning,
+                // What changed, in words, once it has been written.
+                text: state.checkout.flatMap { summaries.text[$0] }
+                    ?? names.joined(separator: ", ") + (more > 0 ? " +\(more)" : ""),
+                detail: "\(files.count) file\(files.count == 1 ? "" : "s")"
+            ))
+        } else {
+            out.append(Fact(
+                kind: "Committed", icon: "git-commit-horizontal", tint: Theme.textPositive,
+                text: state.checkedOut
+                    ? "Nothing uncommitted" : "Not checked out, so nothing uncommitted"
+            ))
+        }
+
+        if !state.hasUpstream {
+            out.append(Fact(
+                kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
+                text: "Only on this Mac"
+            ))
+        } else if state.ahead > 0 {
+            out.append(Fact(
+                kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
+                text: "\(state.ahead) commit\(state.ahead == 1 ? "" : "s") to push"
+            ))
+        } else {
+            out.append(Fact(
+                kind: "Pushed", icon: "arrow-up", tint: Theme.textPositive,
+                text: "GitHub has every commit"
+            ))
+        }
+        if state.behind > 0 {
+            out.append(Fact(
+                kind: "To pull", icon: "arrow-down", tint: Theme.textSecondary,
+                text: "\(state.behind) commit\(state.behind == 1 ? "" : "s") on GitHub not here"
+            ))
+        }
+
+        if let base = state.base {
+            // A squash merge leaves the commits out of the default
+            // branch; the pull request is what says it landed.
+            let mergedPull = pulls.first { $0.status == .merged }
+            if state.mergedIntoBase || mergedPull != nil {
+                out.append(Fact(
+                    kind: "Merged", icon: "git-merge", tint: Theme.link,
+                    text: "In " + base, detail: mergedPull.map { "#\($0.number)" }
+                ))
+            } else {
+                out.append(Fact(
+                    kind: "Not merged", icon: "git-merge", tint: Theme.textWarning,
+                    text: "\(state.unmerged) commit\(state.unmerged == 1 ? "" : "s") not in " + base
+                ))
+            }
+        }
+        return out
     }
 
     private var subtitle: String {

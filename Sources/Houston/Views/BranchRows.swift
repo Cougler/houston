@@ -18,11 +18,16 @@ extension BranchPull.Status {
 /// mark when the branch has none.
 struct PullStatusIcon: View {
     let pulls: [BranchPull]
+    /// Merged into the default branch without a pull request to say so.
+    var merged = false
 
     var body: some View {
         if let pull = BranchPull.lead(pulls) {
             LucideIcon(pull.status.icon, size: 13)
                 .foregroundStyle(pull.status.color)
+        } else if merged {
+            LucideIcon("git-merge", size: 13)
+                .foregroundStyle(Theme.link)
         } else {
             LucideIcon("git-branch", size: 13)
                 .foregroundStyle(Theme.textSecondary)
@@ -38,6 +43,10 @@ struct BranchSidebarRow: View {
     let current: Bool
     let pulls: [BranchPull]
     let hovered: Bool
+    /// The repo's default branch (main): it wears its own mark.
+    var isDefault = false
+    /// Its work is in the default branch.
+    var merged = false
     /// Its history is the page on screen.
     var selected = false
     /// Open the branch's history.
@@ -47,8 +56,16 @@ struct BranchSidebarRow: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            PullStatusIcon(pulls: pulls)
-                .frame(width: 18, height: 18)
+            Group {
+                if isDefault {
+                    // Home base: where every other branch starts and ends.
+                    LucideIcon("house", size: 13)
+                        .foregroundStyle(Theme.textSecondary)
+                } else {
+                    PullStatusIcon(pulls: pulls, merged: merged)
+                }
+            }
+            .frame(width: 18, height: 18)
             Text(name)
                 .font(.system(size: 13))
                 .foregroundStyle(current ? Theme.text.opacity(0.85) : Theme.textSecondary)
@@ -65,6 +82,29 @@ struct BranchSidebarRow: View {
         .modifier(RowChrome(hovered: hovered, selected: selected))
         .modifier(PullHover(hovered: hovered, pulls: pulls, shared: anchor))
         .onTapGesture(perform: onOpen)
+    }
+}
+
+/// "3 merged": the fold that holds a project's old merged branches.
+struct MergedBranchesRow: View {
+    let count: Int
+    let expanded: Bool
+    let hovered: Bool
+
+    var body: some View {
+        HStack(spacing: 9) {
+            LucideIcon(expanded ? "chevron-down" : "chevron-right", size: 13)
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 18, height: 18)
+            Text("\(count) merged")
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.leading, 16)
+        .modifier(RowChrome(hovered: hovered, selected: false))
+        .contentShape(Rectangle())
     }
 }
 

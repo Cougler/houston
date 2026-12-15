@@ -93,6 +93,8 @@ struct MainWindowView: View {
     @State private var showHistory = false
     /// The branch whose history page is up (a sidebar branch row).
     @State private var branchHistory: BranchRef?
+    /// Projects whose "N merged" fold is open.
+    @State private var expandedMerged: Set<String> = []
 
     private var historyShowing: Bool { showHistory || branchHistory != nil }
 
@@ -110,7 +112,12 @@ struct MainWindowView: View {
         }
     }
     @StateObject private var statusFeed = StatusLineStore()
-    @StateObject private var mcp = MCPStatusStore()
+    @ObservedObject private var mcp = MCPStatusStore.shared
+    /// The project whose MCP servers dialog is open.
+    @State private var mcpDialogPath: String?
+    /// The Connections dialog: the project for its terminal sign-ins, and
+    /// the service that prompted it.
+    @State private var connectionsRequest: ConnectionsRequest?
     @ObservedObject private var terminals = TerminalSessionManager.shared
     @ObservedObject private var updates = UpdateChecker.shared
     @ObservedObject private var installer = UpdateInstaller.shared
@@ -493,6 +500,8 @@ struct MainWindowView: View {
         .ignoresSafeArea()
         .onAppear {
             store.start()
+            // Which AI tools are on this Mac, so a pick can say "install" first.
+            ConnectionStore.shared.probeInstalled()
             servers.start()
             share.start()
             git.start()
@@ -653,6 +662,16 @@ struct MainWindowView: View {
     private var consentDialogs: some View {
         Color.clear
             // Going anywhere puts the History page away.
+            .onReceive(NotificationCenter.default.publisher(for: .houstonOpenConnections)) { note in
+                guard let path = note.userInfo?["path"] as? String else { return }
+                connectionsRequest = ConnectionsRequest(
+                    path: path,
+                    service: (note.userInfo?["service"] as? String).flatMap(ServiceID.init(rawValue:))
+                )
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .houstonOpenMCPDialog)) { note in
+                if let path = note.object as? String { mcpDialogPath = path }
+            }
             .onChange(of: chatTarget) { _, _ in closeHistory() }
             .onChange(of: detailShowsTerminal) { _, _ in closeHistory() }
             // Clicking into a terminal pane dismisses a floating sheet — ghostty
@@ -2501,7 +2520,9 @@ struct MainWindowView: View {
         ZStack {
             documentDialogLayer
             capsuleDialogLayer
+            connectionsDialogLayer
             providerKeyDialogLayer
+            mcpDialogLayer
             onboardingLayer
         }
     }
@@ -2538,6 +2559,39 @@ struct MainWindowView: View {
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
             }
+            .transition(.opacity)
+        }
+    }
+
+    /// The Connections dialog: dimmed scrim, click-away or Esc closes.
+    @ViewBuilder
+    private var connectionsDialogLayer: some View {
+        if let request = connectionsRequest {
+            ZStack {
+                Color.black.opacity(0.4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { connectionsRequest = nil }
+                ConnectionsDialog(
+                    store: ConnectionStore.shared, project: request.path,
+                    focus: request.service, onClose: { connectionsRequest = nil }
+                )
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .transition(.opacity)
+        }
+    }
+
+    /// The MCP servers dialog: dimmed scrim, click-away or Esc closes.
+    @ViewBuilder
+    private var mcpDialogLayer: some View {
+        if let path = mcpDialogPath {
+            ZStack {
+                Color.black.opacity(0.4)
+                    .contentShape(Rectangle())
+                    .onTapGesture { mcpDialogPath = nil }
+                MCPServersDialog(store: mcp, path: path, onClose: { mcpDialogPath = nil })
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .transition(.opacity)
         }
     }
@@ -3480,6 +3534,7 @@ struct MainWindowView: View {
                     onManageMCP: {
                         if let snapshot { sendToSnapshotPane("/mcp\n", snapshot: snapshot) }
                     },
+                    onOpenMCPDialog: { mcpDialogPath = path },
                     onRefreshMCP: { mcp.refresh(path: path) },
                     onAuthenticateMCP: { mcp.login(server: $0, path: path) },
                     onLogoutMCP: { mcp.logout(server: $0, path: path) },
@@ -3988,9 +4043,9 @@ struct MainWindowView: View {
     }
 
     /// A project's rows: itself, its worktrees nested right under it and
-    /// named by branch, then its other local branches (2026-12-04). The
-    /// default branch is left out, and so is a branch a worktree row
-    /// already shows.
+    /// named by branch, then its local branches (2026-12-04), the default
+    /// one included when there are others. A branch a worktree row
+    /// already shows is left out.
     private func projectRows(_ path: String) -> [SidebarEntry] {
         var out: [SidebarEntry] = [.folder(path: path, name: name(of: path))]
         var shownBranches = Set<String>()
@@ -3999,11 +4054,39 @@ struct MainWindowView: View {
             out.append(.folder(path: tree.path, name: tree.label))
             if let branch = tree.branch { shownBranches.insert(branch) }
         }
+        // Merged more than a day ago: folded behind "N merged".
+        var old: [String] = []
         for branch in branchPulls.listings[path]?.branches ?? []
         where !shownBranches.contains(branch) {
-            out.append(.branch(repo: path, name: branch))
+            if isOldMerged(branch, in: path) {
+                old.append(branch)
+            } else {
+                out.append(.branch(repo: path, name: branch))
+            }
+        }
+        if !old.isEmpty {
+            out.append(.action(key: Self.mergedKeyPrefix + path, title: "\(old.count)"))
+            if expandedMerged.contains(path) {
+                out += old.map { .branch(repo: path, name: $0) }
+            }
         }
         return out
+    }
+
+    static let mergedKeyPrefix = "merged:"
+
+    /// A branch whose work landed in the default branch over a day ago.
+    /// Never the default branch or the one checked out.
+    private func isOldMerged(_ branch: String, in path: String) -> Bool {
+        let listing = branchPulls.listings[path]
+        guard branch != listing?.current, branch != listing?.defaultBranch else { return false }
+        let dayAgo = Date().addingTimeInterval(-86_400)
+        if let moved = branchPulls.mergedBranches[path]?[branch] { return moved < dayAgo }
+        if let pull = BranchPull.lead(branchPulls.pulls(project: path, branch: branch)),
+           pull.status == .merged {
+            return (pull.mergedAt ?? .distantPast) < dayAgo
+        }
+        return false
     }
 
     /// The dotted slot a dragged project would drop into. A divider, so
@@ -4575,9 +4658,12 @@ struct MainWindowView: View {
             ))
     }
 
-    /// The top bar's layout slot: 30pt of air (clear of the titlebar's
-    /// drag strip, which eats clicks), the 40pt pill, a little below.
-    private static let topBarSlot: CGFloat = 30 + 40 + 2
+    /// The top bar's layout slot: 16pt of air, the 40pt pill, a little
+    /// below. The pill rides the titlebar row, level with the traffic
+    /// lights and the sidebar's notch (2026-12-14; it hung 30pt down
+    /// clear of the titlebar strip before). The collapse / settings
+    /// buttons already live in that strip and take clicks there.
+    private static let topBarSlot: CGFloat = 16 + 40 + 2
 
     /// The workspace's top bar: a pill floating centered over the chat
     /// or terminal (2026-12-09, back from the docked strip). Left to
@@ -4618,7 +4704,7 @@ struct MainWindowView: View {
         .frame(maxWidth: .infinity)
         .frame(height: 40)
         .padding(.horizontal, 12)
-        .padding(.top, 30)
+        .padding(.top, 16)
         .padding(.bottom, 2)
     }
 
@@ -5840,6 +5926,7 @@ struct MainWindowView: View {
             // "New" stands in for the first terminal row — same height as one
             // (28pt), so the sections below don't jump when it's swapped out.
             if key == Self.otherProjectsKey { return 30 }
+            if key.hasPrefix(Self.mergedKeyPrefix) { return 26 }
             return key == "new-terminal" ? 28 : 24
         case .row:
             return 28
@@ -5926,6 +6013,17 @@ struct MainWindowView: View {
             .background(PullHoverAnchorView(anchor: otherProjectsAnchor).allowsHitTesting(false))
             .onTapGesture { toggleOtherProjectsFlyout() }
 
+        case let .action(key, title) where key.hasPrefix(Self.mergedKeyPrefix):
+            let repo = String(key.dropFirst(Self.mergedKeyPrefix.count))
+            MergedBranchesRow(
+                count: Int(title) ?? 0,
+                expanded: expandedMerged.contains(repo),
+                hovered: hovered
+            )
+            .onTapGesture {
+                if !expandedMerged.insert(repo).inserted { expandedMerged.remove(repo) }
+            }
+
         case let .action(_, title):
             // "new-terminal": the Terminals section's stand-in while no
             // shell is open.
@@ -5940,6 +6038,7 @@ struct MainWindowView: View {
             // adds an instance up in Terminals); a working chat anywhere
             // in the project surfaces as the trailing accent dot.
             let chatOpen = chatTarget?.path == path && !terminalSurfaceShowing
+                && branchHistory == nil
             let busy = chatHub.sessions.values.contains {
                 $0.projectPath == path && $0.phase != .idle
             }
@@ -6021,6 +6120,8 @@ struct MainWindowView: View {
                 current: branchPulls.listings[repo]?.current == branch,
                 pulls: branchPulls.pulls(project: repo, branch: branch),
                 hovered: hovered,
+                isDefault: branchPulls.listings[repo]?.defaultBranch == branch,
+                merged: branchPulls.mergedBranches[repo]?[branch] != nil,
                 selected: branchHistory == BranchRef(repo: repo, name: branch),
                 onOpen: {
                     showHistory = false
@@ -6086,8 +6187,10 @@ struct MainWindowView: View {
             return "a:\(key)|\(title)|\(hovered ? "h" : "-")"
                 + (key == Self.otherProjectsKey && railOtherProjectsShown ? "|o" : "")
                 + (key == Self.otherProjectsKey && pinDropTarget == false ? "|t" : "")
+                + (expandedMerged.contains(String(key.dropFirst(Self.mergedKeyPrefix.count))) ? "|e" : "")
         case let .folder(path, folderName):
             let chatOpen = chatTarget?.path == path && !terminalSurfaceShowing
+                && branchHistory == nil
             let busy = chatHub.sessions.values.contains {
                 $0.projectPath == path && $0.phase != .idle
             }
@@ -6097,7 +6200,10 @@ struct MainWindowView: View {
         case let .branch(repo, branch):
             let current = branchPulls.listings[repo]?.current == branch
             let open = branchHistory == BranchRef(repo: repo, name: branch)
+            let base = branchPulls.listings[repo]?.defaultBranch == branch
             return "b:\(branch)|\(current ? "c" : "-")|\(hovered ? "h" : "-")|\(open ? "s" : "-")"
+                + (base ? "|m" : "")
+                + (branchPulls.mergedBranches[repo]?[branch] != nil ? "|g" : "")
                 + "|\(pullKey(branchPulls.pulls(project: repo, branch: branch)))"
         case let .row(id, title):
             // Only what the row RENDERS rides in the key — folding in
@@ -6332,7 +6438,9 @@ struct MainWindowView: View {
     private var highlightedSelection: SidebarSelection? {
         // The terminal surface inside the workspace is a terminal on
         // screen too — its row lights; only the chat surface hides it.
-        chatTarget == nil || detailShowsTerminal ? selection : nil
+        // A branch's history on screen: its own row is the lit one.
+        if branchHistory != nil { return nil }
+        return chatTarget == nil || detailShowsTerminal ? selection : nil
     }
 
     /// `$selection` for the table, routed through `select(_:)`.
@@ -6814,6 +6922,12 @@ private struct ProjectDragGhost: View {
         )
         .fixedSize()
     }
+}
+
+/// A request to open the Connections dialog.
+struct ConnectionsRequest: Equatable {
+    let path: String
+    let service: ServiceID?
 }
 
 /// One branch of one repo.

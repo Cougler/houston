@@ -46,6 +46,7 @@ struct BranchPull: Hashable, Identifiable {
     /// The signed-in user opened it. History lists only these;
     /// notifications also ask GitHub about reviews and comments.
     var mine = false
+    var mergedAt: Date?
 
     enum Checks: String { case none, pending, passing, failing }
 
@@ -92,7 +93,10 @@ struct BranchPull: Hashable, Identifiable {
                 case "PENDING", "EXPECTED": .pending
                 default: .none
                 }
-            }()
+            }(),
+            mergedAt: (node["mergedAt"] as? String).flatMap {
+                ISO8601DateFormatter().date(from: $0)
+            }
         )
     }
 }
@@ -101,8 +105,10 @@ struct BranchPull: Hashable, Identifiable {
 /// requests behind them (2026-12-04).
 ///
 /// Branches are read spawn-free from `.git` (loose refs + packed-refs)
-/// every few seconds. The default branch is left out — a "main" row under
-/// every project says nothing. Pull requests come from ONE GraphQL
+/// every few seconds. A project with only its default branch gets no
+/// rows ("main" alone under every project says nothing); one with more
+/// lists the default branch too, so its history opens like the others'
+/// (2026-12-14). Pull requests come from ONE GraphQL
 /// request a minute per repo through the user's own `gh` login, and only
 /// for repos that have a branch to show; a failed or signed-out `gh`
 /// just leaves the rows without PR glyphs.
@@ -111,8 +117,10 @@ final class BranchPullStore: ObservableObject {
     static let shared = BranchPullStore()
 
     struct Listing: Equatable {
-        /// Local branches minus the default one, checked-out first.
+        /// Local branches: the default one first, then the checked-out
+        /// one, then by name.
         var branches: [String] = []
+        var defaultBranch: String?
         /// What the main checkout has out (nil = detached).
         var current: String?
     }
@@ -120,6 +128,10 @@ final class BranchPullStore: ObservableObject {
     @Published private(set) var listings: [String: Listing] = [:]
     /// project → head branch → its PRs, most recently updated first.
     @Published private(set) var pulls: [String: [String: [BranchPull]]] = [:]
+    /// project → branch → when the branch last moved, for branches whose
+    /// work was merged into the default branch. The sidebar folds the
+    /// old ones away.
+    @Published private(set) var mergedBranches: [String: [String: Date]] = [:]
 
     private var projects: [String] = []
     private var repos: [String: GitHubRepo] = [:]
@@ -221,7 +233,9 @@ final class BranchPullStore: ObservableObject {
         Task.detached(priority: .utility) {
             var found: [String: GitHubRepo] = [:]
             var lists: [String: [String: [BranchPull]]] = [:]
+            var mergedLists: [String: [String: Date]] = [:]
             for project in wanted {
+                mergedLists[project] = Self.mergedBranches(of: project)
                 guard let repo = known[project] ?? GitHubRepo.detect(in: project) else { continue }
                 found[project] = repo
                 guard case let .success(list) = GitHubAPI.pulls(repo) else { continue }
@@ -233,9 +247,10 @@ final class BranchPullStore: ObservableObject {
                 }
                 lists[project] = byBranch
             }
-            let repos = found, result = lists
+            let repos = found, result = lists, mergedResult = mergedLists
             await MainActor.run {
                 self.pullsInFlight = false
+                if mergedResult != self.mergedBranches { self.mergedBranches = mergedResult }
                 self.repos.merge(repos) { _, new in new }
                 // A project whose fetch failed keeps what it had.
                 var merged = self.pulls
@@ -295,13 +310,54 @@ final class BranchPullStore: ObservableObject {
         }
 
         let current = GitWorktrees.branch(of: path)
-        names.remove(defaultBranch(gitDir: dir, among: names))
-        guard !names.isEmpty else { return nil }
+        let base = defaultBranch(gitDir: dir, among: names)
+        guard !names.subtracting([base]).isEmpty else { return nil }
         let sorted = names.sorted {
+            if ($0 == base) != ($1 == base) { return $0 == base }
             if ($0 == current) != ($1 == current) { return $0 == current }
             return $0.localizedCaseInsensitiveCompare($1) == .orderedAscending
         }
-        return Listing(branches: sorted, current: current)
+        return Listing(
+            branches: sorted, defaultBranch: names.contains(base) ? base : nil,
+            current: current
+        )
+    }
+
+    /// Branches whose work is in the default one, with when each last
+    /// moved. A branch just cut from it is "merged" to git too, with
+    /// nothing of its own, and must not count: the branch's reflog says
+    /// whether it ever moved after it was created (a fast-forward merge
+    /// included). Without a reflog, only a tip off the default branch's
+    /// first-parent line counts (a real merge commit brought it in).
+    /// Squash merges leave no trace in git; their pull request says so.
+    nonisolated static func mergedBranches(of path: String) -> [String: Date] {
+        guard let base = listing(of: path)?.defaultBranch,
+              let refs = WorkHistoryStore.git(
+                ["for-each-ref", "--merged", base,
+                 "--format=%(refname:short)%09%(objectname)%09%(committerdate:unix)",
+                 "refs/heads"], in: path
+              ) else { return [:] }
+        let trunk = Set(
+            (WorkHistoryStore.git(["rev-list", "--first-parent", "-n", "5000", base], in: path) ?? "")
+                .split(separator: "\n").map(String.init)
+        )
+        var out: [String: Date] = [:]
+        for line in refs.split(separator: "\n") {
+            let fields = line.split(separator: "\t").map(String.init)
+            guard fields.count == 3, fields[0] != base else { continue }
+            let logPath = path + "/.git/logs/refs/heads/" + fields[0]
+            if let log = try? String(contentsOfFile: logPath, encoding: .utf8) {
+                guard log.split(separator: "\n").count > 1 else { continue }
+            } else if trunk.contains(fields[1]) {
+                continue
+            }
+            // The ref's log is touched whenever the branch moves.
+            let moved = (try? FileManager.default.attributesOfItem(atPath: logPath))?[
+                .modificationDate
+            ] as? Date
+            out[fields[0]] = moved ?? Date(timeIntervalSince1970: TimeInterval(fields[2]) ?? 0)
+        }
+        return out
     }
 
     /// `origin/HEAD` when the clone recorded it, else main / master.

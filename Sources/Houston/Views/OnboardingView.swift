@@ -712,7 +712,7 @@ private func runDemo(
 /// The vignettes' shared pieces — the app's own grammar, near full size.
 private enum Mini {
     static let page = Color(light: 0xF4F4F5, dark: 0x0B0B0D)
-    static let bar = Color(light: 0xFFFFFF, dark: 0x18181B)
+    static let bar = Color(light: 0xFFFFFF, dark: 0x212125)
     static let bubble = Theme.chatUserFill
     /// Text selection wash (the system's, near enough) for the demo.
     static let selection = Color(light: 0xB4D5FE, dark: 0x3B5A8A)

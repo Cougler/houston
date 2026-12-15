@@ -22,16 +22,16 @@ private enum DocPalette {
     static func dynamic(_ light: UInt32, _ dark: UInt32) -> NSColor {
         NSColor(name: nil) { NSColor(hex: $0.isDark ? dark : light) }
     }
-    static let text = dynamic(0x09090B, 0xFAFAFA)
+    static let text = dynamic(0x09090B, 0xE8E8EA)
     static let secondary = dynamic(0x71717A, 0xA1A1AA)
     static let link = dynamic(0x5B3FE0, 0xA99BFF)
     static let codeFill = dynamic(0xF4F4F5, 0x1C1C20)
-    static let inlineCodeFill = dynamic(0xF4F4F5, 0x27272A)
+    static let inlineCodeFill = dynamic(0xF4F4F5, 0x2D2D32)
     static let quoteBar = dynamic(0xD4D4D8, 0x3F3F46)
-    static let rule = dynamic(0xE4E4E7, 0x27272A)
+    static let rule = dynamic(0xE4E4E7, 0x333338)
     static let checkboxBorder = dynamic(0xA1A1AA, 0x71717A)
     static let tableBorder = dynamic(0xE4E4E7, 0x2E2E33)
-    static let tableHeaderFill = dynamic(0xF4F4F5, 0x18181B)
+    static let tableHeaderFill = dynamic(0xF4F4F5, 0x212125)
     static let handleFill = dynamic(0xF4F4F5, 0x1F1F23)
     static let handleHover = dynamic(0xE4E4E7, 0x34343A)
     static func calloutFill(_ type: String) -> NSColor {

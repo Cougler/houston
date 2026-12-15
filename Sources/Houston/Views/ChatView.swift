@@ -2268,22 +2268,10 @@ struct ApprovalButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(primary ? Theme.ctaText : Theme.text)
-                .padding(.horizontal, 12)
-                .padding(.vertical, fullWidth ? 7 : 5)
-                .frame(maxWidth: fullWidth ? .infinity : nil)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .fill(primary ? Theme.ctaFill : Theme.rowHovered)
-                )
-                .opacity(enabled ? 1 : 0.5)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(!enabled)
+        HoustonButton(
+            title: label, variant: primary ? .primary : .secondary,
+            enabled: enabled, fullWidth: fullWidth, action: action
+        )
     }
 }
 
@@ -2546,6 +2534,11 @@ private struct ChatComposer: View {
     @State private var completionIndex = 0
     @ObservedObject private var fileIndex = ProjectFileIndex.shared
     @ObservedObject private var claudeAuth = ClaudeAuthStore.shared
+    @ObservedObject private var mcpStore = MCPStatusStore.shared
+    @ObservedObject private var connections = ConnectionStore.shared
+    @ObservedObject private var providerKeys = ProviderAuthStore.shared
+    /// Servers whose reconnect notice was dismissed.
+    @State private var dismissedMCP: Set<String> = []
     /// Images (or files) staged for the next send — shown as thumbnails,
     /// sent as quoted paths appended to the message text.
     @State private var attachments: [URL] = []
@@ -2612,6 +2605,41 @@ private struct ChatComposer: View {
                         .lineLimit(2)
                 }
                 .foregroundStyle(Theme.textDanger)
+                .padding(.horizontal, noticeInset)
+                .transition(.opacity)
+            }
+            // A connector the project uses has lost its sign-in.
+            if model.harness == .claude, let projectPath {
+                let needing = (mcpStore.statuses[projectPath]?.servers ?? [])
+                    .filter { $0.state == .needsAuth && !dismissedMCP.contains($0.name) }
+                if !needing.isEmpty {
+                    mcpNotice(needing, path: projectPath)
+                        .padding(.horizontal, noticeInset)
+                        .transition(.opacity)
+                }
+            }
+            // The picked model's service (OpenAI, Grok, Gemini…) isn't
+            // signed in: say so before the send, with the way in.
+            if let service = connections.blocked(for: model),
+               service != .claude || connections.isInstalled(service) == false {
+                HStack(spacing: 10) {
+                    LucideIcon("key", size: 13)
+                        .foregroundStyle(Theme.textWarning)
+                    Text(connections.isInstalled(service) == false
+                        ? "\(service.name) isn\u{2019}t installed."
+                        : "\(service.name) isn\u{2019}t connected.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(Theme.text)
+                    Spacer(minLength: 8)
+                    HoustonButton(title: "Set up \(service.name)") {
+                        ConnectionStore.present(project: effectiveProject, service: service)
+                    }
+                }
+                .padding(.leading, 14)
+                .padding(.trailing, 8)
+                .padding(.vertical, 8)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.inputFill.opacity(0.5)))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.inputBorder, lineWidth: 1))
                 .padding(.horizontal, noticeInset)
                 .transition(.opacity)
             }
@@ -2801,61 +2829,37 @@ private struct ChatComposer: View {
     /// At or past this width the docked bar is one row.
     private static let wideBar: CGFloat = 1000
 
-    /// A transcript's docked bar (2026-12-07 mocks). Wide: the input on
-    /// the left half, a hairline, the controls on the right half. Narrow:
-    /// the controls in a tab standing on the bar's top left, the input
-    /// across the full width under it.
+    /// A transcript's composer (2026-12-14 mock): one rounded input card
+    /// floating over the page, "+" at its left and send at its right,
+    /// and the model / effort / harness controls below it as quiet text,
+    /// right-aligned. No bar edge, no tab: the card is the only chrome.
     private var dockedBar: some View {
-        let wide = barWidth >= Self.wideBar
-        let tab = UnevenRoundedRectangle(topTrailingRadius: 10)
-        let bar = UnevenRoundedRectangle(topTrailingRadius: 14)
-        return VStack(alignment: .leading, spacing: 0) {
-            if !wide {
-                dockedControls
-                    .padding(.horizontal, 14)
-                    .frame(height: 34)
-                    .background(barFill(tab))
-                    .overlay(tab.strokeBorder(Theme.borderSidebar, lineWidth: 1))
-                    // The bar's own top line closes the tab's bottom.
-                    .padding(.bottom, -1)
-            }
+        let card = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return VStack(alignment: .trailing, spacing: 6) {
             HStack(spacing: 0) {
+                attachButton
+                    .padding(.leading, 10)
                 inputArea
-                if wide {
-                    Rectangle()
-                        .fill(Theme.borderSidebar)
-                        .frame(width: 1)
-                    dockedControls
-                        .padding(.horizontal, 20)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            .background(barFill(bar))
-            // One line: along the top, round the top right corner, and
-            // down the right side. The mask drops the left and bottom
-            // runs, which sit flush with the column's edges.
-            .overlay(
-                bar.strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                    .mask(Rectangle().padding(.leading, 1).padding(.bottom, 1))
-            )
-            .clipShape(bar)
+            .background(card.fill(Theme.inputFill))
+            .overlay(card.strokeBorder(Theme.inputBorder, lineWidth: 1))
             .overlay {
                 if dropTargeted {
-                    bar.strokeBorder(Theme.link, lineWidth: 1.5)
+                    card.strokeBorder(Theme.link, lineWidth: 1.5)
                 }
             }
+            HStack(alignment: .center, spacing: 14) {
+                pickerChips
+            }
+            .padding(.trailing, 6)
+            .frame(minHeight: 28)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { barWidth = $0 }
-    }
-
-    /// The docked bar's controls: flat on the bar, no pill of their own.
-    private var dockedControls: some View {
-        HStack(alignment: .center, spacing: 10) {
-            attachButton
-            pickerChips
-        }
+        // The transcript's column width (800), centered under it.
+        .frame(maxWidth: 800)
+        .padding(.horizontal, 14)
+        .padding(.top, 6)
+        .padding(.bottom, 8)
+        .frame(maxWidth: .infinity)
     }
 
     private var attachButton: some View {
@@ -2939,6 +2943,47 @@ private struct ChatComposer: View {
     /// (Figma 778:1713), 16 on the taller new-chat card.
     private var cardRadius: CGFloat { attached ? 12 : 16 }
 
+    /// "A connector this session uses needs to reconnect." with a button
+    /// per server, and the dialog behind "All servers".
+    private func mcpNotice(_ servers: [MCPStatusStore.Server], path: String) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top) {
+                Text(servers.count == 1
+                    ? "A connector this session uses needs to reconnect."
+                    : "\(servers.count) connectors this session uses need to reconnect.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                Button {
+                    dismissedMCP.formUnion(servers.map(\.name))
+                } label: {
+                    LucideIcon("x", size: 14)
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 24, height: 24)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Dismiss")
+            }
+            HStack(spacing: 8) {
+                ForEach(servers.prefix(3)) { server in
+                    HoustonButton(
+                        title: mcpStore.authInFlight.contains(server.name)
+                            ? "Connecting…" : "Reconnect \(server.name)",
+                        enabled: !mcpStore.authInFlight.contains(server.name)
+                    ) { mcpStore.login(server: server.name, path: path) }
+                }
+                HoustonButton(title: "All servers", variant: .ghost) {
+                    NotificationCenter.default.post(name: .houstonOpenMCPDialog, object: path)
+                }
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.inputFill.opacity(0.5)))
+        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.inputBorder, lineWidth: 1))
+        .onAppear { mcpStore.refreshIfStale(path: path) }
+    }
+
     // MARK: Control chips
 
     /// Where the chat runs — the leading chip on a new chat. Home stands
@@ -2998,6 +3043,9 @@ private struct ChatComposer: View {
             }
             ForEach(ChatProvider.cloud) { provider in
                 cloudProviderMenu(provider)
+            }
+            Button("Connections…") {
+                ConnectionStore.present(project: effectiveProject)
             }
             Section("Local") {
                 if localModels.mlxModels.isEmpty {
@@ -3073,7 +3121,9 @@ private struct ChatComposer: View {
                     label: m.label, harness: provider.harness, arg: m.arg,
                     provider: provider.id
                 ))
-                .disabled(!provider.compatible || !providerAuth.signedIn(provider.id))
+                // Signed out is NOT a reason to disable: picking it opens
+                // the Connections dialog instead of dead-ending.
+                .disabled(!provider.compatible)
             }
             if !provider.compatible {
                 Button("Models coming soon — the \(provider.name) harness "
@@ -3353,7 +3403,13 @@ private struct ChatComposer: View {
     private func modelItem(_ choice: ChatModelChoice) -> some View {
         Toggle(choice.label, isOn: Binding(
             get: { model == choice },
-            set: { _ in picked = choice }
+            set: { _ in
+                picked = choice
+                // A model whose service is signed out opens the way in.
+                if let service = connections.blocked(for: choice) {
+                    ConnectionStore.present(project: effectiveProject, service: service)
+                }
+            }
         ))
     }
 
@@ -3378,6 +3434,12 @@ private struct ChatComposer: View {
             + (body.isEmpty ? [] : [body])
         let text = parts.joined(separator: "\n")
         guard !text.isEmpty else { return }
+        // Signed out of the model's service: keep the draft, open the way
+        // in. The send would only fail.
+        if let service = connections.blocked(for: model) {
+            ConnectionStore.present(project: effectiveProject, service: service)
+            return
+        }
         draft = ""
         // Clear the persisted copy HERE, not via the onChange mirror: on a
         // new chat, `onSend` swaps this composer out synchronously (sky →
@@ -4317,16 +4379,22 @@ private struct ChatImageBlock: View {
         }
     }
 
+    /// The picture at its own size, scaled down (never up) to fit
+    /// 320 x 240, aspect kept.
+    private static func fit(_ size: CGSize) -> CGSize {
+        guard size.width > 0, size.height > 0 else { return CGSize(width: 80, height: 80) }
+        let scale = min(1, 320 / size.width, 240 / size.height)
+        return CGSize(width: size.width * scale, height: size.height * scale)
+    }
+
     var body: some View {
         if let image {
+            // The frame is the picture's own fitted size (never a box
+            // the picture sits inside), so the border hugs it.
+            let fitted = Self.fit(image.size)
             Image(nsImage: image)
                 .resizable()
-                .scaledToFit()
-                .frame(
-                    maxWidth: min(280, max(80, image.size.width)),
-                    maxHeight: 220,
-                    alignment: .leading
-                )
+                .frame(width: fitted.width, height: fitted.height)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
                 .overlay(
                     RoundedRectangle(cornerRadius: Theme.radiusSurface)

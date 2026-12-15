@@ -10,6 +10,9 @@ import Foundation
 /// freely.
 @MainActor
 final class MCPStatusStore: ObservableObject {
+    /// One store for the status bar, the servers dialog and the chat's
+    /// reconnect notice.
+    static let shared = MCPStatusStore()
 
     enum ServerState {
         case connected
@@ -24,6 +27,15 @@ final class MCPStatusStore: ObservableObject {
         let state: ServerState
         /// The raw status text, for the menu row's help.
         let detail: String
+        /// What `claude mcp list` prints before the status: a URL for a
+        /// remote server, the command for a local one.
+        var target = ""
+        /// "User", "Project" or "Local" (where it is configured), or
+        /// "Connector" for the ones claude.ai provides; empty if unknown.
+        var scope = ""
+
+        /// Remote (a URL) or Desktop (a local process).
+        var kind: String { target.lowercased().hasPrefix("http") || scope == "Connector" ? "Web" : "Desktop" }
     }
 
     struct Status: Equatable {
@@ -36,6 +48,10 @@ final class MCPStatusStore: ObservableObject {
 
     /// Server names with an OAuth flow currently open in the browser.
     @Published private(set) var authInFlight: Set<String> = []
+
+    /// Servers whose last sign-in ended without connecting.
+    @Published private(set) var authFailed: Set<String> = []
+    private var loginAttempted: Set<String> = []
 
     private var inFlight: Set<String> = []
 
@@ -55,10 +71,25 @@ final class MCPStatusStore: ObservableObject {
         statuses[path] = current
 
         Task.detached(priority: .utility) {
-            let servers = Self.check(path: path)
+            var servers = Self.check(path: path)
+            let scopes = Self.scopes(path: path)
+            for index in servers.indices {
+                servers[index].scope = servers[index].name.hasPrefix("claude.ai ")
+                    ? "Connector" : (scopes[servers[index].name] ?? "")
+            }
             await MainActor.run {
                 self.inFlight.remove(path)
                 self.statuses[path] = Status(servers: servers, checkedAt: Date(), checking: false)
+                // A sign-in that finished and left the server unconnected
+                // is a failed sign-in; a connected one clears the flag.
+                for server in servers {
+                    if server.state == .connected {
+                        self.authFailed.remove(server.name)
+                    } else if self.loginAttempted.contains(server.name) {
+                        self.authFailed.insert(server.name)
+                    }
+                }
+                self.loginAttempted.subtract(servers.map(\.name))
             }
         }
     }
@@ -70,10 +101,12 @@ final class MCPStatusStore: ObservableObject {
     func login(server: String, path: String) {
         guard !authInFlight.contains(server) else { return }
         authInFlight.insert(server)
+        authFailed.remove(server)
         Task.detached(priority: .userInitiated) {
             _ = Self.runMCP(["login", server], path: path, timeout: 300)
             await MainActor.run {
                 self.authInFlight.remove(server)
+                self.loginAttempted.insert(server)
                 self.refresh(path: path)
             }
         }
@@ -134,6 +167,26 @@ final class MCPStatusStore: ObservableObject {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Where each server is configured: user (`~/.claude.json`), local
+    /// (that file's entry for this project) or project (`.mcp.json`).
+    nonisolated private static func scopes(path: String) -> [String: String] {
+        var out: [String: String] = [:]
+        func names(_ object: Any?) -> [String] {
+            ((object as? [String: Any])?["mcpServers"] as? [String: Any]).map { Array($0.keys) } ?? []
+        }
+        if let data = FileManager.default.contents(
+            atPath: NSHomeDirectory() + "/.claude.json"
+        ), let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            for name in names(root) { out[name] = "User" }
+            for name in names((root["projects"] as? [String: Any])?[path]) { out[name] = "Local" }
+        }
+        if let data = FileManager.default.contents(atPath: path + "/.mcp.json"),
+           let root = try? JSONSerialization.jsonObject(with: data) {
+            for name in names(root) { out[name] = "Project" }
+        }
+        return out
+    }
+
     /// Lines look like `name: command-or-url - ✓ Connected` (or ✗ Failed /
     /// needs authentication). Anything without the ` - ` separator is chrome.
     nonisolated private static func parse(_ output: String) -> [Server] {
@@ -157,7 +210,9 @@ final class MCPStatusStore: ObservableObject {
             } else {
                 state = .unknown
             }
-            servers.append(Server(name: name, state: state, detail: detail))
+            let target = line[line.index(after: colon)..<sep.lowerBound]
+                .trimmingCharacters(in: .whitespaces)
+            servers.append(Server(name: name, state: state, detail: detail, target: target))
         }
         return servers
     }
