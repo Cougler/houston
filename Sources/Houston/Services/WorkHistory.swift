@@ -231,6 +231,8 @@ final class WorkHistoryStore: ObservableObject {
         var createdFrom: String?
         /// This branch's stashes, newest first.
         var stashedAt: [Date] = []
+        /// What the project's main folder has out.
+        var mainCheckoutBranch: String?
     }
 
     struct FileChange: Equatable, Sendable, Identifiable {
@@ -305,6 +307,8 @@ final class WorkHistoryStore: ObservableObject {
                 state.changes[index].removed = Int(parts[1])
             }
         }
+        state.mainCheckoutBranch = git(["branch", "--show-current"], in: repo)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
         state.stashes = (git(["stash", "list"], in: repo) ?? "")
             .split(separator: "\n").count
         // Dates for the page's timeline.

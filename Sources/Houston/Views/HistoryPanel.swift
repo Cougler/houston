@@ -395,6 +395,8 @@ struct BranchHistoryPage: View {
     let projectName: String
     let pulls: [BranchPull]
     let onOpenProject: () -> Void
+    /// Run a command in the project's terminal (the release script).
+    var onRunInTerminal: (String) -> Void = { _ in }
 
     @State private var commits: [ProjectHistory.Commit] = []
     @State private var base: String?
@@ -641,10 +643,29 @@ struct BranchHistoryPage: View {
                     ) { merge(in: work) }
                     .help("Add this branch's commits to \(base). Nothing is pushed.")
                 }
+                if state.base == nil, isCurrent, hasReleaseScript {
+                    let ready = state.changes.isEmpty && state.hasUpstream
+                        && state.ahead == 0 && state.behind == 0
+                    HoustonButton(title: "Release…", enabled: busy == nil && ready) {
+                        release()
+                    }
+                    .help(ready
+                        ? "Package, publish and deploy a new version (runs scripts/release.sh in a terminal)."
+                        : "Commit, push and pull first: a release ships what's on GitHub.")
+                }
             } else {
+                if let base = state.base, !merged, state.mainCheckoutBranch == base {
+                    HoustonButton(
+                        title: busy == "merge" ? "…" : "Merge into " + base,
+                        variant: .primary, enabled: busy == nil
+                    ) { mergeIntoMain() }
+                    .help("Add this branch's commits to \(base) in the project folder. Nothing is pushed.")
+                }
                 HoustonButton(
                     title: busy == "switch" ? "…" : "Switch to this branch",
-                    variant: .primary, enabled: busy == nil
+                    variant: merged || state.base == nil
+                        || state.mainCheckoutBranch != state.base ? .primary : .secondary,
+                    enabled: busy == nil
                 ) {
                     let (repo, branch) = (repo, branch)
                     run("switch", success: "Switched to \(branch).") {
@@ -797,6 +818,55 @@ struct BranchHistoryPage: View {
             } else if !result.output.contains("not fully merged") {
                 show(result.output, error: true)
             }
+        }
+    }
+
+    private var hasReleaseScript: Bool {
+        FileManager.default.isExecutableFile(atPath: repo + "/scripts/release.sh")
+    }
+
+    /// Ask for the version (next patch prefilled), then run the
+    /// project's release script where its output can be watched.
+    private func release() {
+        let repo = repo
+        Task {
+            let next = await Task.detached { GitActions.nextReleaseVersion(in: repo) }.value
+            let alert = NSAlert()
+            alert.messageText = "Release a new version"
+            alert.informativeText = "Builds, signs and notarizes the app, publishes the GitHub release and updates the site. It runs in a terminal so you can watch it."
+            let field = NSTextField(string: next)
+            field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+            alert.accessoryView = field
+            alert.addButton(withTitle: "Release")
+            alert.addButton(withTitle: "Cancel")
+            alert.window.initialFirstResponder = field
+            guard alert.runModal() == .alertFirstButtonReturn else { return }
+            let version = field.stringValue.trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "v"))
+            guard version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil else {
+                show("A version looks like 1.2.3.", error: true)
+                return
+            }
+            onRunInTerminal("scripts/release.sh " + version)
+        }
+    }
+
+    private func mergeIntoMain() {
+        let (repo, branch) = (repo, branch)
+        busy = "merge"
+        notice = nil
+        Task {
+            let result = await Task.detached { GitActions.mergeBranch(branch, in: repo) }.value
+            busy = nil
+            switch result {
+            case let .merged(into):
+                show("Merged into \(into). Nothing was pushed.", error: false)
+            case let .conflicts(with):
+                show("\(branch) conflicts with \(with). Nothing was changed; resolve it in a terminal or ask an agent.", error: true)
+            case let .failed(message):
+                show(message, error: true)
+            }
+            reload += 1
         }
     }
 

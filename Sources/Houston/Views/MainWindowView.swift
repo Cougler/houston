@@ -3785,7 +3785,11 @@ struct MainWindowView: View {
                 repo: ref.repo, branch: ref.name,
                 projectName: displayProjectName(ref.repo),
                 pulls: branchPulls.pulls(project: ref.repo, branch: ref.name),
-                onOpenProject: { openProjectChats(ref.repo) }
+                onOpenProject: { openProjectChats(ref.repo) },
+                onRunInTerminal: { command in
+                    branchHistory = nil
+                    runGit(command, in: ref.repo, execute: true)
+                }
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if showHistory {

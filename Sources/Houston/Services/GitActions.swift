@@ -177,6 +177,37 @@ enum GitActions {
         run(["branch", force ? "-D" : "-d", branch], in: path)
     }
 
+    /// Merge `branch` into whatever `path` has checked out (the default
+    /// branch, on the branch page). Conflicts abort, leaving it as it was.
+    static func mergeBranch(_ branch: String, in path: String) -> MergeResult {
+        guard let target = currentBranch(in: path) else { return .failed("Not on a branch.") }
+        let merge = run(["merge", "--no-edit", branch], in: path)
+        if merge.ok { return .merged(into: target) }
+        if run(["rev-parse", "-q", "--verify", "MERGE_HEAD"], in: path).ok {
+            _ = run(["merge", "--abort"], in: path)
+            return .conflicts(with: target)
+        }
+        return .failed(merge.output)
+    }
+
+    /// The release after the newest `vX.Y.Z` tag, patch bumped.
+    static func nextReleaseVersion(in path: String) -> String {
+        // GitHub's tags first: a release tags on GitHub, so the local
+        // list lags until the next fetch.
+        var names = run(["ls-remote", "--tags", "--refs", "origin", "v*"], in: path).output
+            .split(separator: "\n").compactMap { $0.split(separator: "/").last }
+        names += run(["tag", "--list", "v*"], in: path).output.split(separator: "\n")
+        let versions = names.compactMap { name -> [Int]? in
+            let parts = name.dropFirst().split(separator: ".").compactMap { Int($0) }
+            return name.hasPrefix("v") && parts.count == 3 ? parts : nil
+        }
+        guard var latest = versions.max(by: { $0.lexicographicallyPrecedes($1) }) else {
+            return "1.0.0"
+        }
+        latest[2] += 1
+        return latest.map(String.init).joined(separator: ".")
+    }
+
     /// Undo the last commit; its changes come back as uncommitted work.
     static func undoLastCommit(in path: String) -> Outcome {
         run(["reset", "--soft", "HEAD~1"], in: path)
