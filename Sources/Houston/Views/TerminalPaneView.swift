@@ -14,6 +14,15 @@ import SwiftUI
 /// running agent.
 final class HoustonTerminalView: AppTerminalView {
     var contextMenu: NSMenu?
+    /// Fired when this pane takes the keyboard — the dock's focus state
+    /// follows clicks into a terminal through this.
+    var onBecameFirstResponder: (() -> Void)?
+
+    override func becomeFirstResponder() -> Bool {
+        let became = super.becomeFirstResponder()
+        if became { onBecameFirstResponder?() }
+        return became
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -179,6 +188,14 @@ final class TerminalPane: Identifiable, ObservableObject {
     /// Strongly held — the pane owns the surface, not SwiftUI.
     let view: HoustonTerminalView
 
+    /// The pane's place in its terminal's dock: the clipping frame `view`
+    /// lives in. This is what gets added to a tab's root, never `view`.
+    let slot: DockSlotView
+
+    /// Whether the dock is showing this pane — false for a background tab
+    /// of a panel, or a panel pushed off-screen by a maximized one.
+    var isDockVisible = true
+
     /// Whether this pane has already claimed keyboard focus once.
     ///
     /// Focus is taken when a project's terminal is *first* shown — you just
@@ -191,6 +208,18 @@ final class TerminalPane: Identifiable, ObservableObject {
     /// Fired when the shell process ends (ctrl-D, `exit`) — the manager
     /// closes this pane in response.
     var onShellExit: (() -> Void)?
+
+    /// The shell's own title (OSC 0/2), as ghostty reports it — the
+    /// dock's tab label.
+    private(set) var title: String?
+    /// Fired when `title` changes, so the dock can relabel the tab.
+    var onTitleChange: (() -> Void)?
+
+    /// The tab label: the shell's title, else the directory's name.
+    var displayTitle: String {
+        if let title, !title.isEmpty { return title }
+        return (projectPath as NSString).lastPathComponent
+    }
 
     /// Input sent before the surface exists, delivered on attach.
     ///
@@ -212,6 +241,7 @@ final class TerminalPane: Identifiable, ObservableObject {
             envVars: TerminalEnvironment.surfaceEnv(paneID: id.uuidString)
         )
         view = v
+        slot = DockSlotView(terminal: v)
         // Weak on the view's side; the pane owns the view.
         v.delegate = self
     }
@@ -261,6 +291,7 @@ final class TerminalPane: Identifiable, ObservableObject {
     func teardown() {
         view.controller = nil
         view.removeFromSuperview()
+        slot.removeFromSuperview()
         StatusLineFeed.removeSnapshot(paneID: id.uuidString)
     }
 }
@@ -269,6 +300,15 @@ extension TerminalPane: TerminalSurfaceCloseDelegate {
     /// Ghostty's close-surface callback — the shell exited on its own.
     func terminalDidClose(processAlive: Bool) {
         onShellExit?()
+    }
+}
+
+extension TerminalPane: TerminalSurfaceTitleDelegate {
+    func terminalDidChangeTitle(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != self.title else { return }
+        self.title = trimmed
+        onTitleChange?()
     }
 }
 

@@ -1,5 +1,9 @@
 {
   "dependencies": {
+    "@danfessler/trellis": "^0.3.0",
     "lucide-static": "^1.47.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
   }
 }

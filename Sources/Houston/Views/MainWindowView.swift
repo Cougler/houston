@@ -516,6 +516,9 @@ struct MainWindowView: View {
             Task.detached(priority: .utility) { HoustonSkills.installMissing() }
             if let path = ProcessInfo.processInfo.environment["HOUSTON_TEST_PANE"] {
                 Task { @MainActor in select(.project(path)) }
+                if ProcessInfo.processInfo.environment["HOUSTON_TEST_DOCK"] != nil {
+                    terminals.runDockSmokeTest(path: path)
+                }
             }
         }
         .onChange(of: ownedSessions.map(\.cwd)) { _, _ in pruneSelectionIfStale() }
@@ -3007,6 +3010,7 @@ struct MainWindowView: View {
                     openChat(project: path, file: ref.filePath)
                 }
             }
+<<<<<<< Updated upstream
             CreateRow(title: "New chat") {
                 withAnimation(Theme.quick) { barDropdown = nil }
                 newChat(in: path)
@@ -3015,6 +3019,12 @@ struct MainWindowView: View {
             inboxRows(path, dismiss: true)
         case .docs:
             docRows(path, dismiss: true)
+=======
+        case .tasks:
+            ProjectTaskRows(store: AnnotationStores.store(for: path), projectPath: path)
+        case .map:
+            mapModule()
+>>>>>>> Stashed changes
         }
     }
 
@@ -4468,8 +4478,24 @@ struct MainWindowView: View {
     /// Items actually shown in the side panel right now — the saved
     /// choice, unless the breakpoint forces them all into the bar.
     private var shownPanelItems: Set<WorkspaceItem> {
+<<<<<<< Updated upstream
         // Terminals live in the top bar's switcher, never a module.
         workspacePanelSuppressed ? [] : workspaceItems.subtracting([.terminals])
+=======
+        guard !workspacePanelSuppressed else { return [] }
+        // Map has nothing to show without a split terminal on screen —
+        // and must not hold the panel open as an empty column.
+        return mapTab == nil ? workspaceItems.subtracting([.map]) : workspaceItems
+    }
+
+    /// The terminal the Map module maps: the one on screen, if it's split.
+    private var mapTab: TerminalTab? {
+        guard terminalSurfaceShowing, let path = selection?.projectPath,
+              let list = terminals.tabs[path] else { return nil }
+        let tab = selection?.tabID.flatMap { id in list.first { $0.id == id } }
+            ?? list.first
+        return tab.flatMap { $0.panes.count > 1 ? $0 : nil }
+>>>>>>> Stashed changes
     }
 
     private func moveToPanel(_ item: WorkspaceItem) {
@@ -4490,8 +4516,14 @@ struct MainWindowView: View {
         case .servers: startProjectDevServer(path)
         case .terminals: newTerminal(in: path)
         case .chats: newChat(in: path)
+<<<<<<< Updated upstream
         case .inbox: newIssue(in: path)
         case .docs: newDocument(in: DocumentStore.docsDir(for: path))
+=======
+        case .tasks:
+            NotificationCenter.default.post(name: .houstonFocusTaskInput, object: path)
+        case .map: terminals.split(path: path, vertical: true)
+>>>>>>> Stashed changes
         }
     }
 
@@ -4501,8 +4533,13 @@ struct MainWindowView: View {
         case .servers: "Start the dev server"
         case .terminals: "Open a terminal in this project"
         case .chats: "Start a new chat"
+<<<<<<< Updated upstream
         case .inbox: "New issue on GitHub"
         case .docs: "New document"
+=======
+        case .tasks: "Add a task"
+        case .map: "Split the focused pane"
+>>>>>>> Stashed changes
         }
     }
 
@@ -4548,6 +4585,7 @@ struct MainWindowView: View {
         .clipped()
     }
 
+<<<<<<< Updated upstream
     /// The floating workspace panel: each module is its OWN rounded
     /// card on the side chrome, stacked with a gap. Inside a card the
     /// hierarchy is three steps: the module title (13pt semibold, with
@@ -4570,6 +4608,34 @@ struct MainWindowView: View {
                         case .terminals: EmptyView()
                         }
                     }
+=======
+    /// The floating workspace panel (2026-09-23 mock): each module is its
+    /// OWN rounded card — TERMINALS, CHATS… — stacked with a gap, on the
+    /// top bar's surface color. Each card's header carries the caps title
+    /// and, in its top-right corner, the always-visible square controls
+    /// (add, move to the top bar). The stack is sized to CONTENT (capped
+    /// at the window) and scrolls past the cap.
+    private func workspaceCard(_ path: String, maxHeight: CGFloat) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if shownPanelItems.contains(.branches) {
+                    moduleCard { subBranchesSection(path) }
+                }
+                if shownPanelItems.contains(.servers) {
+                    moduleCard { subServersSection(path) }
+                }
+                if shownPanelItems.contains(.terminals) {
+                    moduleCard { subTerminalsSection(path) }
+                }
+                if shownPanelItems.contains(.map) {
+                    moduleCard { subMapSection(path) }
+                }
+                if shownPanelItems.contains(.chats) {
+                    moduleCard { subChatsSection(path) }
+                }
+                if shownPanelItems.contains(.tasks) {
+                    moduleCard { subTasksSection(path) }
+>>>>>>> Stashed changes
                 }
             }
             .background(GeometryReader { proxy in
@@ -4594,8 +4660,16 @@ struct MainWindowView: View {
         .task(id: path) { chatIndex.refresh(path, force: true) }
     }
 
+<<<<<<< Updated upstream
     /// One module's card: a uniform inset (the rows' own 8pt padding
     /// carries the text alignment) on the rounded side chrome.
+=======
+    /// One module's card: a tight uniform inset, the rows' own 8px
+    /// padding carrying the text alignment (hover pills run nearly edge
+    /// to edge, like a Popover's items). Filled like the top bar
+    /// (`chatHeaderBar`) — the two float on the same surface and read as
+    /// one set of chrome.
+>>>>>>> Stashed changes
     private func moduleCard<Content: View>(
         @ViewBuilder _ content: () -> Content
     ) -> some View {
@@ -4605,6 +4679,13 @@ struct MainWindowView: View {
             .padding(.leading, 16)
             .padding(.trailing, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
+<<<<<<< Updated upstream
+=======
+            .background(
+                RoundedRectangle(cornerRadius: Theme.radiusFloat)
+                    .fill(Theme.sidebarFill)
+            )
+>>>>>>> Stashed changes
     }
 
     /// The top bar's layout slot: 16pt of air, the 40pt pill, a little
@@ -4647,7 +4728,39 @@ struct MainWindowView: View {
                         chatHeaderPill(path, items: items, shown: 0)
                     }
                 }
+<<<<<<< Updated upstream
                 .frame(width: geo.size.width + overhang, height: 40)
+=======
+            } label: {
+                HStack(spacing: 5) {
+                    Text(displayProjectName(path))
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                    LucideIcon("chevron-down", size: 12)
+                        .foregroundStyle(Theme.textSecondary)
+                }
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Switch project")
+            // Servers only earns a chip while something is actually
+            // listening in this project — an idle "Servers" item was
+            // dead weight in the bar (the side panel's section still
+            // offers Start server).
+            let liveServers = servers.devServers.contains { $0.cwd == path }
+            ForEach(
+                WorkspaceItem.allCases.filter {
+                    !shownPanelItems.contains($0) && ($0 != .servers || liveServers)
+                        && ($0 != .map || mapTab != nil)
+                },
+                id: \.self
+            ) { item in
+                barChip(item, path: path)
+>>>>>>> Stashed changes
             }
         }
         .frame(maxWidth: .infinity)
@@ -4924,8 +5037,13 @@ struct MainWindowView: View {
                     label: open > 0 ? "Inbox · \(open)" : "Inbox",
                     dotColor: needsYou > 0 ? Theme.dotDegraded : nil
                 ) { toggleBarDropdown(item) }
+<<<<<<< Updated upstream
             case .docs:
                 headerChip(icon: "file-text", label: "Docs") { toggleBarDropdown(item) }
+=======
+            case .map:
+                headerChip(icon: "map", label: "Map") { toggleBarDropdown(item) }
+>>>>>>> Stashed changes
             }
         }
         // The chip anchors its dropdown (and, for Servers, the server
@@ -5403,6 +5521,7 @@ struct MainWindowView: View {
         }
     }
 
+<<<<<<< Updated upstream
     /// The rows both homes share (side-panel card, bar dropdown).
     @ViewBuilder
     private func docRows(_ path: String, dismiss: Bool) -> some View {
@@ -5544,6 +5663,34 @@ struct MainWindowView: View {
         return "Global · " + (path as NSString).lastPathComponent
     }
 
+=======
+    /// The split terminal's layout, as a module card — see `DockMapView`.
+    private func subMapSection(_ path: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SubSectionHeader(
+                title: "MAP", addHelp: addHelp(.map),
+                onAdd: { addAction(.map, path: path) },
+                onMoveToBar: { moveToBar(.map) }
+            )
+            mapModule()
+        }
+    }
+
+    /// The Map module's body, the same in both of its homes.
+    @ViewBuilder
+    private func mapModule() -> some View {
+        if let tab = mapTab {
+            DockMapView(
+                store: terminals.dockMaps,
+                tabID: tab.id,
+                onFocus: { terminals.focusPane(id: $0) },
+                onToggleMaximize: { terminals.toggleMaximize(paneID: $0) },
+                onZoomOut: { terminals.zoomOut(tabID: tab.id) }
+            )
+        }
+    }
+
+>>>>>>> Stashed changes
     /// Start the project's own dev server: a terminal plus the detected
     /// dev command (plain terminal when the project declares none).
     private func startProjectDevServer(_ path: String) {
@@ -7783,7 +7930,14 @@ private struct AttentionRing: View {
 /// (as a labeled chip) or the side panel (as a section). Order here is
 /// the display order in both.
 enum WorkspaceItem: String, CaseIterable {
+<<<<<<< Updated upstream
     case branches, servers, terminals, chats, inbox, docs
+=======
+    case branches, servers, terminals, chats, tasks
+    /// Where you are in a split terminal's layout (`DockMapView`). Only
+    /// exists — in either home — while a split terminal is on screen.
+    case map
+>>>>>>> Stashed changes
 }
 
 /// A module card's header (2026-09-23 mock): caps title on the left,

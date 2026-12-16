@@ -135,8 +135,21 @@ enum MainMenu {
         splitDown.keyEquivalent = "d"
         splitDown.keyEquivalentModifierMask = [.command, .shift]
         shellMenu.addItem(splitDown)
+        // A tab in the focused pane's dock panel (TerminalDock.swift).
+        let paneTab = ClosureMenuItem("New Tab Here") {
+            TerminalSessionManager.shared.newPaneTab()
+        }
+        paneTab.keyEquivalent = "t"
+        paneTab.keyEquivalentModifierMask = [.command, .option]
+        shellMenu.addItem(paneTab)
+        let maximize = ClosureMenuItem("Maximize Pane") {
+            TerminalSessionManager.shared.toggleMaximize()
+        }
+        maximize.keyEquivalent = "\r"
+        maximize.keyEquivalentModifierMask = [.command, .shift]
+        shellMenu.addItem(maximize)
         shellMenu.addItem(.separator())
-        let closeSplit = ClosureMenuItem("Close Split") {
+        let closeSplit = ClosureMenuItem("Close Pane") {
             TerminalSessionManager.shared.closeFocusedSplit()
         }
         closeSplit.keyEquivalent = "w"

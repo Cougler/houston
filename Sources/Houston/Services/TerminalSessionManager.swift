@@ -14,22 +14,24 @@ import SwiftUI
 /// killing the claude process each time. `TerminalHostView` therefore only
 /// *adopts* a project's existing view tree as a subview.
 ///
-/// **Splits.** A project owns a list of panes arranged in an `NSSplitView`
-/// tree under `roots[path]` — splitting wraps the focused pane's view in a
-/// new split alongside a fresh pane, closing a split unwraps it. The tree is
-/// plain AppKit (frames + autoresizing), so re-parenting on selection change
-/// stays a no-op for the PTYs.
-/// One sidebar terminal for a project: an independent view tree holding a
-/// pane or an `NSSplitView` arrangement of panes. A project's first tab is
-/// its main terminal; additional tabs appear as nested "Shell N" rows under
-/// it in the sidebar, each hosting its own shell in the same directory.
+/// **Splits are a dock** (`TerminalDock.swift`): Trellis, in a transparent
+/// web layer over the terminal area, owns the layout — panels, tab bars,
+/// dividers, drags — and reports a rect for every pane; this manager frames
+/// each pane's `DockSlotView` under its hole. Panes never move between
+/// parents (slots are siblings in the tab's root, positioned by frame), so
+/// nothing a dock drag or a selection change does can touch a PTY. A
+/// terminal with ONE pane involves none of it: its slot fills the root.
+/// One sidebar terminal for a project: an independent root holding its
+/// panes' slots. A project's first tab is its main terminal; additional
+/// tabs appear as nested "Shell N" rows under it in the sidebar, each
+/// hosting its own shell in the same directory.
 @MainActor
 final class TerminalTab: Identifiable {
     nonisolated let id = UUID()
     let projectPath: String
-    /// The mountable view: the tab's pane, or its split tree.
-    let root: NSView
-    /// Panes living inside this tab (grows via ⌘D splits).
+    /// The mountable view: every pane's slot is a direct child.
+    let root: DockRootView
+    /// Panes living inside this tab (grows via splits and dock tabs).
     fileprivate(set) var panes: [TerminalPane]
     /// User-given sidebar name; nil falls back to the directory-based title.
     fileprivate(set) var customName: String?
@@ -38,8 +40,30 @@ final class TerminalTab: Identifiable {
     /// renames "houston 2" under the user.
     let number: Int
 
+<<<<<<< Updated upstream
     fileprivate init(projectPath: String, root: NSView, panes: [TerminalPane], number: Int) {
         self.number = number
+=======
+    /// Registered with the web dock (it has held 2+ panes at some point).
+    fileprivate var isDocked = false
+    /// Where the dock last said each pane goes. Empty while a lone pane
+    /// fills the root, and until the first report after a split.
+    fileprivate var placements: [UUID: DockPlacement] = [:]
+    /// A tab is being dragged — terminals hold their size until it lands.
+    fileprivate var isDragging = false
+    /// A divider is being dragged — terminals resize live.
+    fileprivate var isResizing = false
+    /// Debounced "the layout stopped moving, size the terminals" pass.
+    fileprivate var sizeSettle: DispatchWorkItem?
+    /// The pane that last held the keyboard here.
+    fileprivate weak var lastFocused: TerminalPane?
+    /// Bumped on every native focus change and sent to the dock, which
+    /// echoes it back — a focus report carrying an older one raced a
+    /// newer native change and is dropped.
+    fileprivate var focusEpoch = 0
+
+    fileprivate init(projectPath: String, root: DockRootView, panes: [TerminalPane]) {
+>>>>>>> Stashed changes
         self.projectPath = projectPath
         self.root = root
         self.panes = panes
@@ -144,6 +168,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         // surface anyway.
         let houstonOwned = [
             "super+t", "super+d", "super+shift+d", "super+k", "super+enter",
+            "super+shift+enter",
             "super+r", "super+alt+up", "super+alt+down",
             "super+physical:one", "super+physical:two", "super+physical:three",
             "super+physical:four", "super+physical:five", "super+physical:six",
@@ -191,6 +216,8 @@ final class TerminalSessionManager: NSObject, ObservableObject {
     /// own.
     func applyTerminalTheme(named name: String) {
         _controller?.setTheme(Self.resolvedTheme(named: name))
+        dockThemeName = name
+        configureDock()
     }
 
     /// The resolved theme's background as a chrome color — the full-bleed
@@ -201,7 +228,14 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         if let rgb = catalogBackgroundRGB(named: name) {
             return Color(light: rgb, dark: rgb)
         }
-        return Color(light: 0xE0E0E0, dark: 0x181818)
+        return Color(
+            light: designBackgroundRGB(dark: false), dark: designBackgroundRGB(dark: true)
+        )
+    }
+
+    /// `designTheme`'s background pair, for chrome that must match it.
+    private static func designBackgroundRGB(dark: Bool) -> UInt32 {
+        dark ? 0x181818 : 0xE0E0E0
     }
 
     /// Whether that background reads dark — chrome glyphs over it flip to
@@ -270,14 +304,38 @@ final class TerminalSessionManager: NSObject, ObservableObject {
               isDir.boolValue else {
             return nil
         }
+        let pane = makePane(projectPath)
+        let root = DockRootView()
+        let tab = TerminalTab(projectPath: projectPath, root: root, panes: [pane])
+        root.addSubview(pane.slot)
+        layoutDock(tab)
+        revealAfterBoot(pane)
+        return tab
+    }
+
+    private func makePane(_ projectPath: String) -> TerminalPane {
         let pane = TerminalPane(projectPath: projectPath, controller: controller)
         pane.view.contextMenu = terminalContextMenu(path: projectPath)
         hookExit(pane)
+<<<<<<< Updated upstream
         let root = NSView()
         fill(root, with: pane.view)
         revealAfterBoot(pane)
         let number = (tabs[projectPath]?.map(\.number).max() ?? 0) + 1
         return TerminalTab(projectPath: projectPath, root: root, panes: [pane], number: number)
+=======
+        pane.onTitleChange = { [weak self, weak pane] in
+            guard let self, let pane, let tab = self.tab(of: pane), tab.isDocked else { return }
+            self.dock?.call(
+                "setTitle", tab.id.uuidString, pane.id.uuidString, pane.displayTitle
+            )
+        }
+        pane.view.onBecameFirstResponder = { [weak self, weak pane] in
+            guard let self, let pane else { return }
+            self.paneDidTakeFocus(pane)
+        }
+        return pane
+>>>>>>> Stashed changes
     }
 
     /// The shell exiting (ctrl-D, `exit`) closes its pane — ghostty's
@@ -323,78 +381,434 @@ final class TerminalSessionManager: NSObject, ObservableObject {
 
     // MARK: - Splits
 
-    /// Splits the focused pane within its tab: a fresh shell opens beside
-    /// (`vertical`) or below it, and takes keyboard focus — Ghostty's
-    /// behaviour.
+    /// Splits the focused pane's panel: a fresh shell opens in a new panel
+    /// beside (`vertical`) or below it, and takes keyboard focus —
+    /// Ghostty's behaviour.
     func split(path: String? = nil, vertical: Bool) {
         guard let path = path ?? activeProjectPath,
               let tab = actionTab(in: path),
               let target = actionPane(in: path) else { return }
+        addPane(to: tab, anchor: target, edge: vertical ? "right" : "bottom")
+    }
 
-        let newPane = TerminalPane(projectPath: path, controller: controller)
-        newPane.view.contextMenu = terminalContextMenu(path: path)
-        hookExit(newPane)
-        tab.panes.append(newPane)
+    /// A fresh shell as a new TAB in the focused pane's panel (⌥⌘T).
+    func newPaneTab(path: String? = nil) {
+        guard let path = path ?? activeProjectPath,
+              let tab = actionTab(in: path),
+              let target = actionPane(in: path) else { return }
+        addPane(to: tab, anchor: target, edge: nil)
+    }
 
-        let targetView = target.view
-        let splitView = NSSplitView()
-        splitView.isVertical = vertical
-        splitView.dividerStyle = .thin
-        splitView.frame = targetView.frame
-        splitView.autoresizingMask = targetView.autoresizingMask
-        // Wrap the target in place: its slot (root child or split cell)
-        // becomes a two-cell split of [target, new].
-        targetView.superview?.replaceSubview(targetView, with: splitView)
-        splitView.addSubview(targetView)
-        splitView.addSubview(newPane.view)
-        newPane.view.autoresizingMask = [.width, .height]
-        newPane.view.translatesAutoresizingMaskIntoConstraints = true
+    /// Maximizes the focused pane's panel over its terminal, or restores
+    /// the layout (⇧⌘↩) — Trellis's framing.
+    func toggleMaximize(path: String? = nil) {
+        guard let path = path ?? activeProjectPath,
+              let tab = actionTab(in: path), tab.panes.count > 1,
+              let target = actionPane(in: path) else { return }
+        dock?.call("toggleFrame", tab.id.uuidString, target.id.uuidString)
+    }
 
-        revealAfterBoot(newPane)
-        // Halve once laid out — freshly added cells otherwise size unevenly.
-        DispatchQueue.main.async {
-            let span = vertical ? splitView.bounds.width : splitView.bounds.height
-            if span > 0 { splitView.setPosition(span / 2, ofDividerAt: 0) }
-            newPane.view.window?.makeFirstResponder(newPane.view)
+    /// Maximizes (or restores) one specific pane — the Map's double-click.
+    func toggleMaximize(paneID: UUID) {
+        guard let pane = pane(id: paneID), let tab = tab(of: pane),
+              tab.panes.count > 1 else { return }
+        dock?.call("toggleFrame", tab.id.uuidString, pane.id.uuidString)
+    }
+
+    /// Zooms a terminal's dock out one level: from a maximized panel to
+    /// the group holding it, and on up to the whole layout.
+    func zoomOut(tabID: UUID) {
+        dock?.call("run", tabID.uuidString, "navigation.stepOut")
+    }
+
+    /// Hands one specific pane the keyboard — the Map's click. If the
+    /// dock is zoomed elsewhere, Trellis widens the frame to show it.
+    func focusPane(id: UUID) {
+        guard let pane = pane(id: id) else { return }
+        if pane.view.window?.firstResponder === pane.view {
+            paneDidTakeFocus(pane)
+        } else {
+            Self.focusWhenMounted(pane.view)
         }
     }
 
-    /// Closes the focused split within its tab — see `closePane(_:)`.
+    /// Closes the focused pane within its tab — see `closePane(_:)`.
     func closeFocusedSplit(path: String? = nil) {
         guard let path = path ?? activeProjectPath,
               let target = actionPane(in: path) else { return }
         closePane(target)
     }
 
-    /// Closes one specific pane wherever it lives (⇧⌘W on it, or its shell
-    /// exiting), unwrapping its `NSSplitView` when only one cell remains.
-    /// A tab's last pane closing closes the tab; the project's last tab
-    /// closing ends its shell entirely.
+    /// Closes one specific pane wherever it lives (⇧⌘W on it, its tab's ✕
+    /// in the dock, or its shell exiting). A terminal's last pane closing
+    /// closes the terminal; the project's last terminal closing ends its
+    /// shell entirely.
     func closePane(_ target: TerminalPane) {
-        let path = target.projectPath
-        guard let list = tabs[path],
-              let tab = list.first(where: { candidate in
-                  candidate.panes.contains { $0 === target }
-              }) else { return }
+        guard let tab = tab(of: target) else { return }
         guard tab.panes.count > 1 else {
-            closeTab(path: path, tabID: tab.id)
+            closeTab(path: tab.projectPath, tabID: tab.id)
             return
         }
 
-        let targetView = target.view
-        if let split = targetView.superview as? NSSplitView {
-            targetView.removeFromSuperview()
-            if split.subviews.count == 1, let survivor = split.subviews.first {
-                survivor.frame = split.frame
-                survivor.autoresizingMask = split.autoresizingMask
-                split.superview?.replaceSubview(split, with: survivor)
-            }
-        }
+        dock?.call("close", tab.id.uuidString, target.id.uuidString)
         target.teardown()
         tab.panes.removeAll { $0 === target }
-        if let next = tab.panes.last {
-            DispatchQueue.main.async {
-                next.view.window?.makeFirstResponder(next.view)
+        tab.placements[target.id] = nil
+        // Back to a lone pane: it fills the root and the chrome goes away.
+        if tab.panes.count == 1 {
+            tab.placements = [:]
+            dockMaps.set(nil, for: tab.id)
+        }
+        // Pane counts aren't published state; the Map module's presence
+        // hangs on them.
+        objectWillChange.send()
+        layoutDock(tab)
+        // With panels left, the dock reports which pane inherits the
+        // keyboard; a lone survivor just takes it.
+        if tab.panes.count == 1, tab === displayedTab, let last = tab.panes.first {
+            Self.focusWhenMounted(last.view)
+        }
+    }
+
+    // MARK: - Dock
+
+    /// Every split terminal's layout as a map, for the Map module.
+    let dockMaps = DockMapStore()
+
+    /// Built on the first split, so a Houston that never splits a terminal
+    /// never pays for a web view.
+    private var dock: TerminalDock?
+    /// The terminal whose workspace the web layer is showing.
+    private var dockDisplayedID: UUID?
+    /// The native menu standing in for a Trellis panel menu.
+    private var dockMenuToken: String?
+    private lazy var dockThemeName = HoustonSettings.read().terminalTheme
+
+    private func ensureDock() -> TerminalDock? {
+        if let dock { return dock }
+        let made = TerminalDock()
+        guard made.load() else {
+            NSLog("Houston: dock chrome missing from bundle (run scripts/build-dock.sh); splits disabled")
+            return nil
+        }
+        made.onEvent = { [weak self] event in self?.handleDock(event) }
+        made.webView.passesThrough = { [weak self] point in
+            self?.dockPassesThrough(point) ?? true
+        }
+        made.webView.onAppearanceChange = { [weak self] in self?.configureDock() }
+        dock = made
+        fill(paneContainer, with: made.webView)
+        configureDock()
+        return made
+    }
+
+    /// Hands the chrome its colors. It sits on the terminal's own
+    /// background, so a catalog theme pins light/dark ink by its
+    /// luminance; the design default follows the app like the terminal.
+    private func configureDock() {
+        guard let dock else { return }
+        let catalog = Self.catalogBackgroundRGB(named: dockThemeName)
+        let appAppearance = dock.webView.effectiveAppearance
+        let dark = Self.themeBackgroundIsDark(
+            named: dockThemeName, darkAppearance: appAppearance.isDark
+        )
+        let appearance = NSAppearance(named: dark ? .darkAqua : .aqua) ?? appAppearance
+        let background = NSColor(hex: catalog ?? Self.designBackgroundRGB(dark: dark))
+        dock.call("configure", [
+            "theme": dark ? "dark" : "light",
+            "vars": [
+                "--houston-term-bg": background.css(in: appearance),
+                "--houston-ink": Theme.Dock.ink.css(in: appearance),
+                "--houston-text": Theme.Dock.text.css(in: appearance),
+                "--houston-text-muted": Theme.Dock.textMuted.css(in: appearance),
+                "--houston-accent": Theme.Dock.accent.css(in: appearance),
+            ],
+            "tokens": ["--trellis-radius": "\(Int(Theme.Dock.radius))px"],
+        ] as [String: Any])
+    }
+
+    /// Adds a pane to a terminal: in a new panel on `edge` of the anchor's
+    /// ("right" / "bottom"), or — nil — as a tab right after the anchor.
+    private func addPane(to tab: TerminalTab, anchor: TerminalPane, edge: String?) {
+        guard let dock = ensureDock() else {
+            NSSound.beep()
+            return
+        }
+        if !tab.isDocked, let first = tab.panes.first {
+            tab.isDocked = true
+            dock.call("seed", tab.id.uuidString, first.id.uuidString, first.displayTitle)
+        }
+        let pane = makePane(tab.projectPath)
+        objectWillChange.send()
+        tab.panes.append(pane)
+        tab.root.addSubview(pane.slot)
+
+        var placement = [edge == nil ? "into" : "beside": anchor.id.uuidString]
+        if let edge { placement["edge"] = edge }
+        tab.focusEpoch += 1
+        dock.call(
+            "open", tab.id.uuidString, pane.id.uuidString, pane.displayTitle,
+            placement, tab.focusEpoch
+        )
+
+        syncDockDisplay()
+        layoutDock(tab)
+        revealAfterBoot(pane)
+        tab.lastFocused = pane
+        Self.focusWhenMounted(pane.view)
+    }
+
+    /// Forgets a closing terminal's workspace.
+    private func releaseDock(_ tab: TerminalTab) {
+        tab.sizeSettle?.cancel()
+        dockMaps.set(nil, for: tab.id)
+        guard tab.isDocked else { return }
+        dock?.call("destroy", tab.id.uuidString)
+        if dockDisplayedID == tab.id { dockDisplayedID = nil }
+    }
+
+    /// Points the web layer at the displayed terminal's workspace.
+    private func syncDockDisplay() {
+        guard let dock else { return }
+        let id = displayedTab.flatMap { $0.isDocked ? $0.id : nil }
+        guard id != dockDisplayedID else { return }
+        dockDisplayedID = id
+        dock.call("display", id?.uuidString)
+    }
+
+    private func handleDock(_ event: DockEvent) {
+        switch event {
+        case let .layout(tabID, dragging, resizing, placements):
+            // A lone pane is laid out natively; its workspace's reports
+            // (it keeps one once docked) don't apply.
+            guard let tab = tab(id: tabID), tab.panes.count > 1 else { return }
+            tab.isDragging = dragging
+            tab.isResizing = resizing
+            tab.placements = placements
+            layoutDock(tab)
+        case let .closed(paneID):
+            if let pane = pane(id: paneID) { closePane(pane) }
+        case let .focus(tabID, paneID, epoch):
+            guard let tab = tab(id: tabID), tab === displayedTab, tab.panes.count > 1,
+                  epoch == tab.focusEpoch,
+                  let pane = tab.panes.first(where: { $0.id == paneID }) else { return }
+            tab.lastFocused = pane
+            if pane.view.window?.firstResponder !== pane.view {
+                Self.focusWhenMounted(pane.view)
+            }
+        case let .newTab(paneID):
+            if let pane = pane(id: paneID), let tab = tab(of: pane) {
+                addPane(to: tab, anchor: pane, edge: nil)
+            }
+        case let .split(paneID, vertical):
+            if let pane = pane(id: paneID), let tab = tab(of: pane) {
+                addPane(to: tab, anchor: pane, edge: vertical ? "right" : "bottom")
+            }
+        case let .menu(token, point, alignEnd, entries):
+            showDockMenu(token: token, at: point, alignEnd: alignEnd, entries: entries)
+        case let .map(tabID, map):
+            // Same rule as layout: a lone pane has no dock to map.
+            guard let tab = tab(id: tabID), tab.panes.count > 1 else { return }
+            dockMaps.set(map, for: tabID)
+        }
+    }
+
+    /// Frames every pane's slot: under its hole when the dock has placed
+    /// it, edge to edge when the terminal holds a single pane.
+    private func layoutDock(_ tab: TerminalTab) {
+        let docked = tab.panes.count > 1 && !tab.placements.isEmpty
+        let now = ProcessInfo.processInfo.systemUptime
+        var unsettled = false
+
+        for (index, pane) in tab.panes.enumerated() {
+            let slot = pane.slot
+            guard docked else {
+                // No layout (yet): the original pane fills; a pane just
+                // added waits, hidden, for the dock's first report.
+                let fills = index == 0
+                if fills { slot.fill(tab.root.bounds) }
+                if slot.isHidden == fills { slot.isHidden = !fills }
+                pane.isDockVisible = fills
+                continue
+            }
+            guard let placement = tab.placements[pane.id] else {
+                if !slot.isHidden { slot.isHidden = true }
+                pane.isDockVisible = false
+                continue
+            }
+            slot.place(placement.rect)
+            let shows = placement.visible && !placement.lifted
+            if slot.isHidden == shows { slot.isHidden = !shows }
+            pane.isDockVisible = shows
+
+            guard slot.terminalSize != placement.size else { continue }
+            // Resize the shell live only when the user is sizing it —
+            // a divider drag, or the window itself. Anything else that
+            // moves the layout (a tab drag's previews, Trellis's layout
+            // tween, a zoom) holds the grid until the motion stops:
+            // re-gridding every frame storms the shell with SIGWINCH.
+            let live = tab.isResizing || now - tab.root.lastResize < 0.3
+            if !slot.hasPlacedSize || (live && !tab.isDragging) {
+                slot.setTerminalSize(placement.size)
+            } else {
+                unsettled = true
+            }
+        }
+
+        if unsettled, !tab.isDragging {
+            tab.sizeSettle?.cancel()
+            let work = DispatchWorkItem { [weak self, weak tab] in
+                guard let self, let tab else { return }
+                self.settleDock(tab)
+            }
+            tab.sizeSettle = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        }
+        applySurfaceVisibility()
+    }
+
+    /// The layout has held still: give every terminal its final size.
+    private func settleDock(_ tab: TerminalTab) {
+        guard !tab.isDragging, tab.panes.count > 1 else { return }
+        for pane in tab.panes {
+            guard let placement = tab.placements[pane.id] else { continue }
+            pane.slot.setTerminalSize(placement.size)
+        }
+    }
+
+    /// Whether a point in the web layer belongs to a terminal (the click
+    /// goes to ghostty) rather than to the chrome. Slots give up a few
+    /// points of their edge: Trellis's divider grips reach that far in.
+    private func dockPassesThrough(_ point: NSPoint) -> Bool {
+        guard let tab = displayedTab, tab.panes.count > 1, !tab.placements.isEmpty
+        else { return true }
+        return tab.panes.contains { pane in
+            !pane.slot.isHidden && pane.slot.frame.insetBy(dx: 3, dy: 3).contains(point)
+        }
+    }
+
+    /// A pane took the keyboard (a click into it, a sidebar selection) —
+    /// the dock's focused panel follows.
+    private func paneDidTakeFocus(_ pane: TerminalPane) {
+        guard let tab = tab(of: pane) else { return }
+        tab.lastFocused = pane
+        guard tab.isDocked, tab.panes.count > 1 else { return }
+        tab.focusEpoch += 1
+        dock?.call("focus", tab.id.uuidString, pane.id.uuidString, tab.focusEpoch)
+    }
+
+    /// Trellis's panel menu, shown as a real NSMenu: the chrome's own
+    /// would draw inside the web layer, where clicks over a terminal pass
+    /// straight through it.
+    private func showDockMenu(
+        token: String, at point: NSPoint, alignEnd: Bool, entries: [DockMenuEntry]
+    ) {
+        guard let dock else { return }
+        dockMenuToken = token
+        let menu = dockMenu(entries)
+        let view = dock.webView
+        var origin = NSPoint(x: point.x, y: view.isFlipped ? point.y : view.bounds.height - point.y)
+        if alignEnd { origin.x -= menu.size.width }
+        // Out of the script-message callback before spinning the menu's
+        // tracking loop.
+        DispatchQueue.main.async { [weak self] in
+            menu.popUp(positioning: nil, at: origin, in: view)
+            // One more hop: a picked item's action must land first.
+            DispatchQueue.main.async { self?.finishDockMenu(nil) }
+        }
+    }
+
+    private func dockMenu(_ entries: [DockMenuEntry]) -> NSMenu {
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        for entry in entries {
+            if entry.separator {
+                menu.addItem(.separator())
+                continue
+            }
+            let item = ClosureMenuItem(entry.label) { [weak self] in
+                self?.finishDockMenu(entry.key)
+            }
+            item.isEnabled = !entry.disabled
+            item.state = entry.checked ? .on : .off
+            if !entry.items.isEmpty { item.submenu = dockMenu(entry.items) }
+            menu.addItem(item)
+        }
+        return menu
+    }
+
+    /// Reports the menu's outcome (nil: dismissed) exactly once.
+    private func finishDockMenu(_ key: String?) {
+        guard let token = dockMenuToken else { return }
+        dockMenuToken = nil
+        dock?.call("menuDone", token, key)
+    }
+
+    private func tab(id: UUID) -> TerminalTab? {
+        tabs.values.lazy.flatMap { $0 }.first { $0.id == id }
+    }
+
+    private func tab(of pane: TerminalPane) -> TerminalTab? {
+        tabs[pane.projectPath]?.first { tab in tab.panes.contains { $0 === pane } }
+    }
+
+    private func pane(id: UUID) -> TerminalPane? {
+        tabs.values.lazy.flatMap { $0 }.flatMap(\.panes).first { $0.id == id }
+    }
+
+    /// Dev hook (`HOUSTON_TEST_DOCK`, with `HOUSTON_TEST_PANE`): drives a
+    /// split, a dock tab, a maximize and the closes, logging where every
+    /// pane landed (and the map) after each — the bridge can be checked from the log without
+    /// touching the UI.
+    func runDockSmokeTest(path: String) {
+        Task { @MainActor in
+            let steps: [(String, () -> Void)] = [
+                ("split right", { self.split(path: path, vertical: true) }),
+                ("new tab", { self.newPaneTab(path: path) }),
+                ("split down", { self.split(path: path, vertical: false) }),
+                ("maximize", { self.toggleMaximize(path: path) }),
+                ("zoom out", {
+                    if let tab = self.tabs[path]?.first { self.zoomOut(tabID: tab.id) }
+                }),
+                ("close pane", { self.closeFocusedSplit(path: path) }),
+                ("close pane", { self.closeFocusedSplit(path: path) }),
+                ("close pane", { self.closeFocusedSplit(path: path) }),
+            ]
+            // Visible without taking the keyboard from whatever app the
+            // developer is in.
+            paneContainer.window?.orderFrontRegardless()
+            for (name, step) in steps {
+                try? await Task.sleep(for: .seconds(2))
+                step()
+                try? await Task.sleep(for: .seconds(2))
+                for tab in tabs[path] ?? [] {
+                    // An occluded window throttles the web layer's
+                    // frames: springs (zooms) crawl, so read those
+                    // results only when this says visible.
+                    let visible = paneContainer.window?.occlusionState.contains(.visible) == true
+                    NSLog(
+                        "Houston dock test: after %@, root %@, window %@", name,
+                        NSStringFromRect(tab.root.frame), visible ? "visible" : "occluded"
+                    )
+                    if let map = dockMaps.maps[tab.id] {
+                        NSLog(
+                            "Houston dock test:   map %d panels, framed %d, camera %@, focused %@",
+                            map.panels.count, map.framed ? 1 : 0,
+                            NSStringFromRect(map.camera),
+                            String(map.focused?.uuidString.prefix(8) ?? "-")
+                        )
+                    }
+                    for pane in tab.panes {
+                        NSLog(
+                            "Houston dock test:   pane %@ slot %@ hidden %d terminal %@ focused %d",
+                            String(pane.id.uuidString.prefix(8)),
+                            NSStringFromRect(pane.slot.frame),
+                            pane.slot.isHidden ? 1 : 0,
+                            NSStringFromSize(pane.slot.terminalSize),
+                            pane.view.window?.firstResponder === pane.view ? 1 : 0
+                        )
+                    }
+                }
             }
         }
     }
@@ -405,6 +819,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         guard var list = tabs[path],
               let index = list.firstIndex(where: { $0.id == tabID }) else { return }
         let tab = list.remove(at: index)
+        releaseDock(tab)
         tab.panes.forEach { $0.teardown() }
         tab.root.removeFromSuperview()
         if list.isEmpty {
@@ -419,6 +834,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
     func closePane(for projectPath: String) {
         guard let list = tabs[projectPath] else { return }
         for tab in list {
+            releaseDock(tab)
             tab.panes.forEach { $0.teardown() }
             tab.root.removeFromSuperview()
         }
@@ -449,26 +865,30 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         // RENDER action.
         let liveTabs = tabs.values.flatMap { $0 }
         let liveRoots = Set(liveTabs.map { ObjectIdentifier($0.root) })
+        let dockView = dock?.webView
         for sub in container.subviews
-        where !liveRoots.contains(ObjectIdentifier(sub)) {
+        where sub !== dockView && !liveRoots.contains(ObjectIdentifier(sub)) {
             sub.removeFromSuperview()
         }
         for tab in liveTabs {
             if tab.root.superview !== container {
-                fill(container, with: tab.root)
+                // Roots go in UNDER the dock's web layer, which must stay
+                // the topmost sibling.
+                fill(container, with: tab.root, below: dockView)
             }
             // Guarded write: this runs on every SwiftUI render pass.
             let hidden = tab !== selected
             if tab.root.isHidden != hidden { tab.root.isHidden = hidden }
         }
         displayedTab = selected
+        syncDockDisplay()
         applySurfaceVisibility()
         guard let tab = selected else { return }
 
         // The terminal claims focus on a tab's first display only —
         // re-grabbing on every selection yanked focus out of the sidebar the
         // instant a row was clicked, so arrow-key navigation never worked.
-        if let first = tab.panes.first, !first.hasAutoFocused {
+        if let first = focusTarget(in: tab), !first.hasAutoFocused {
             first.hasAutoFocused = true
             DispatchQueue.main.async {
                 first.view.window?.makeFirstResponder(first.view)
@@ -500,7 +920,10 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         for tab in tabs.values.flatMap({ $0 }) {
             let shown = tab === displayedTab
             for pane in tab.panes {
-                pane.view.setSurfaceVisible(shown || pane.id == gateOwnerPaneID)
+                // A dock panel's background tabs sleep like hidden
+                // terminals do.
+                let visible = shown && pane.isDockVisible
+                pane.view.setSurfaceVisible(visible || pane.id == gateOwnerPaneID)
             }
         }
     }
@@ -523,7 +946,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
            }) {
             return
         }
-        guard let pane = tab.panes.first else { return }
+        guard let pane = focusTarget(in: tab) else { return }
         pane.hasAutoFocused = true
         Self.focusWhenMounted(pane.view)
     }
@@ -584,8 +1007,20 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         down.keyEquivalent = "d"
         down.keyEquivalentModifierMask = [.command, .shift]
         menu.addItem(down)
+        let newTab = ClosureMenuItem("New Tab Here") { [weak self] in
+            self?.newPaneTab(path: path)
+        }
+        newTab.keyEquivalent = "t"
+        newTab.keyEquivalentModifierMask = [.command, .option]
+        menu.addItem(newTab)
+        let maximize = ClosureMenuItem("Maximize Pane") { [weak self] in
+            self?.toggleMaximize(path: path)
+        }
+        maximize.keyEquivalent = "\r"
+        maximize.keyEquivalentModifierMask = [.command, .shift]
+        menu.addItem(maximize)
         menu.addItem(.separator())
-        let close = ClosureMenuItem("Close Split") { [weak self] in
+        let close = ClosureMenuItem("Close Pane") { [weak self] in
             self?.closeFocusedSplit(path: path)
         }
         close.keyEquivalent = "w"
@@ -641,7 +1076,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
     }
 
     /// The pane within that tab: the one holding keyboard focus, else the
-    /// most recently created.
+    /// one that last did, else the most recently created one on show.
     private func actionPane(in path: String) -> TerminalPane? {
         guard let tab = actionTab(in: path) else { return nil }
         if let responder = paneContainer.window?.firstResponder as? NSView,
@@ -650,17 +1085,31 @@ final class TerminalSessionManager: NSObject, ObservableObject {
            }) {
             return focused
         }
-        return tab.panes.last
+        return focusTarget(in: tab)
+    }
+
+    /// The pane a tab hands the keyboard to: whichever held it last, if
+    /// the dock still shows it; else the newest showing pane.
+    private func focusTarget(in tab: TerminalTab) -> TerminalPane? {
+        if let last = tab.lastFocused, last.isDockVisible,
+           tab.panes.contains(where: { $0 === last }) {
+            return last
+        }
+        return tab.panes.last(where: \.isDockVisible) ?? tab.panes.last
     }
 
     /// Frame-based fill — the whole tree uses autoresizing, so views can move
     /// between root, split cells and the shared container without constraint
     /// surgery.
-    private func fill(_ parent: NSView, with child: NSView) {
+    private func fill(_ parent: NSView, with child: NSView, below sibling: NSView? = nil) {
         child.translatesAutoresizingMaskIntoConstraints = true
         child.frame = parent.bounds
         child.autoresizingMask = [.width, .height]
-        parent.addSubview(child)
+        if let sibling, sibling.superview === parent {
+            parent.addSubview(child, positioned: .below, relativeTo: sibling)
+        } else {
+            parent.addSubview(child)
+        }
     }
 
     /// First display of a fresh surface: keep it invisible for a beat while
