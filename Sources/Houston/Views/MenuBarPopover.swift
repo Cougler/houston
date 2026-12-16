@@ -120,16 +120,18 @@ private final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// Root of the popover (2026-09-27): a Tasks / Servers switcher on top,
-/// the chosen page under it. Tasks is the window's own `TasksMenuList`
-/// on a popover-local `TrackedStore`; Servers is the list + pages below.
+/// Root of the popover (2026-09-27): a Reminders / Servers switcher on
+/// top, the chosen page under it. Reminders is the window's own
+/// `RemindersMenuList` on a popover-local `TrackedStore` (it was a Tasks
+/// page until Tasks was removed, 2026-12-15); Servers is the list + pages
+/// below.
 /// The chosen page sticks for the app's run.
 struct MenuBarPopoverView: View {
     enum Page: String, CaseIterable {
-        case tasks = "Tasks", servers = "Servers"
+        case reminders = "Reminders", servers = "Servers"
     }
     /// Last page shown — reopening lands where the user left off.
-    @MainActor private static var lastPage: Page = .tasks
+    @MainActor private static var lastPage: Page = .reminders
 
     var onDismiss: () -> Void = {}
     var onHeightChange: (CGFloat) -> Void = { _ in }
@@ -141,7 +143,7 @@ struct MenuBarPopoverView: View {
     @State private var serversHeight: CGFloat = MenuBarServersView.initialHeight
 
     private static let switcherHeight: CGFloat = 46
-    private static let tasksHeight: CGFloat = 440
+    private static let remindersHeight: CGFloat = 440
 
     var body: some View {
         VStack(spacing: 0) {
@@ -149,8 +151,8 @@ struct MenuBarPopoverView: View {
                 .padding(.horizontal, 14)
                 .frame(height: Self.switcherHeight)
             switch page {
-            case .tasks:
-                TasksMenuList(tracked: tracked, maxHeight: Self.tasksHeight)
+            case .reminders:
+                RemindersMenuList(tracked: tracked, maxHeight: Self.remindersHeight)
                     .frame(width: MenuBarServersView.size.width)
                     .padding(.bottom, 8)
             case .servers:
@@ -181,7 +183,7 @@ struct MenuBarPopoverView: View {
 
     private var totalHeight: CGFloat {
         switch page {
-        case .tasks: Self.switcherHeight + Self.tasksHeight + 8
+        case .reminders: Self.switcherHeight + Self.remindersHeight + 8
         case .servers: Self.switcherHeight + serversHeight
         }
     }

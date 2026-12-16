@@ -180,6 +180,20 @@ enum Theme {
     static let dotActive = Color(light: 0x15803D, dark: 0x22C55E)
     /// The sidebar status dot's idle state — a quiet gray, non-signal.
     static let dotIdle = Color(light: 0xA1A1AA, dark: 0x52525B)
+    /// A branch's glyph: uncommitted changes (orange) or clean (green).
+    static let branchDirty = Color(light: 0xF79009, dark: 0xF79009)
+    static let branchClean = Color(light: 0x17B26A, dark: 0x17B26A)
+    /// The selected segment of a switch (Chat | Terminal): white on the
+    /// light track, a clearly lighter wash on the dark one.
+    static let segmentActive = Color(
+        light: NSColor.white,
+        dark: NSColor.white.withAlphaComponent(0.14)
+    )
+    /// The workspace panel's left rule: 5% ink.
+    static let moduleRail = Color(
+        light: NSColor.black.withAlphaComponent(0.05),
+        dark: NSColor.white.withAlphaComponent(0.05)
+    )
     /// The chat view's user bubble — blue (white text clears 4.5:1 in
     /// both modes — don't lighten without rechecking).
     static let chatUserFill = Color(light: 0x2563EB, dark: 0x2563EB)

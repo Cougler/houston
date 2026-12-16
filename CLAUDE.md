@@ -332,7 +332,7 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   the file when its mtime moves and the editor is clean (agents edit
   docs too). The Format menu's items are responder-chain selectors on
   `DocTextView` — enabled only while a document has focus; ⌘B/⌘K/⌘S
-  collide with sidebar/clear/tasks and the editor claims them first in
+  collide with sidebar/clear and the editor claims them first in
   `performKeyEquivalent` (views see key equivalents before the menu).
   `HOUSTON_DOC_SELFTEST=1 .build/debug/Houston` runs a headless check
   of the bridge and the key handling (`DocumentSelfTest`) — run it
@@ -583,16 +583,18 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   obligations to `Application Support/Houston/tracked.json`; `TrackedStore`
   polls it (mtime + day rollover) and its write-backs mutate the *raw* JSON
   dictionaries so fields only the skill knows survive the round trip.
-  `EventFeed` is the in-memory session feed (needs-you, finished turns, due
+  Reminders open from the titlebar's calendar-clock button (a flyout,
+  `RemindersMenuList` over a compact `TrackedPanel`) and the menubar
+  popover's Reminders page. `EventFeed` is the in-memory session feed (needs-you, finished turns, due
   reminders, commits on the watched branch — HEAD moving on the *same*
-  branch, so a branch switch isn't a "commit"). Skills / Reminders /
+  branch, so a branch switch isn't a "commit"). Skills /
   Notifications (and the server page, `ServerPanel`) share one full-height
   right sheet in `MainWindowView`: the
   sheet is ONE always-mounted overlay view sliding by offset, and pinning
   just animates a width reservation in the root HStack — re-parenting it
   between overlay and layout is what made pin/unpin jump. There is NO
   click-away scrim (2026-08-25, deliberate): sheets are swappable — clicking
-  another opener (server row, Tasks) swaps content in place, and
+  another opener (server row, Reminders) swaps content in place, and
   sidebar project/shell rows select without dismissing. `closeFloatingSheet`
   fires from: header gaps, the empty-state sky, the sidebar's dead space
   (`onEmptyClick`, a click hitting no row), and clicks INTO the terminal
@@ -1155,6 +1157,13 @@ lines):
   and polled `~/.claude/sessions/` for 30s hoping to find what it spawned.
   Owning the pty replaced all of it; `/start-mission` is now a pty write.
 - Settings shrank to `projectsDir`; the Electron-era keys have no consumer.
+
+Removed 2026-12-15: **Tasks** — the workspace module, the titlebar Tasks
+flyout and All Tasks sheet, the menubar popover's Tasks page, ⌘S "Add
+Selection to Tasks", and the onboarding slide. Unused. Reminders (the
+sheet's old second tab) stand on their own now, and the web preview's
+saved changes (`AnnotationStore`) stay, relabeled "Saved changes" /
+"Save for Later".
 
 ## What's Next
 - Verify keyboard nav (arrows, type-ahead) in the sidebar — the reason for the

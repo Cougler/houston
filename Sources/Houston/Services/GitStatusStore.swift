@@ -16,7 +16,12 @@ final class GitStatusStore: ObservableObject {
     private(set) var path: String?
     private var rowPaths: Set<String> = []
     private var timer: Timer?
-    private var scanInFlight = false
+    /// The project whose scan is running (nil = none). Per path, so a
+    /// slow scan of the project just left can't block the new one's.
+    private var scanInFlight: String?
+    /// Each project's last snapshot: a project switch shows it at once
+    /// (then the fresh scan replaces it) instead of an empty panel.
+    private var lastInfo: [String: GitInfo] = [:]
     private var rowScanInFlight = false
 
     /// Begin the poll loop (idempotent).
@@ -35,7 +40,7 @@ final class GitStatusStore: ObservableObject {
     func watch(_ newPath: String?) {
         guard newPath != path else { return }
         path = newPath
-        info = nil
+        info = newPath.flatMap { lastInfo[$0] }
         refresh()
         refreshWorktrees()
     }
@@ -49,12 +54,13 @@ final class GitStatusStore: ObservableObject {
     }
 
     func refresh() {
-        guard let path, !scanInFlight else { return }
-        scanInFlight = true
+        guard let path, scanInFlight != path else { return }
+        scanInFlight = path
         Task.detached(priority: .utility) {
             let snapshot = GitDetect.snapshot(projectPath: path)
             await MainActor.run {
-                self.scanInFlight = false
+                if self.scanInFlight == path { self.scanInFlight = nil }
+                self.lastInfo[path] = snapshot
                 // The selection may have moved while the scan ran.
                 guard self.path == path else { return }
                 if snapshot != self.info { self.info = snapshot }

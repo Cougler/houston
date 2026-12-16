@@ -140,7 +140,7 @@ private struct AnnotationsToggle: View {
     var body: some View {
         ToolbarIconButton(
             icon: "list-checks",
-            help: "Tasks",
+            help: "Saved changes",
             active: model.showAnnotations,
             badge: store.open.count
         ) {
@@ -274,7 +274,7 @@ private struct InspectorPopover: View {
                 .font(Theme.Fonts.body)
                 .controlSize(.small)
                 .disabled(!canPrompt)
-            Button("Add to Tasks") { saveToList() }
+            Button("Save for Later") { saveToList() }
                 .font(Theme.Fonts.body)
                 .controlSize(.small)
                 .disabled(!canPrompt || model.annotations == nil)
@@ -318,7 +318,7 @@ private struct AnnotationsPanel: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if store.items.isEmpty {
-                        Text("Click an element in inspect mode and “Add to Tasks” to queue up changes.")
+                        Text("Click an element in inspect mode and “Save for Later” to queue up changes.")
                             .font(Theme.Fonts.secondary)
                             .foregroundStyle(Theme.textSecondary)
                             .padding(.horizontal, 12)

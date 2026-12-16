@@ -28,12 +28,12 @@ enum SidebarSelection: Hashable {
     }
 }
 
-/// What the right sheet can show — Skills, the notification feed,
-/// Tasks (which carries Reminders as its second tab), or a dev server (by
-/// `DevServer.id`). One sheet, so the panels are exclusive by construction.
+/// What the right sheet can show — Skills, the notification feed, or a
+/// dev server (by `DevServer.id`). One sheet, so the panels are exclusive
+/// by construction. (Reminders open in the titlebar flyout.)
 enum RightPanel: Equatable {
     // No git (2026-09-29): git lives in the Branches workspace module.
-    case skills, tasks
+    case skills
     /// The server list — clicking a row pushes to that server's page.
     case servers
     case server(String)
@@ -59,13 +59,6 @@ enum RightPanel: Equatable {
 struct RenameTarget: Equatable {
     let path: String
     let tabID: UUID
-}
-
-/// The tasks sheet's two pages: the cross-project task lists and the
-/// Tracked reminders, which push from a row in the All Tasks root.
-enum TaskSheetTab: String, CaseIterable {
-    case tasks = "Tasks"
-    case reminders = "Reminders"
 }
 
 /// Houston's desktop window, laid out to the Figma design: a white sidebar
@@ -157,19 +150,12 @@ struct MainWindowView: View {
     /// The top bar's switch shows one segment per terminal (pointer on it).
     @State private var terminalsExpanded = false
     @State private var terminalsHoverTask: Task<Void, Never>?
-    /// The tasks sheet's navigation: nil shows All Tasks (the root), a path
-    /// shows that project's page nested under it (Back pops to nil).
-    @State private var taskSheetProject: String? = nil
-    /// Sidebar popovers (2026-09-22): Tasks and Servers open beside
-    /// their sidebar rows instead of in the right sheet.
-    @State private var tasksPopoverShown = false
+    /// Sidebar popovers (2026-09-22): Reminders and Servers open beside
+    /// their openers instead of in the right sheet.
+    @State private var remindersPopoverShown = false
     @State private var serversPopoverShown = false
     /// The server page pushed inside the servers popover (nil = list).
     @State private var popoverServerID: String? = nil
-    /// Which tab the tasks sheet shows — Tasks or Reminders.
-    @State private var taskSheetTab: TaskSheetTab = .tasks
-    /// Hover for the breadcrumb's "All Tasks" button in the sheet title bar.
-    @State private var crumbHovered = false
     /// The centered capsule dialog (transcript + fragment selection).
     /// Clicking a capsule anywhere opens this; the right sheet only ever
     /// shows the shelf.
@@ -190,6 +176,15 @@ struct MainWindowView: View {
         var sessionFile: String?
     }
     @State private var chatTarget: ChatTarget?
+    /// Chats recently on screen, newest first, kept mounted (hidden)
+    /// beside the current one. Only chats with a file: a new-chat page
+    /// is cheap to build and holds no transcript.
+    @State private var keptChats: [ChatTarget] = []
+    private static let keptChatLimit = 3
+
+    private func mountedChats(_ current: ChatTarget) -> [ChatTarget] {
+        keptChats.filter { $0 != current } + [current]
+    }
     /// The document open as the workspace's surface (2026-10-20) — a
     /// `.md` path from the project's `docs/` or the global folder. A
     /// third surface beside chat and terminal; opening a chat or leaving
@@ -1020,7 +1015,7 @@ struct MainWindowView: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             .modifier(railTipHover(.newTerminal))
-            // Tasks lives in the titlebar strip in both states (no rail
+            // Reminders live in the titlebar strip in both states (no rail
             // button — the expanded list has none either). Servers opens
             // the SAME flyout card the expanded row does, anchored to this
             // button through the shared "servers" anchor (2026-10-18).
@@ -1122,7 +1117,7 @@ struct MainWindowView: View {
             // bare glyphs, out of the sidebar's row stack. The bell was
             // removed 2026-09-23; EventFeed still drives the menubar dot.
             settingsMenu()
-            tasksStripButton
+            remindersStripButton
         }
         .padding(.leading, 78)
         // Centered on the traffic lights (12pt buttons, center y≈18),
@@ -1155,14 +1150,14 @@ struct MainWindowView: View {
         // app's appearance, never the terminal theme.
     }
 
-    /// Tasks in the titlebar strip (2026-09-23 — was a sidebar row):
-    /// same hover chrome as the collapse toggle, opening the tasks menu
+    /// Reminders in the titlebar strip (Tasks until 2026-12-15): same
+    /// hover chrome as the collapse toggle, opening the reminders flyout
     /// straight below the glyph.
-    private var tasksStripButton: some View {
+    private var remindersStripButton: some View {
         FooterIconButton(
-            icon: "list-checks",
-            help: "Tasks across all projects",
-            action: { tasksPopoverShown.toggle() }
+            icon: "calendar-clock",
+            help: "Reminders",
+            action: { remindersPopoverShown.toggle() }
         )
         .overlay(alignment: .topTrailing) {
             if tracked.attentionCount > 0 {
@@ -1173,7 +1168,7 @@ struct MainWindowView: View {
             }
         }
         .anchorPreference(key: SidebarFlyoutAnchorKey.self, value: .bounds) {
-            ["tasks": $0]
+            ["reminders": $0]
         }
     }
 
@@ -1400,7 +1395,7 @@ struct MainWindowView: View {
             }
         case let .chats(project):
             chatIndex.refresh(project, force: true)
-        case .servers, .server, .tasks, .capsules, .chatThread, .inboxPolicy:
+        case .servers, .server, .capsules, .chatThread, .inboxPolicy:
             break
         }
     }
@@ -1452,34 +1447,6 @@ struct MainWindowView: View {
     private func toggleRightPanelPinned() {
         withAnimation(sheetSpring) { rightPanelDocked.toggle() }
         updateSettings { $0.rightPanelDocked = rightPanelDocked }
-    }
-
-    /// Open the tasks sheet at its All Tasks root (the footer checklist),
-    /// or close it if that's already showing.
-    private func openAllTasks() {
-        if rightPanel == .tasks && taskSheetProject == nil && taskSheetTab == .tasks {
-            closeRightPanel()
-            return
-        }
-        withAnimation(sheetSpring) {
-            taskSheetProject = nil
-            taskSheetTab = .tasks
-        }
-        if rightPanel != .tasks { toggleRightPanel(.tasks) }
-    }
-
-    /// Open the tasks sheet pushed into one project's page (the terminal
-    /// header's Tasks button), or close it if that page is already showing.
-    private func openProjectTasks(_ path: String) {
-        if rightPanel == .tasks && taskSheetProject == path {
-            closeRightPanel()
-            return
-        }
-        withAnimation(sheetSpring) {
-            taskSheetProject = path
-            taskSheetTab = .tasks
-        }
-        if rightPanel != .tasks { toggleRightPanel(.tasks) }
     }
 
     /// The sheet always lives here, flush with the right edge, sliding in
@@ -1731,7 +1698,6 @@ struct MainWindowView: View {
         case .skills: "SKILLS"
         case .servers: "SERVERS"
         case .server: "SERVER"
-        case .tasks: "ALL TASKS"
         case .capsules: "CAPSULES"
         case let .chats(project): name(of: project).uppercased()
         case .chatThread: "THREAD"
@@ -1740,29 +1706,9 @@ struct MainWindowView: View {
         }
     }
 
-    /// The title bar doubles as the tasks sheet's nav: the caps title at
-    /// the All Tasks root, breadcrumbs once a project's list or the
-    /// Reminders page is pushed. Other panels keep the quiet caps title.
     @ViewBuilder
     private var rightSheetTitleView: some View {
-        if effectiveRightPanel == .tasks {
-            if taskSheetTab == .reminders {
-                taskBreadcrumbs(current: "Reminders") {
-                    withAnimation(sheetSpring) {
-                        taskSheetTab = .tasks
-                        taskSheetProject = nil
-                    }
-                }
-            } else if let path = taskSheetProject {
-                taskBreadcrumbs(current: (path as NSString).lastPathComponent) {
-                    withAnimation(sheetSpring) { taskSheetProject = nil }
-                }
-            } else {
-                capsSheetTitle(rightSheetTitle)
-            }
-        } else {
-            capsSheetTitle(rightSheetTitle)
-        }
+        capsSheetTitle(rightSheetTitle)
     }
 
     private func capsSheetTitle(_ title: String) -> some View {
@@ -1770,36 +1716,6 @@ struct MainWindowView: View {
             .font(Theme.Fonts.meta)
             .kerning(0.5)
             .foregroundStyle(Theme.heading)
-    }
-
-    /// "All Tasks › current" — the root is the button, the current page is
-    /// plain text a size up.
-    private func taskBreadcrumbs(
-        current: String, onRoot: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 5) {
-            Button(action: onRoot) {
-                Text("All Tasks")
-                    .font(Theme.Fonts.secondaryMedium)
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 8)
-                    .frame(height: 24)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .fill(crumbHovered ? Theme.rowHovered : .clear)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
-            }
-            .buttonStyle(.plain)
-            .onHover { crumbHovered = $0 }
-            .help("Back to All Tasks")
-            LucideIcon("chevron-right", size: 10)
-                .foregroundStyle(Theme.heading)
-            Text(current)
-                .font(Theme.Fonts.title)
-                .foregroundStyle(Theme.text)
-                .lineLimit(1)
-        }
     }
 
     /// Push/pop between the sheet's parent and child pages, with no
@@ -1849,28 +1765,6 @@ struct MainWindowView: View {
                     "Skills apply to a running agent session — select a "
                     + "project with one."
                 )
-            }
-        case .tasks:
-            switch taskSheetTab {
-            case .tasks:
-                // The id makes root ↔ project page a real view swap, so
-                // the push transitions run between them.
-                TasksNavigator(
-                    projectPath: taskSheetProject,
-                    trackedAttention: tracked.attentionCount,
-                    onOpenProject: { path in
-                        withAnimation(sheetSpring) { taskSheetProject = path }
-                    },
-                    onOpenReminders: {
-                        withAnimation(sheetSpring) { taskSheetTab = .reminders }
-                    }
-                )
-                .id(taskSheetProject ?? "tasks-root")
-                .transition(taskSheetProject == nil
-                    ? Self.pageParent : Self.pageChild)
-            case .reminders:
-                TrackedPanel(store: tracked)
-                    .transition(Self.pageChild)
             }
         case .servers:
             ScrollView {
@@ -2765,9 +2659,9 @@ struct MainWindowView: View {
     }
 
 
-    /// New Chat, New Terminal, Tasks, Servers — a plain list at the TOP
+    /// New Chat, New Terminal, Servers — a plain list at the TOP
     /// of the sidebar (2026-09-21 — the tile grid is gone; these read
-    /// like the table's own rows). Tasks and Servers open the right
+    /// like the table's own rows). Servers opens the right
     /// sheet; New Chat opens a project-less chat (home stands in for its
     /// path until the composer's chip sets one); New Terminal opens the
     /// home shell — the standing affordance now that an empty Terminals
@@ -2798,8 +2692,8 @@ struct MainWindowView: View {
                 help: "Open a terminal",
                 action: { runAction("new-terminal") }
             )
-            // Tasks moved into the titlebar strip beside the bell
-            // (2026-09-23) — see `tasksStripButton`.
+            // Reminders live in the titlebar strip beside the bell —
+            // see `remindersStripButton`.
             TopListRow(
                 icon: "server",
                 label: "Servers",
@@ -2911,7 +2805,7 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: - Sidebar popovers (Tasks / Servers)
+    // MARK: - Sidebar popovers (Reminders / Servers)
 
     /// The servers flyout (2026-09-22 mock): a CUSTOM card beside the
     /// sidebar's Servers row — no NSPopover, so no edge arrow. Page one
@@ -2928,8 +2822,8 @@ struct MainWindowView: View {
                 if serversPopoverShown, let anchor = anchors["servers"] {
                     serversFlyoutLayer(proxy[anchor])
                 }
-                if tasksPopoverShown, let anchor = anchors["tasks"] {
-                    tasksFlyoutLayer(proxy[anchor], in: proxy.size)
+                if remindersPopoverShown, let anchor = anchors["reminders"] {
+                    remindersFlyoutLayer(proxy[anchor], in: proxy.size)
                 }
                 if let sid = subServerFlyoutID,
                    let anchor = anchors["subserver:" + sid]
@@ -2995,12 +2889,7 @@ struct MainWindowView: View {
                         PanelControlButton(
                             icon: "plus", help: addHelp(item),
                             action: {
-                                // Tasks adds IN the dropdown (its input is
-                                // at the bottom), so it stays open; every
-                                // other add leaves for its surface.
-                                if item != .tasks {
-                                    withAnimation(Theme.quick) { barDropdown = nil }
-                                }
+                                withAnimation(Theme.quick) { barDropdown = nil }
                                 addAction(item, path: path)
                             }
                         )
@@ -3126,8 +3015,6 @@ struct MainWindowView: View {
             inboxRows(path, dismiss: true)
         case .docs:
             docRows(path, dismiss: true)
-        case .tasks:
-            ProjectTaskRows(store: AnnotationStores.store(for: path), projectPath: path)
         }
     }
 
@@ -3209,17 +3096,17 @@ struct MainWindowView: View {
         }
     }
 
-    /// The tasks flyout: same card chrome and placement grammar as the
-    /// servers flyout, wrapping the tasks navigator. The card may run to
-    /// ~80% of the window's height before its list scrolls.
-    private func tasksFlyoutLayer(
+    /// The reminders flyout: same card chrome and placement grammar as
+    /// the servers flyout. The card may run to ~80% of the window's
+    /// height before its list scrolls.
+    private func remindersFlyoutLayer(
         _ rowFrame: CGRect, in bounds: CGSize
     ) -> some View {
         ZStack(alignment: .topLeading) {
             Color.clear
                 .contentShape(Rectangle())
-                .onTapGesture { tasksPopoverShown = false }
-            tasksPopoverContent(maxHeight: bounds.height * 0.8)
+                .onTapGesture { remindersPopoverShown = false }
+            remindersPopoverContent(maxHeight: bounds.height * 0.8)
                 .background(
                     RoundedRectangle(cornerRadius: Theme.radiusFloat)
                         .fill(Theme.menuFill)
@@ -3317,13 +3204,9 @@ struct MainWindowView: View {
         }
     }
 
-    /// The tasks popover (2026-09-23): no navigator, no breadcrumbs —
-    /// one flat list of every task grouped by project. The right sheet's
-    /// tasks page keeps the full navigator.
-    private func tasksPopoverContent(maxHeight: CGFloat) -> some View {
-        // Height comes from the content (the list caps itself at the
-        // window-relative maximum); only the width is pinned here.
-        TasksMenuList(tracked: tracked, maxHeight: maxHeight)
+    /// The reminders popover: the tracked obligations, compact.
+    private func remindersPopoverContent(maxHeight: CGFloat) -> some View {
+        RemindersMenuList(tracked: tracked, maxHeight: maxHeight)
             .frame(width: 300)
     }
 
@@ -3614,15 +3497,6 @@ struct MainWindowView: View {
 
     @ViewBuilder
     private func headerActions(for path: String) -> some View {
-        // The project's tasks — the queue built from the web preview's
-        // "Add to Tasks", plus manual entries. Opens
-        // nested under All Tasks, so Back in the sheet goes up.
-        NotesHeaderButton(
-            store: AnnotationStores.store(for: path),
-            active: rightPanel == .tasks && taskSheetProject == path,
-            action: { openProjectTasks(path) }
-        )
-
         // Skills only exist inside an agent session, so the button appears
         // with the agent and leaves with it.
         if terminals.agents[path] != nil {
@@ -3855,12 +3729,23 @@ struct MainWindowView: View {
             } else {
                 VStack(spacing: 0) {
                     chatHeaderBar(chatTarget.path)
-                    ChatBrowserView(
-                        projectPath: chatTarget.path,
-                        initialSessionFile: chatTarget.sessionFile,
-                        projects: store.pinnedProjects
-                    )
-                    .id(chatTarget)
+                    // The last few chats stay built underneath, so going
+                    // back to one shows it instead of rebuilding it.
+                    ZStack {
+                        ForEach(mountedChats(chatTarget), id: \.self) { target in
+                            let active = target == chatTarget
+                            ChatBrowserView(
+                                projectPath: target.path,
+                                initialSessionFile: target.sessionFile,
+                                projects: store.pinnedProjects
+                            )
+                            .environment(\.chatIsActive, active)
+                            .opacity(active ? 1 : 0)
+                            .allowsHitTesting(active)
+                            .accessibilityHidden(!active)
+                            .zIndex(active ? 1 : 0)
+                        }
+                    }
                     // The window-wide drop's target hint, drawn over the
                     // chat area wherever the drag actually is. Not a drop
                     // target itself — the root's onDrop does the catching.
@@ -4007,7 +3892,7 @@ struct MainWindowView: View {
             }
         }
         // Servers moved out of the table (2026-09-12): they live in the
-        // top cluster now, beside Settings/Tasks/Notifications — live ones
+        // top cluster now, beside Settings/Reminders/Notifications — live ones
         // always nested under the item, stopped ones on disclosure.
         // Projects are plain rows (2026-09-20): chats no longer nest
         // beneath them — clicking a project opens its chat list in the
@@ -4114,15 +3999,28 @@ struct MainWindowView: View {
             ?? (git.path == path ? git.info?.branches : nil) ?? []
         let defaultBranch = listing?.defaultBranch
             ?? names.first { $0 == "main" || $0 == "master" }
+        // Where each branch is checked out: this folder, or a worktree.
+        var checkout: [String: String] = [:]
+        if let current { checkout[current] = path }
+        if let mainBranch = BranchPeek.branch(repo) { checkout[mainBranch] = repo }
+        for tree in git.worktrees[repo] ?? [] {
+            if let branch = tree.branch { checkout[branch] = tree.path }
+        }
+        let info = git.path == path ? git.info : nil
         return names
             .filter { $0 == current || !isOldMerged($0, in: repo) }
             .map { name in
-                BranchListItem(
+                let folder = checkout[name]
+                let count = folder == path ? (info?.changes.count ?? 0) : 0
+                return BranchListItem(
                     name: name,
                     isCurrent: current == name,
                     isDefault: defaultBranch == name,
                     merged: branchPulls.mergedBranches[repo]?[name] != nil,
-                    pulls: branchPulls.pulls(project: repo, branch: name)
+                    pulls: branchPulls.pulls(project: repo, branch: name),
+                    dirty: count > 0
+                        || folder.map { git.rowStatuses[$0]?.isDirty == true } ?? false,
+                    changes: count
                 )
             }
     }
@@ -4398,7 +4296,7 @@ struct MainWindowView: View {
     /// + project name, new chat / terminal / pin / close — over the
     /// project's server row(s), then the chat list. Project-scoped pages
     /// (a server's page) push INSIDE the panel with the sheet's push
-    /// grammar; the global drawers (Tasks, Servers) stay their own
+    /// grammar; the global drawers (Reminders, Servers) stay their own
     /// sheets, opened from the sidebar's top list.
     /// The project panel (2026-09-22 mock): folder + NAME header with
     /// one circular chevron (collapse), server PILLS under it, the
@@ -4594,8 +4492,6 @@ struct MainWindowView: View {
         case .chats: newChat(in: path)
         case .inbox: newIssue(in: path)
         case .docs: newDocument(in: DocumentStore.docsDir(for: path))
-        case .tasks:
-            NotificationCenter.default.post(name: .houstonFocusTaskInput, object: path)
         }
     }
 
@@ -4607,7 +4503,6 @@ struct MainWindowView: View {
         case .chats: "Start a new chat"
         case .inbox: "New issue on GitHub"
         case .docs: "New document"
-        case .tasks: "Add a task"
         }
     }
 
@@ -4660,10 +4555,10 @@ struct MainWindowView: View {
     /// The stack is sized to CONTENT (capped at the window) and scrolls
     /// past the cap.
     private func workspaceCard(_ path: String, maxHeight: CGFloat) -> some View {
-        let order: [WorkspaceItem] = [.branches, .servers, .chats, .inbox, .docs, .tasks]
+        let order: [WorkspaceItem] = [.branches, .servers, .chats, .inbox, .docs]
         let shown = order.filter { shownPanelItems.contains($0) }
         return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 36) {
                 ForEach(shown, id: \.self) { item in
                     moduleCard {
                         switch item {
@@ -4672,7 +4567,6 @@ struct MainWindowView: View {
                         case .chats: subChatsSection(path)
                         case .inbox: subInboxSection(path)
                         case .docs: subDocsSection(path)
-                        case .tasks: subTasksSection(path)
                         case .terminals: EmptyView()
                         }
                     }
@@ -4690,6 +4584,10 @@ struct MainWindowView: View {
         .hiddenScrollbar()
         .frame(width: Self.subSidebarWidth)
         .frame(height: min(max(workspaceContentHeight, 120), max(maxHeight, 120)))
+        // The panel's one piece of chrome: a hairline down its left edge.
+        .overlay(alignment: .leading) {
+            Rectangle().fill(Theme.moduleRail).frame(width: 1)
+        }
         .onPreferenceChange(WorkspacePanelHeightKey.self) {
             workspaceContentHeight = $0
         }
@@ -4701,13 +4599,12 @@ struct MainWindowView: View {
     private func moduleCard<Content: View>(
         @ViewBuilder _ content: () -> Content
     ) -> some View {
+        // No card (2026-12-15): modules sit on the page, set off by the
+        // panel's left rule and the space between them.
         content()
-            .padding(10)
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(ChromeGlass(
-                shape: RoundedRectangle(cornerRadius: Theme.radiusFloat),
-                flat: inTerminalView
-            ))
     }
 
     /// The top bar's layout slot: 16pt of air, the 40pt pill, a little
@@ -4782,10 +4679,6 @@ struct MainWindowView: View {
             shape: RoundedRectangle(cornerRadius: Theme.radiusFloat),
             flat: inTerminalView
         ))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-        )
     }
 
     /// The project name is a switcher: pick another project and the
@@ -4974,7 +4867,6 @@ struct MainWindowView: View {
         case .inbox:
             inbox.items(for: path).isEmpty ? "Inbox" : "Inbox · \(inbox.items(for: path).count)"
         case .docs: "Docs"
-        case .tasks: "Tasks"
         }
     }
 
@@ -5034,12 +4926,6 @@ struct MainWindowView: View {
                 ) { toggleBarDropdown(item) }
             case .docs:
                 headerChip(icon: "file-text", label: "Docs") { toggleBarDropdown(item) }
-            case .tasks:
-                let open = AnnotationStores.store(for: path).open.count
-                headerChip(
-                    icon: "list-checks",
-                    label: open > 0 ? "Tasks · \(open)" : "Tasks"
-                ) { toggleBarDropdown(item) }
             }
         }
         // The chip anchors its dropdown (and, for Servers, the server
@@ -5166,6 +5052,14 @@ struct MainWindowView: View {
     /// catalog, each run in the project's terminal.
     /// The Branches module's options (its ⋯): switch branch, new
     /// branch / worktree, worktree merge-back.
+    /// The Chats module's ⋯ menu.
+    private func popChatsOptions(_ path: String) {
+        let menu = NSMenu()
+        menu.addItem(ClosureMenuItem("New Chat") { newChat(in: path) })
+        menu.addItem(ClosureMenuItem("All Chats") { openProjectChats(path) })
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
     private func popBranchOptions(_ path: String) {
         let menu = NSMenu()
         let info = git.path == path ? git.info : nil
@@ -5201,6 +5095,13 @@ struct MainWindowView: View {
     private func popBranchActions(_ path: String, branch: String) {
         let menu = NSMenu()
         let info = git.path == path ? git.info : nil
+        // The branch's page: its history, state and actions.
+        menu.addItem(ClosureMenuItem("History") {
+            closeBarDropdown()
+            showHistory = false
+            branchHistory = BranchRef(repo: owningProject(path), name: branch)
+        })
+        menu.addItem(.separator())
         if branch != BranchPeek.branch(path) {
             menu.addItem(ClosureMenuItem("Switch to \(branch)") { switchBranch(branch, in: path) })
             menu.addItem(.separator())
@@ -5456,9 +5357,9 @@ struct MainWindowView: View {
     private func subChatsSection(_ path: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             SubSectionHeader(
-                title: "CHATS", addHelp: "Start a new chat",
-                onAdd: { newChat(in: path) },
-                onMoveToBar: { moveToBar(.chats) }
+                title: "CHATS", addHelp: "",
+                onMoveToBar: { moveToBar(.chats) },
+                onOptions: { popChatsOptions(path) }
             )
             // Ten at a time — a long-lived project has hundreds, and the
             // panel is a card that hugs its content, so an unbounded list
@@ -5641,22 +5542,6 @@ struct MainWindowView: View {
                 + (chatTarget?.path == project ? "" : " · " + displayProjectName(project))
         }
         return "Global · " + (path as NSString).lastPathComponent
-    }
-
-    /// The project's open tasks, as a module card: the same rows the bar
-    /// dropdown shows (check to complete, click to open the tasks sheet).
-    @ViewBuilder
-    private func subTasksSection(_ path: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            SubSectionHeader(
-                title: "TASKS", addHelp: "Add a task",
-                onAdd: {
-                    NotificationCenter.default.post(name: .houstonFocusTaskInput, object: path)
-                },
-                onMoveToBar: { moveToBar(.tasks) }
-            )
-            ProjectTaskRows(store: AnnotationStores.store(for: path), projectPath: path)
-        }
     }
 
     /// Start the project's own dev server: a terminal plus the detected
@@ -6129,7 +6014,7 @@ struct MainWindowView: View {
                 // left. A worktree keeps its branch's pull request status.
                 if nested {
                     PullStatusIcon(pulls: pulls)
-                        .frame(width: 18, height: 18)
+                        .frame(width: 13, height: 18)
                 }
                 Text(folderName)
                     // Regular weight at 0.85 — headers should sit in the
@@ -6595,8 +6480,11 @@ struct MainWindowView: View {
             }
             // The auto-seal sweep lives in CapsuleStore; the view's only
             // job is telling it which chat is on screen (protected).
-            .onChange(of: chatTarget) { _, target in
+            .onChange(of: chatTarget) { old, target in
                 capsuleStore.activeChatFile = target?.sessionFile
+                var kept = keptChats.filter { $0 != old && $0 != target }
+                if let old, old.sessionFile != nil { kept.insert(old, at: 0) }
+                keptChats = Array(kept.prefix(Self.keptChatLimit))
             }
             // A CLI login flow (claude /login) runs in a home-directory
             // terminal pane — same pane→select→send pattern the server
@@ -6641,23 +6529,6 @@ struct MainWindowView: View {
                 if chatTarget != nil, !shownPanelItems.contains(.branches) {
                     toggleBarDropdown(.branches)
                 }
-            }
-            // ⌘S: the highlighted text becomes a task — in the open
-            // workspace's project when there is one, else No project —
-            // and the tasks menu opens to show it landed.
-            .onReceive(
-                NotificationCenter.default.publisher(
-                    for: .houstonAddSelectionToTasks)
-            ) { _ in
-                guard let text = ChatThread.capturedSelection()?
-                    .trimmingCharacters(in: .whitespacesAndNewlines),
-                    !text.isEmpty
-                else { return }
-                let project = chatTarget?.path
-                    ?? selection?.projectPath
-                    ?? NSHomeDirectory()
-                AnnotationStores.store(for: project).add(comment: text)
-                tasksPopoverShown = true
             }
             .onReceive(
                 NotificationCenter.default.publisher(for: .houstonLaunchAgent)
@@ -7062,10 +6933,18 @@ private struct SurfaceSegment: View {
         .foregroundStyle(active || hovered ? Theme.text : Theme.textSecondary)
         .padding(.horizontal, 10)
         .frame(height: 28)
+        // The selected segment is a raised chip: a clearly lighter fill,
+        // a hairline edge and a soft shadow, so it reads at a glance.
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(active ? Theme.menuFill : hovered ? Theme.text.opacity(0.05) : .clear)
-                .shadow(color: .black.opacity(active ? 0.12 : 0), radius: 1, x: 0, y: 1)
+                .fill(active ? Theme.segmentActive : hovered ? Theme.text.opacity(0.05) : .clear)
+                .overlay {
+                    if active {
+                        RoundedRectangle(cornerRadius: 8)
+                            .strokeBorder(Theme.text.opacity(0.08), lineWidth: 1)
+                    }
+                }
+                .shadow(color: .black.opacity(active ? 0.25 : 0), radius: 2, x: 0, y: 1)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -7514,41 +7393,6 @@ struct FooterIconButton: View {
 /// The design's header buttons: 30pt tall, #F3F3F3 fill, 6pt radius —
 /// borderless unless active. Also used by the empty state's quick-open
 /// buttons.
-/// The header's Saved Changes opener — its own view because the badge
-/// count comes from the project's AnnotationStore, a nested
-/// ObservableObject the header wouldn't otherwise re-render for.
-private struct NotesHeaderButton: View {
-    @ObservedObject var store: AnnotationStore
-    let active: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                LucideIcon("list-checks", size: 12)
-                    .foregroundStyle(Theme.text.opacity(0.75))
-                Text("Tasks")
-                    .font(Theme.Fonts.bodyMedium)
-                    .foregroundStyle(Theme.text)
-                if !store.open.isEmpty {
-                    Text(String(store.open.count))
-                        .font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 4)
-                        .frame(minWidth: 14, minHeight: 14)
-                        .background(Capsule().fill(Theme.buttonActiveStroke))
-                }
-            }
-            .padding(.horizontal, 12)
-            .frame(height: 30)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .modifier(HeaderButtonChrome(active: active))
-        .help("Tasks saved from the web preview")
-    }
-}
-
 struct HeaderButtonChrome: ViewModifier {
     /// Accent fill + 2px inside border while the button's menu or panel is
     /// open.
@@ -7939,7 +7783,7 @@ private struct AttentionRing: View {
 /// (as a labeled chip) or the side panel (as a section). Order here is
 /// the display order in both.
 enum WorkspaceItem: String, CaseIterable {
-    case branches, servers, terminals, chats, inbox, docs, tasks
+    case branches, servers, terminals, chats, inbox, docs
 }
 
 /// A module card's header (2026-09-23 mock): caps title on the left,
@@ -8110,14 +7954,14 @@ private struct SubSidebarRow: View {
                 Circle().fill(Theme.dotActive).frame(width: 6, height: 6)
             }
             Text(title)
-                .font(.system(size: 13))
+                .font(.system(size: 14))
                 .foregroundStyle(muted ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: 34)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusControl)
                 .fill(selected
@@ -8151,142 +7995,6 @@ private struct ShowMoreRow: View {
         .onHover { hovered = $0 }
         .help("Show the next \(min(remaining, 10)) chats")
     }
-}
-
-/// A project's open tasks as compact workspace rows — the side panel's
-/// TASKS card and the bar's Tasks dropdown share it. Check completes
-/// the task in place; clicking the text opens the project's tasks sheet
-/// (add, edit, send live there). Observes the project's store directly,
-/// so a task checked in the sheet or added by an inspect capture shows
-/// here on the next poll.
-private struct ProjectTaskRows: View {
-    @ObservedObject var store: AnnotationStore
-    let projectPath: String
-
-    @State private var newTask = ""
-    @FocusState private var inputFocused: Bool
-
-    var body: some View {
-        Group {
-            ForEach(store.open) { task in
-                WorkspaceTaskRow(
-                    text: task.comment.isEmpty ? task.summaryText : task.comment,
-                    onDone: { store.markDone(task.id) },
-                    onEdit: { store.updateComment(task.id, comment: $0) },
-                    onDelete: { store.remove(task.id) }
-                )
-            }
-            // The add field, always at the bottom (2026-09-27: project
-            // tasks live HERE now, not in the drawer). Return adds and
-            // keeps focus for the next one; the section's "+" focuses it.
-            HStack(spacing: 8) {
-                LucideIcon("plus", size: 14)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 18, height: 18)
-                TextField("Add a task…", text: $newTask)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .focused($inputFocused)
-                    .onSubmit {
-                        let text = newTask.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !text.isEmpty else { return }
-                        store.add(comment: text)
-                        newTask = ""
-                    }
-            }
-            .padding(.horizontal, 8)
-            .frame(height: 30)
-        }
-        .onAppear { store.start() }
-        .onReceive(NotificationCenter.default.publisher(for: .houstonFocusTaskInput)) { note in
-            guard note.object as? String == projectPath else { return }
-            inputFocused = true
-        }
-    }
-}
-
-/// One task row: a check circle that completes it, the text (two lines
-/// max; click to edit in place, Return commits, Escape cancels), and a
-/// right-click menu that deletes — same 34pt pitch and hover wash as
-/// `SubSidebarRow`.
-private struct WorkspaceTaskRow: View {
-    let text: String
-    let onDone: () -> Void
-    let onEdit: (String) -> Void
-    let onDelete: () -> Void
-
-    @State private var hovered = false
-    @State private var editing = false
-    @State private var draft = ""
-    @FocusState private var editFocused: Bool
-
-    var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Button(action: onDone) {
-                LucideIcon("circle", size: 15)
-                    .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Circle())
-            }
-            .buttonStyle(.plain)
-            .help("Mark done")
-            .padding(.top, 1)
-            if editing {
-                TextField("", text: $draft, axis: .vertical)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 13))
-                    .lineLimit(1...4)
-                    .focused($editFocused)
-                    .onSubmit { commit() }
-                    .onExitCommand { editing = false }
-                    .onChange(of: editFocused) { _, focused in
-                        if !focused, editing { commit() }
-                    }
-            } else {
-                Text(text)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.text)
-                    .lineLimit(2)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .onTapGesture {
-                        draft = text
-                        editing = true
-                        editFocused = true
-                    }
-            }
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 7)
-        .frame(minHeight: 34)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
-        )
-        .onHover { hovered = $0 }
-        .contextMenu {
-            Button("Edit") {
-                draft = text
-                editing = true
-                editFocused = true
-            }
-            Button("Mark Done", action: onDone)
-            Divider()
-            Button("Delete", role: .destructive, action: onDelete)
-        }
-    }
-
-    private func commit() {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        editing = false
-        guard !trimmed.isEmpty, trimmed != text else { return }
-        onEdit(trimmed)
-    }
-}
-
-extension Notification.Name {
-    /// Focus the task input in the project's TASKS rows (object = path).
-    static let houstonFocusTaskInput = Notification.Name("houstonFocusTaskInput")
 }
 
 /// The root's image/file drop, window-wide. `validateDrop` gates on the
@@ -8774,7 +8482,7 @@ struct ServerPanel: View {
                         }
                     }
                 )
-                Text("Tasks")
+                Text("Saved changes")
                     .font(.system(size: 17, weight: .bold))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
@@ -9509,7 +9217,7 @@ private struct ActionCard: View {
     }
 }
 
-/// The Tasks card — its own view because the count comes from the
+/// The Saved changes card — its own view because the count comes from the
 /// project's AnnotationStore, a nested ObservableObject the panel wouldn't
 /// otherwise re-render for.
 private struct ChangeListCard: View {
@@ -9519,12 +9227,12 @@ private struct ChangeListCard: View {
     var body: some View {
         ActionCard(
             icon: "list-checks",
-            title: "Tasks",
+            title: "Saved changes",
             subtitle: subtitle,
             trailing: .chevron,
             action: action
         )
-        .help("Tasks saved from the web preview")
+        .help("Changes saved from the web preview")
     }
 
     private var subtitle: String {

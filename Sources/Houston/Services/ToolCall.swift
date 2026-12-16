@@ -407,3 +407,16 @@ extension ToolCall {
         outputTruncated = cut
     }
 }
+
+// Persisted with parsed transcripts (`ChatArchive`'s disk cache).
+extension ToolCall: Codable {}
+extension ToolCall.Kind: Codable {}
+extension ToolCall.Status: Codable {}
+extension ToolCall.TodoItem: Codable {}
+extension ToolCall.TodoItem.State: Codable {}
+extension ToolCall.Question: Codable {}
+extension ToolCall.Question.Option: Codable {}
+extension FileDiff: Codable {}
+extension FileDiff.Line: Codable {}
+extension FileDiff.Line.Kind: Codable {}
+extension FileDiff.Hunk: Codable {}

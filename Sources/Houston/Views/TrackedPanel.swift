@@ -8,8 +8,8 @@ import SwiftUI
 /// (done / postpone / untrack) replacing the countdown pill on hover.
 struct TrackedPanel: View {
     @ObservedObject var store: TrackedStore
-    /// The tasks menu's Reminders page: no sort/filter pills, no /track
-    /// hint — just the cards and the add affordance.
+    /// The reminders flyout / menubar page: no sort/filter pills, no
+    /// /track hint — just the cards and the add affordance.
     var compact = false
 
     enum SortKey: String, CaseIterable {
@@ -809,5 +809,31 @@ struct ControlIconButton: View {
                 }
             }
         }
+    }
+}
+
+/// The reminders flyout (titlebar) and the menubar popover's Reminders
+/// page: a caps header over the compact tracked list, at a fixed height
+/// so the card reads the same whether the list is short or long.
+struct RemindersMenuList: View {
+    @ObservedObject var tracked: TrackedStore
+    var maxHeight: CGFloat = 440
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("REMINDERS")
+                .font(.system(size: 11, weight: .semibold))
+                .kerning(0.8)
+                .foregroundStyle(Theme.heading)
+                .padding(.horizontal, 12)
+                .padding(.top, 10)
+                .padding(.bottom, 2)
+            TrackedPanel(store: tracked, compact: true)
+                .padding(.horizontal, 10)
+                .padding(.top, 4)
+                .frame(maxHeight: .infinity)
+        }
+        .padding(.bottom, 8)
+        .frame(height: maxHeight, alignment: .top)
     }
 }

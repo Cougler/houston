@@ -264,11 +264,14 @@ struct GitPlainRows: View {
                     .frame(maxHeight: .infinity, alignment: .top)
                     .padding(.top, 1)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(item.name)
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(Theme.text)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+                    HStack(spacing: 7) {
+                        Text(item.name)
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundStyle(Theme.text)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        CheckedOutDot()
+                    }
                     Text(info.moduleStatus)
                         .font(.system(size: 12))
                         .foregroundStyle(Theme.text.opacity(0.85))

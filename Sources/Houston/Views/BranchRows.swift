@@ -68,12 +68,15 @@ struct BranchSidebarRow: View {
                     PullStatusIcon(pulls: pulls, merged: merged)
                 }
             }
-            .frame(width: 18, height: 18)
+            // Glyph-wide, so it starts exactly 8pt in from the project
+            // name above it (the leading padding below).
+            .frame(width: 13, height: 18)
             Text(name)
                 .font(.system(size: 13))
                 .foregroundStyle(current ? Theme.text.opacity(0.85) : Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            if current { CheckedOutDot() }
             Spacer(minLength: 0)
             if let pull = BranchPull.lead(pulls) {
                 Text("#\(pull.number)")
@@ -101,7 +104,7 @@ struct MergedBranchesRow: View {
         HStack(spacing: 9) {
             LucideIcon(expanded ? "chevron-down" : "chevron-right", size: 11)
                 .foregroundStyle(Theme.textSecondary.opacity(0.8))
-                .frame(width: 18, height: 18)
+                .frame(width: 13, height: 18)
             Text("Merged")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(Theme.textSecondary)
@@ -367,5 +370,16 @@ private struct PullCard: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help("Open #\(pull.number) on GitHub")
+    }
+}
+
+/// Marks the branch the project folder has checked out, wherever
+/// branches are listed.
+struct CheckedOutDot: View {
+    var body: some View {
+        Circle()
+            .fill(Theme.dotActive)
+            .frame(width: 6, height: 6)
+            .help("Checked out")
     }
 }

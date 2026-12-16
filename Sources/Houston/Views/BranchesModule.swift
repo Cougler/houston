@@ -78,8 +78,9 @@ extension BranchesModuleRows {
     /// The right-hand note: the checked-out branch's working state, a
     /// pull request's number, or "Merged".
     fileprivate func detail(for item: BranchListItem) -> String {
-        if item.isCurrent {
-            return info?.isRepo == true ? (info?.moduleStatus ?? status) : status
+        if item.dirty {
+            return item.changes > 0
+                ? "\(item.changes) change\(item.changes == 1 ? "" : "s")" : "Changes"
         }
         if let pull = BranchPull.lead(item.pulls) { return "#\(pull.number)" }
         return item.merged ? "Merged" : ""
@@ -92,6 +93,10 @@ struct BranchListItem: Identifiable, Equatable {
     let isDefault: Bool
     let merged: Bool
     let pulls: [BranchPull]
+    /// Checked out somewhere with uncommitted work.
+    var dirty = false
+    /// Files changed, when known (the open project's checkout).
+    var changes = 0
     var id: String { name }
 }
 
@@ -109,11 +114,12 @@ private struct BranchListRow: View {
             BranchGlyph(item: item)
                 .frame(width: 18, height: 18)
             Text(item.name)
-                .font(.system(size: 14, weight: item.isCurrent ? .semibold : .regular))
+                .font(.system(size: 14, weight: item.isCurrent ? .semibold : .medium))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(item.isCurrent ? "Checked out" : "")
+            if item.isCurrent { CheckedOutDot() }
             Spacer(minLength: 8)
             if !detail.isEmpty {
                 Text(detail)
@@ -135,17 +141,31 @@ private struct BranchListRow: View {
     }
 }
 
-/// A branch's leading mark: a house for the default branch, else its
-/// pull request's status.
+/// A branch's leading mark: a house for the default branch, else the
+/// branch glyph (its pull request's when it has one). Orange when it has
+/// uncommitted work, green when clean, purple once merged.
 struct BranchGlyph: View {
     let item: BranchListItem
 
-    var body: some View {
-        if item.isDefault {
-            LucideIcon("house", size: 14).foregroundStyle(Theme.text)
-        } else {
-            PullStatusIcon(pulls: item.pulls, merged: item.merged)
+    private var tint: Color {
+        if item.dirty { return Theme.branchDirty }
+        if !item.isDefault, item.merged || BranchPull.lead(item.pulls)?.status == .merged {
+            return Theme.link
         }
+        return Theme.branchClean
+    }
+
+    var body: some View {
+        Group {
+            if item.isDefault {
+                LucideIcon("house", size: 14)
+            } else if let pull = BranchPull.lead(item.pulls) {
+                LucideIcon(pull.status.icon, size: 14)
+            } else {
+                LucideIcon(item.merged ? "git-merge" : "git-branch", size: 14)
+            }
+        }
+        .foregroundStyle(tint)
     }
 }
 

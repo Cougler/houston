@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// Which CLI harness wrote a session transcript.
@@ -89,6 +90,11 @@ struct ChatMessage: Identifiable {
         self.blocks = blocks
     }
 }
+
+// Persisted by the transcript disk cache.
+extension ChatMessage: Codable {}
+extension ChatMessage.Role: Codable {}
+extension ChatMessage.Block: Codable {}
 
 /// Reads the session archives both harnesses keep on disk —
 /// `~/.claude/projects/<munged-cwd>/*.jsonl` and
@@ -664,7 +670,7 @@ enum ChatArchive {
     /// once-per-turn re-read only pays for parsing when the file actually
     /// changed.
     private final class TranscriptCache: @unchecked Sendable {
-        private var values: [String: (mtime: Double, size: Int, messages: [ChatMessage])] = [:]
+        private var values: [String: (mtime: Double, size: Int, messages: [ChatMessage], parser: ClaudeTranscriptParser?)] = [:]
         private var order: [String] = []
         private let lock = NSLock()
 
@@ -676,12 +682,25 @@ enum ChatArchive {
             return hit.messages
         }
 
-        func set(_ key: String, mtime: Double, size: Int, messages: [ChatMessage]) {
+        /// The saved Claude parse and the size it covered, for resuming.
+        func parser(_ key: String) -> (size: Int, parser: ClaudeTranscriptParser)? {
             lock.lock(); defer { lock.unlock() }
-            values[key] = (mtime, size, messages)
+            guard let hit = values[key], let parser = hit.parser else { return nil }
+            return (hit.size, parser)
+        }
+
+        func set(
+            _ key: String, mtime: Double, size: Int, messages: [ChatMessage],
+            parser: ClaudeTranscriptParser? = nil
+        ) {
+            lock.lock(); defer { lock.unlock() }
+            values[key] = (mtime, size, messages, parser)
             order.removeAll { $0 == key }
             order.append(key)
-            while order.count > 8 {
+            // Room for the chats you move between across projects; the
+            // sidebar's previews no longer pass through here (they used
+            // to evict them, so a project switch re-parsed from disk).
+            while order.count > 24 {
                 values.removeValue(forKey: order.removeFirst())
             }
         }
@@ -696,20 +715,132 @@ enum ChatArchive {
         )
     }
 
-    static func transcript(_ ref: ChatSessionRef) -> [ChatMessage] {
-        let stat = fileStat(ref.filePath)
-        if let hit = transcriptCache.get(ref.filePath, mtime: stat.mtime, size: stat.size) {
+    /// `cache: false` reads without keeping the result (one-off peeks
+    /// like the sidebar's previews), so they can't push out the chats
+    /// actually being opened.
+    static func transcript(_ ref: ChatSessionRef, cache: Bool = true) -> [ChatMessage] {
+        let path = ref.filePath
+        let stat = fileStat(path)
+        // 1. This launch already parsed it, unchanged.
+        if let hit = transcriptCache.get(path, mtime: stat.mtime, size: stat.size) {
             return hit
         }
-        let parsed = switch ref.harness {
-        case .claude: claudeTranscript(path: ref.filePath)
-        case .codex: codexTranscript(path: ref.filePath)
-        case .gemini, .grok, .pi: acpTranscript(path: ref.filePath)
+        // 2. A previous launch did (the on-disk copy).
+        let saved = TranscriptDiskCache.load(path)
+        if let saved, saved.mtime == stat.mtime, saved.size == stat.size {
+            let messages = saved.parser?.result ?? saved.messages ?? []
+            if cache {
+                transcriptCache.set(
+                    path, mtime: stat.mtime, size: stat.size, messages: messages,
+                    parser: saved.parser
+                )
+            }
+            return messages
         }
-        transcriptCache.set(
-            ref.filePath, mtime: stat.mtime, size: stat.size, messages: parsed
-        )
+        // 3. Claude transcripts only grow at the tail: resume the saved
+        //    parse and read just the new lines. Anything else (a shrunk
+        //    or rewritten file, another harness) parses from the top.
+        var parser: ClaudeTranscriptParser?
+        let parsed: [ChatMessage]
+        switch ref.harness {
+        case .claude:
+            var resumed = ClaudeTranscriptParser()
+            if let base = transcriptCache.parser(path)
+                ?? saved.flatMap({ s in s.parser.map { (s.size, $0) } }),
+               base.size <= stat.size, base.parser.offset <= stat.size {
+                resumed = base.parser
+            }
+            var unterminated: [String: Any]?
+            resumed.offset = scanLines(
+                path: path, from: resumed.offset, handle: { resumed.feed($0) },
+                tail: { unterminated = $0 }
+            )
+            parser = resumed
+            if let unterminated {
+                var shown = resumed
+                shown.feed(unterminated)
+                parsed = shown.result
+            } else {
+                parsed = resumed.result
+            }
+        case .codex:
+            parsed = codexTranscript(path: path)
+        case .gemini, .grok, .pi:
+            parsed = acpTranscript(path: path)
+        }
+        if cache {
+            transcriptCache.set(
+                path, mtime: stat.mtime, size: stat.size, messages: parsed, parser: parser
+            )
+            TranscriptDiskCache.save(
+                path, entry: .init(
+                    mtime: stat.mtime, size: stat.size,
+                    messages: parser == nil ? parsed : nil, parser: parser
+                )
+            )
+        }
         return parsed
+    }
+
+    /// Parsed transcripts kept across launches in `Application Support/
+    /// Houston/transcript-cache/`, one binary plist per chat file, keyed
+    /// by a hash of its path and stamped with the mtime + size it
+    /// describes. Claude's entry is the resumable parser itself, so a
+    /// chat that grew since is read from where the last launch stopped.
+    /// The newest 120 entries are kept.
+    enum TranscriptDiskCache {
+        struct Entry: Codable {
+            let mtime: Double
+            let size: Int
+            var messages: [ChatMessage]?
+            var parser: ClaudeTranscriptParser?
+        }
+
+        private static let queue = DispatchQueue(label: "houston.transcript-cache", qos: .utility)
+        nonisolated(unsafe) private static var writes = 0
+
+        private static let dir: URL = {
+            let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent("Houston/transcript-cache", isDirectory: true)
+            try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            return url
+        }()
+
+        private static func file(for path: String) -> URL {
+            let digest = SHA256.hash(data: Data(path.utf8))
+                .prefix(16).map { String(format: "%02x", $0) }.joined()
+            return dir.appendingPathComponent(digest + ".plist")
+        }
+
+        static func load(_ path: String) -> Entry? {
+            guard let data = try? Data(contentsOf: file(for: path)) else { return nil }
+            return try? PropertyListDecoder().decode(Entry.self, from: data)
+        }
+
+        static func save(_ path: String, entry: Entry) {
+            queue.async {
+                let encoder = PropertyListEncoder()
+                encoder.outputFormat = .binary
+                guard let data = try? encoder.encode(entry) else { return }
+                try? data.write(to: file(for: path), options: .atomic)
+                writes += 1
+                if writes % 25 == 1 { prune() }
+            }
+        }
+
+        private static func prune() {
+            let fm = FileManager.default
+            guard let files = try? fm.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.contentModificationDateKey]
+            ), files.count > 120 else { return }
+            let dated = files.map { url in
+                (url, (try? url.resourceValues(forKeys: [.contentModificationDateKey])
+                    .contentModificationDate) ?? .distantPast)
+            }
+            for (url, _) in dated.sorted(by: { $0.1 > $1.1 }).dropFirst(120) {
+                try? fm.removeItem(at: url)
+            }
+        }
     }
 
     /// The cached parse if the file hasn't changed since — one stat plus a
@@ -720,18 +851,75 @@ enum ChatArchive {
         return transcriptCache.get(ref.filePath, mtime: stat.mtime, size: stat.size)
     }
 
+    /// Self-test: a parse stopped mid-file and resumed (through a disk
+    /// round trip) must equal one straight parse. nil = passed.
+    static func resumeSelfTest(path: String) -> String? {
+        guard let data = FileManager.default.contents(atPath: path), data.count > 1000 else { return nil }
+        var full = ClaudeTranscriptParser()
+        full.offset = scanLines(path: path, from: 0) { full.feed($0) }
+        let tmp = NSTemporaryDirectory() + "houston-resume-\(UUID().uuidString).jsonl"
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+        // Cut mid-line so the partial-line rule is exercised too.
+        let cut = data.count / 2
+        FileManager.default.createFile(atPath: tmp, contents: data.prefix(cut))
+        var part = ClaudeTranscriptParser()
+        part.offset = scanLines(path: tmp, from: 0) { part.feed($0) }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        guard let saved = try? encoder.encode(part),
+              var resumed = try? PropertyListDecoder().decode(ClaudeTranscriptParser.self, from: saved)
+        else { return "parser state didn't round-trip" }
+        FileManager.default.createFile(atPath: tmp, contents: data)
+        resumed.offset = scanLines(path: tmp, from: resumed.offset) { resumed.feed($0) }
+        let json = JSONEncoder()
+        json.outputFormatting = .sortedKeys
+        let a = try? json.encode(full.result), b = try? json.encode(resumed.result)
+        if a == nil || a != b {
+            let i = Array(zip(full.result, resumed.result)).firstIndex { x, y in
+                (try? json.encode(x)) != (try? json.encode(y))
+            } ?? -1
+            let fa = i >= 0 ? (try? json.encode(full.result[i])) ?? Data() : Data()
+            let fb = i >= 0 ? (try? json.encode(resumed.result[i])) ?? Data() : Data()
+            let at = zip(fa, fb).enumerated().first { $0.element.0 != $0.element.1 }?.offset ?? min(fa.count, fb.count)
+            let show: (ChatMessage?) -> String = { m in
+                m.flatMap { try? json.encode($0) }
+                    .map { String(decoding: $0.dropFirst(max(0, at - 200)).prefix(400), as: UTF8.self) } ?? "-"
+            }
+            return "resumed parse differs at \(i)/\(full.result.count)\nFULL \(show(i >= 0 ? full.result[i] : nil))\nRES  \(show(i >= 0 ? resumed.result[i] : nil))"
+        }
+        return resumed.offset == full.offset ? nil : "offsets differ"
+    }
+
     private static func claudeTranscript(path: String) -> [ChatMessage] {
+        var parser = ClaudeTranscriptParser()
+        parser.offset = scanLines(
+            path: path, from: 0, handle: { parser.feed($0) }, tail: { parser.feed($0) }
+        )
+        return parser.result
+    }
+
+    /// Claude's transcript parser as a value that can stop and resume:
+    /// the conversation so far, the calls still waiting on their
+    /// results, and how many bytes of the file it has read. A transcript
+    /// only grows at the tail, so a re-read after a turn feeds just the
+    /// new lines (`transcript`'s incremental path), and the whole state
+    /// persists to disk so a relaunch doesn't re-parse either.
+    struct ClaudeTranscriptParser: Codable {
         var messages: [ChatMessage] = []
-        // tool_use id → where its call sits, so the tool_result on a later
-        // line (a `user` line with no words of the user's) lands on it.
-        var pendingCalls: [String: (message: Int, block: Int)] = [:]
-        scanLines(path: path, maxBytes: .max) { obj in
+        /// tool_use id → [message, block] where its call sits, so the
+        /// tool_result on a later line (a `user` line with no words of
+        /// the user's) lands on it.
+        var pendingCalls: [String: [Int]] = [:]
+        /// Bytes consumed: the end of the last complete line.
+        var offset = 0
+
+        mutating func feed(_ obj: [String: Any]) {
             // Sidechains are subagent traffic; meta lines are harness
             // bookkeeping — neither is part of the conversation.
-            if obj["isSidechain"] as? Bool == true { return true }
-            if obj["isMeta"] as? Bool == true { return true }
+            if obj["isSidechain"] as? Bool == true { return }
+            if obj["isMeta"] as? Bool == true { return }
             guard let type = obj["type"] as? String,
-                  let message = obj["message"] as? [String: Any] else { return true }
+                  let message = obj["message"] as? [String: Any] else { return }
             switch type {
             case "user":
                 // Tool results: `tool_result` blocks keyed by the call's
@@ -742,15 +930,15 @@ enum ChatArchive {
                 where block["type"] as? String == "tool_result" {
                     sawResult = true
                     guard let id = block["tool_use_id"] as? String,
-                          let at = pendingCalls.removeValue(forKey: id),
-                          at.message < messages.count,
-                          at.block < messages[at.message].blocks.count,
-                          case var .tool(call) = messages[at.message].blocks[at.block]
+                          let at = pendingCalls.removeValue(forKey: id), at.count == 2,
+                          at[0] < messages.count,
+                          at[1] < messages[at[0]].blocks.count,
+                          case var .tool(call) = messages[at[0]].blocks[at[1]]
                     else { continue }
                     call.applyClaudeResult(block: block, structured: obj["toolUseResult"])
-                    messages[at.message].blocks[at.block] = .tool(call)
+                    messages[at[0]].blocks[at[1]] = .tool(call)
                 }
-                if sawResult { return true }
+                if sawResult { return }
                 // Pasted images ride the line as base64 `image` blocks
                 // beside (or instead of) the text. A paste-only message
                 // has no text at all — it used to vanish from the chat.
@@ -795,7 +983,11 @@ enum ChatArchive {
                         // the wave physics" instead of hiding the work.
                         if let text = block["thinking"] as? String,
                            !thinkingBrief(text).isEmpty {
-                            blocks.append(.tool(.thinking(text: text)))
+                            // Keyed by the line + position, not a fresh
+                            // UUID: a re-read must name it the same, or
+                            // its view rebuilds on every reload.
+                            let line = obj["uuid"] as? String ?? "m\(messages.count)"
+                            blocks.append(.tool(.thinking(id: "think:\(line):\(blocks.count)", text: text)))
                         }
                     default:
                         break
@@ -809,25 +1001,28 @@ enum ChatArchive {
                     for (offset, block) in messages[index].blocks.enumerated() {
                         if case let .tool(call) = block, call.status == .running,
                            call.kind != .think {
-                            pendingCalls[call.id] = (index, offset)
+                            pendingCalls[call.id] = [index, offset]
                         }
                     }
                 }
             default:
                 break
             }
-            return true
         }
-        // A call whose result never came (an interrupted turn) isn't
-        // running any more.
-        for (_, at) in pendingCalls
-        where at.message < messages.count && at.block < messages[at.message].blocks.count {
-            if case var .tool(call) = messages[at.message].blocks[at.block] {
-                call.status = .done
-                messages[at.message].blocks[at.block] = .tool(call)
+
+        /// The conversation as it stands. A call whose result never came
+        /// (an interrupted turn) isn't running any more.
+        var result: [ChatMessage] {
+            var out = messages
+            for at in pendingCalls.values
+            where at.count == 2 && at[0] < out.count && at[1] < out[at[0]].blocks.count {
+                if case var .tool(call) = out[at[0]].blocks[at[1]] {
+                    call.status = .done
+                    out[at[0]].blocks[at[1]] = .tool(call)
+                }
             }
+            return out
         }
-        return messages
     }
 
     /// A thinking summary reduced to one line for a chip or the working
@@ -1148,30 +1343,67 @@ enum ChatArchive {
     private static func scanLines(
         path: String, maxBytes: Int, handle: ([String: Any]) -> Bool
     ) {
-        guard let stream = InputStream(fileAtPath: path) else { return }
-        stream.open()
-        defer { stream.close() }
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 262_144)
+        guard let file = FileHandle(forReadingAtPath: path) else { return }
+        defer { try? file.close() }
+        var carry = Data()
         var consumed = 0
-        while stream.hasBytesAvailable, consumed < maxBytes {
-            let n = stream.read(&chunk, maxLength: chunk.count)
-            guard n > 0 else { break }
-            consumed += n
-            buffer.append(chunk, count: n)
-            while let newline = buffer.firstIndex(of: 0x0A) {
-                let line = buffer.subdata(in: buffer.startIndex..<newline)
-                buffer.removeSubrange(buffer.startIndex...newline)
+        while consumed < maxBytes {
+            guard let chunk = try? file.read(upToCount: 262_144), !chunk.isEmpty else { break }
+            consumed += chunk.count
+            let data = carry.isEmpty ? chunk : carry + chunk
+            // Walk the lines by index: removing each line from the front
+            // of the buffer re-copied the rest of it every time.
+            var start = data.startIndex
+            while let newline = data[start...].firstIndex(of: 0x0A) {
+                let line = data[start..<newline]
+                start = newline + 1
                 guard !line.isEmpty,
                       let obj = (try? JSONSerialization.jsonObject(with: line))
                         as? [String: Any] else { continue }
                 if !handle(obj) { return }
             }
+            carry = Data(data[start...])
         }
-        if !buffer.isEmpty,
-           let obj = (try? JSONSerialization.jsonObject(with: buffer)) as? [String: Any] {
+        if !carry.isEmpty,
+           let obj = (try? JSONSerialization.jsonObject(with: carry)) as? [String: Any] {
             _ = handle(obj)
         }
+    }
+
+    /// Complete lines from byte `offset` on; returns the offset after the
+    /// last complete line. A trailing partial line (a write in progress)
+    /// waits for the next read.
+    private static func scanLines(
+        path: String, from offset: Int, handle: ([String: Any]) -> Void,
+        tail: (([String: Any]) -> Void)? = nil
+    ) -> Int {
+        guard let file = FileHandle(forReadingAtPath: path) else { return offset }
+        defer { try? file.close() }
+        guard (try? file.seek(toOffset: UInt64(offset))) != nil else { return offset }
+        var consumed = offset
+        var carry = Data()
+        while true {
+            guard let chunk = try? file.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
+            let data = carry.isEmpty ? chunk : carry + chunk
+            var start = data.startIndex
+            while let newline = data[start...].firstIndex(of: 0x0A) {
+                let line = data[start..<newline]
+                consumed += newline - start + 1
+                start = newline + 1
+                if !line.isEmpty,
+                   let obj = (try? JSONSerialization.jsonObject(with: line)) as? [String: Any] {
+                    handle(obj)
+                }
+            }
+            carry = Data(data[start...])
+        }
+        // A last line with no newline yet: shown, but not consumed, so a
+        // later read sees it again whole.
+        if let tail, !carry.isEmpty,
+           let obj = (try? JSONSerialization.jsonObject(with: carry)) as? [String: Any] {
+            tail(obj)
+        }
+        return consumed
     }
 
     private static func contentBlocks(_ message: [String: Any]) -> [[String: Any]] {
@@ -1673,6 +1905,7 @@ final class ChatIndexStore: ObservableObject {
                 }
                 if skip { continue }
                 let refs = ChatArchive.sessions(for: path)
+                ChatIndexStore.warmLatest(refs)
                 await MainActor.run {
                     let store = ChatIndexStore.shared
                     store.inFlight.remove(path)
@@ -1723,7 +1956,7 @@ final class ChatIndexStore: ObservableObject {
         /// The last message's first run of real text, flattened to one
         /// line — what the conversation most recently said.
         nonisolated private static func extract(_ ref: ChatSessionRef) -> String {
-            for message in ChatArchive.transcript(ref).reversed() {
+            for message in ChatArchive.transcript(ref, cache: false).reversed() {
                 for block in message.blocks {
                     guard case let .text(text) = block else { continue }
                     let flat = text
@@ -1736,6 +1969,14 @@ final class ChatIndexStore: ObservableObject {
         }
     }
 
+    /// Parse a project's most recent chat ahead of time (it's the one a
+    /// project click opens), so switching projects renders from cache.
+    /// Off-main; a no-op when the cache already holds it unchanged.
+    nonisolated static func warmLatest(_ refs: [ChatSessionRef]) {
+        guard let latest = refs.max(by: { $0.modified < $1.modified }) else { return }
+        _ = ChatArchive.transcript(latest)
+    }
+
     /// Indexing reads thousands of rollout heads on first run — refreshes
     /// are throttled per project unless forced.
     func refresh(_ projectPath: String, force: Bool = false) {
@@ -1745,6 +1986,7 @@ final class ChatIndexStore: ObservableObject {
         inFlight.insert(projectPath)
         Task.detached(priority: .utility) {
             let refs = ChatArchive.sessions(for: projectPath)
+            ChatIndexStore.warmLatest(refs)
             await MainActor.run {
                 let store = ChatIndexStore.shared
                 store.inFlight.remove(projectPath)

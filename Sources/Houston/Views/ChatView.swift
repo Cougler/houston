@@ -301,6 +301,20 @@ struct ChatModelChoice: Hashable {
 /// transcript — the same history the terminal shows, in chat form.
 /// Sends run through `ChatSessionHub`: a persistent agent process per open
 /// chat, streaming into the view — no terminal, no polling.
+/// False on a chat kept mounted but not on screen (MainWindowView keeps
+/// the last few chats alive so switching back is instant): it must not
+/// take focus, drops, pastes or menu commands meant for the visible one.
+private struct ChatIsActiveKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    var chatIsActive: Bool {
+        get { self[ChatIsActiveKey.self] }
+        set { self[ChatIsActiveKey.self] = newValue }
+    }
+}
+
 struct ChatBrowserView: View {
     let projectPath: String
     /// Jump straight into this transcript (a sidebar chat row); nil opens
@@ -314,13 +328,18 @@ struct ChatBrowserView: View {
     @ObservedObject private var titler = ChatTitler.shared
     @ObservedObject private var hub = ChatSessionHub.shared
     @ObservedObject private var meta = ChatMetaStore.shared
+    @Environment(\.chatIsActive) private var isActive
     @State private var selected: ChatSessionRef?
     @State private var messages: [ChatMessage]?
     @State private var loadToken = 0
     /// Entrance for the empty state's greeting and composer.
     @State private var skyRevealed = false
     /// Messages rendered at the transcript's tail; "Show earlier" raises it.
-    @State private var historyShown = 150
+    /// Messages built on open. The page opens at the bottom, so 40 fills
+    /// any window; "Show earlier messages" adds more. (150 eagerly built
+    /// views, each re-parsing its markdown, was the lag on reopening a
+    /// chat.)
+    @State private var historyShown = 40
     /// Bumped on every send so the transcript scrolls the new bubble into view.
     @State private var sendScrollTick = 0
     /// The earliest rollover segment currently expanded into the
@@ -412,7 +431,7 @@ struct ChatBrowserView: View {
         // The file is part of the identity so retargeting (another sidebar
         // row, a run finishing in a fresh file) reloads into it.
         .task(id: projectPath + "|" + (initialSessionFile ?? "")) {
-            historyShown = 150
+            historyShown = 40
             chainEarliest = nil
             // A fresh chat always opens following its tail — the latch
             // must not carry over from a chat the user had scrolled up in.
@@ -442,12 +461,30 @@ struct ChatBrowserView: View {
             // terminal pane.
             hub.prewarm(selected, project: activeProject)
         }
+        // A kept chat coming back on screen: pick up anything written
+        // while it was hidden (the parse resumes from where it stopped,
+        // so this reads only the new lines).
+        .onChange(of: isActive) { _, active in
+            if active {
+                installContextMonitor()
+                guard let selected else { return }
+                if let session = hub.sessions[selected.filePath],
+                   session.phase == .settling {
+                    reloadThenClear(selected, session)
+                } else {
+                    reload(selected)
+                }
+                hub.prewarm(selected, project: activeProject)
+            } else {
+                removeContextMonitor()
+            }
+        }
     }
 
     private func open(_ ref: ChatSessionRef) {
         selected = ref
         messages = ChatArchive.cachedTranscript(ref)
-        historyShown = 150
+        historyShown = 40
         chainEarliest = nil
         stickToBottom = true
         reload(ref)
@@ -771,7 +808,7 @@ struct ChatBrowserView: View {
                     }
                     .onAppear {
                         transcriptFrame = geo.frame(in: .global)
-                        installContextMonitor()
+                        if isActive { installContextMonitor() }
                     }
                     .onChange(of: geo.size) { _, _ in
                         transcriptFrame = geo.frame(in: .global)
@@ -791,6 +828,7 @@ struct ChatBrowserView: View {
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonAskSelection)
         ) { _ in
+            guard isActive else { return }
             // A terminal pane's selection is the window's to thread
             // (`.houstonOpenTerminalThread`), not this transcript's.
             if NSApp.keyWindow?.firstResponder is HoustonTerminalView { return }
@@ -2486,6 +2524,7 @@ enum ComposerDraftStore {
 }
 
 private struct ChatComposer: View {
+    @Environment(\.chatIsActive) private var isActive
     let placeholder: String
     /// Menu selection before the user touches it — the session's harness.
     let initialModel: ChatModelChoice
@@ -2768,6 +2807,11 @@ private struct ChatComposer: View {
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonFocusComposer)
         ) { _ in focusInput() }
+        .onChange(of: isActive) { _, active in
+            guard active else { return }
+            focusInput()
+            drainPendingDrops()
+        }
         .onReceive(
             NotificationCenter.default.publisher(for: NSWindow.didBecomeKeyNotification)
         ) { note in
@@ -2795,7 +2839,7 @@ private struct ChatComposer: View {
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonComposerInsert)
         ) { note in
-            guard let text = note.object as? String else { return }
+            guard isActive, let text = note.object as? String else { return }
             stageText(text)
         }
         // Drop results resolved off-main come back here (the provider
@@ -2803,6 +2847,7 @@ private struct ChatComposer: View {
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonComposerStageDrop)
         ) { note in
+            guard isActive else { return }
             if note.userInfo?["path"] != nil {
                 drainPendingDrops()
             } else if let text = note.userInfo?["text"] as? String {
@@ -2818,7 +2863,7 @@ private struct ChatComposer: View {
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonComposerAttachCapsule)
         ) { note in
-            guard let capsule = note.object as? ChatCapsule,
+            guard isActive, let capsule = note.object as? ChatCapsule,
                   !stagedCapsules.contains(where: { $0.id == capsule.id })
             else { return }
             stagedCapsules.append(capsule)
@@ -3409,6 +3454,7 @@ private struct ChatComposer: View {
     /// dropped. `inputFocused` reads the REAL focus, so a retry is a
     /// no-op once it took.
     private func focusInput() {
+        guard isActive else { return }
         inputFocused = true
         for delay in [0.1, 0.3] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
@@ -3645,6 +3691,7 @@ private struct ChatComposer: View {
     }
 
     private func drainPendingDrops() {
+        guard isActive else { return }
         let paths = PendingComposerDrops.paths
         guard !paths.isEmpty else { return }
         PendingComposerDrops.paths = []
@@ -4644,7 +4691,7 @@ struct MarkdownBlockView: View {
     }
 
     var body: some View {
-        let parts = Self.parse(text)
+        let parts = ChatRenderCache.parts(text)
         VStack(alignment: .leading, spacing: 4) {
             // Keyed by POSITION, same as the message's block pieces: a
             // content id rebuilt the streaming tail paragraph on every
@@ -4794,9 +4841,11 @@ struct MarkdownBlockView: View {
     private func styled(
         _ body: String, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat = 0
     ) -> some View {
-        Text(Self.selectionStable(
-            Self.inline(body, onAccent: accent), size: size, weight: weight, spacing: spacing
-        ))
+        Text(ChatRenderCache.styled(body, size: size, weight: weight, spacing: spacing, accent: accent) {
+            Self.selectionStable(
+                Self.inline(body, onAccent: accent), size: size, weight: weight, spacing: spacing
+            )
+        })
             .font(.system(size: size, weight: weight))
             .lineSpacing(spacing)
             .foregroundStyle(color)
@@ -5337,6 +5386,21 @@ enum ChatRenderSelfTest {
             "Update a.swift, b.swift, c and 1 more")
         try? FileManager.default.removeItem(atPath: repo)
 
+        // Incremental transcript reads on real Claude transcripts.
+        let projects = NSHomeDirectory() + "/.claude/projects"
+        let samples = ((try? FileManager.default.subpathsOfDirectory(atPath: projects)) ?? [])
+            .filter { $0.hasSuffix(".jsonl") && !$0.contains("/subagents/") }
+            .map { projects + "/" + $0 }
+            .sorted {
+                ((try? FileManager.default.attributesOfItem(atPath: $0)[.size] as? Int) ?? 0)
+                    > ((try? FileManager.default.attributesOfItem(atPath: $1)[.size] as? Int) ?? 0)
+            }
+            .prefix(4)
+        for sample in samples {
+            expect("resumed parse matches full: \((sample as NSString).lastPathComponent)",
+                ChatArchive.resumeSelfTest(path: sample) ?? "ok", "ok")
+        }
+
         print(failures == 0 ? "all chat render checks passed" : "\(failures) chat render check(s) failed")
         return failures == 0 ? 0 : 1
     }
@@ -5386,5 +5450,38 @@ enum ComposerPaste {
               let saved = ComposerDropLoader.save(data)
         else { return nil }
         return [saved]
+    }
+}
+
+/// Memoized chat rendering: markdown parts and finished attributed text
+/// by content. A message's markdown used to be re-parsed (regex URL
+/// promotion + AttributedString markdown) on every body pass and on
+/// every reopen; now a reopened chat reuses what it built last time.
+/// Bounded: dropped wholesale past the cap (streaming flushes add an
+/// entry per flush).
+@MainActor
+enum ChatRenderCache {
+    private static var partsByText: [String: [MarkdownBlockView.Part]] = [:]
+    private static var styledByKey: [String: AttributedString] = [:]
+    private static let cap = 4000
+
+    static func parts(_ text: String) -> [MarkdownBlockView.Part] {
+        if let hit = partsByText[text] { return hit }
+        let parsed = MarkdownBlockView.parse(text)
+        if partsByText.count >= cap { partsByText.removeAll(keepingCapacity: true) }
+        partsByText[text] = parsed
+        return parsed
+    }
+
+    static func styled(
+        _ text: String, size: CGFloat, weight: Font.Weight, spacing: CGFloat, accent: Bool,
+        make: () -> AttributedString
+    ) -> AttributedString {
+        let key = "\(size)|\(weight == .semibold ? 1 : 0)|\(spacing)|\(accent ? 1 : 0)|" + text
+        if let hit = styledByKey[key] { return hit }
+        let made = make()
+        if styledByKey.count >= cap { styledByKey.removeAll(keepingCapacity: true) }
+        styledByKey[key] = made
+        return made
     }
 }

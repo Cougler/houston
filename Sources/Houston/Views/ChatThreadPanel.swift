@@ -300,10 +300,6 @@ extension Notification.Name {
     /// Edit ▸ Ask About Selection (⇧⌘A): thread the current text
     /// selection. The open transcript's view resolves and validates it.
     static let houstonAskSelection = Notification.Name("houstonAskSelection")
-    /// Edit ▸ Add Selection to Tasks (⌘S): save the current text
-    /// selection as a task and open the tasks menu.
-    static let houstonAddSelectionToTasks =
-        Notification.Name("houstonAddSelectionToTasks")
 }
 
 /// The right-sheet thread view: the quoted anchor on top, that anchor's

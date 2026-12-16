@@ -129,21 +129,6 @@ final class AnnotationStore: ObservableObject {
         }
     }
 
-    /// Move one task to another project's list — the raw dict travels
-    /// verbatim, so fields this build doesn't know survive the hop.
-    func move(_ id: String, to target: AnnotationStore) {
-        guard target.projectPath != projectPath else { return }
-        var moved: [String: Any]?
-        mutateRaw { dicts in
-            if let index = dicts.firstIndex(
-                where: { $0["id"] as? String == id }) {
-                moved = dicts.remove(at: index)
-            }
-        }
-        guard let moved else { return }
-        target.mutateRaw { $0.append(moved) }
-    }
-
     private func setFlag(_ id: String, key: String, to value: Bool) {
         mutateRaw { dicts in
             for index in dicts.indices where dicts[index]["id"] as? String == id {
@@ -228,27 +213,5 @@ enum AnnotationStores {
         store.start()
         cache[projectPath] = store
         return store
-    }
-
-    /// Every project with a saved task file on disk — the All Tasks sheet's
-    /// data. Each file records its `projectPath`, so the scan needs no
-    /// filename reverse-engineering.
-    static func allStores() -> [AnnotationStore] {
-        let dir = ("~/Library/Application Support/Houston/annotations" as String)
-            .expandingTildePath
-        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
-        for file in files where file.hasSuffix(".json") {
-            let url = URL(fileURLWithPath: dir).appendingPathComponent(file)
-            guard let data = try? Data(contentsOf: url),
-                  let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-                  let path = obj["projectPath"] as? String else { continue }
-            _ = store(for: path)
-        }
-        return cache.values.sorted {
-            ($0.projectPath as NSString).lastPathComponent
-                .localizedCaseInsensitiveCompare(
-                    ($1.projectPath as NSString).lastPathComponent
-                ) == .orderedAscending
-        }
     }
 }

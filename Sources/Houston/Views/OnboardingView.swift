@@ -328,14 +328,13 @@ private struct OnbQuiet: View {
 // MARK: - Steps
 
 private enum OnboardingStep: CaseIterable {
-    case connect, projects, threads, tasks, share, live
+    case connect, projects, threads, share, live
 
     var title: String {
         switch self {
         case .connect: "Connect Your AI"
         case .projects: "Projects"
         case .threads: "Threads"
-        case .tasks: "Quick Tasks"
         case .share: "Sharing"
         case .live: "Live URL"
         }
@@ -355,9 +354,6 @@ private enum OnboardingStep: CaseIterable {
             "Select any part of a reply and right-click to ask about just "
                 + "that. The quote stays highlighted with its reply count, and "
                 + "the thread opens beside the chat while the conversation stays put."
-        case .tasks:
-            "Highlight any text and press \u{2318}S to save it as a task. It "
-                + "lands under the open project, and the tasks menu opens to show it."
         case .share:
             "A running dev server is reachable from any device on your Wi-Fi "
                 + "at project.local, with a QR code for phones."
@@ -381,7 +377,6 @@ private struct OnboardingStage: View {
             case .connect: ConnectAIStep(onLeaveForSignIn: onDismiss)
             case .projects: ProjectsVignette()
             case .threads: ThreadVignette()
-            case .tasks: QuickTaskVignette()
             case .share: ShareVignette()
             case .live: LiveURLVignette()
             }
@@ -911,7 +906,7 @@ private struct ProjectsVignette: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    /// The pill over every workspace: project ▾, the branch chip, Tasks.
+    /// The pill over every workspace: project ▾, the branch chip, Docs.
     private var topBar: some View {
         HStack(spacing: 12) {
             HStack(spacing: 5) {
@@ -925,8 +920,8 @@ private struct ProjectsVignette: View {
             }
             .foregroundStyle(Theme.textSecondary)
             HStack(spacing: 5) {
-                LucideIcon("list-checks", size: 12)
-                Text("Tasks").font(.system(size: 12))
+                LucideIcon("file-text", size: 12)
+                Text("Docs").font(.system(size: 12))
             }
             .foregroundStyle(Theme.textSecondary)
         }
@@ -1375,173 +1370,6 @@ private struct ThreadVignette: View {
 }
 
 // MARK: - Quick tasks
-
-/// A reply with a follow-up buried in it: select the run → ⌘S → the
-/// tasks menu drops from the titlebar with the run as its newest task.
-/// Plays on its own (the pointer selects, the keys press); the keys jump
-/// ahead.
-private struct QuickTaskVignette: View {
-    /// 0 idle · 1 selection, keys waiting · 2 saved, tasks menu open.
-    @State private var phase = 0
-    @State private var aim: String?
-    @State private var clicks = 0
-
-    private let before = "Auth is wired and the suite passes. One follow-up: "
-    private let quote = "move the rate limiter into middleware before launch"
-    private let after = ", it's still per-route."
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            // The titlebar strip: the tasks glyph the menu hangs off.
-            HStack {
-                Spacer(minLength: 0)
-                Mini.control("list-checks")
-            }
-            .padding(.horizontal, 14)
-            .frame(height: 40)
-            .background(Mini.bar)
-            .overlay(alignment: .bottom) { Rectangle().fill(Theme.borderSidebar).frame(height: 1) }
-
-            VStack(alignment: .leading, spacing: 14) {
-                Mini.caps("CLAUDE")
-                Text(reply)
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.text)
-                    .lineSpacing(3)
-                    .frame(maxWidth: 400, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .demoTarget("run")
-                    .onTapGesture { if phase == 0 { advance() } }
-                Text("Want me to open a branch for the middleware change?")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.text)
-                    .lineSpacing(3)
-                    .frame(maxWidth: 400, alignment: .leading)
-                Spacer(minLength: 0)
-                keys.frame(maxWidth: 400)
-            }
-            .padding(22)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        }
-        .background(Mini.page)
-        .overlay(alignment: .topTrailing) {
-            if phase == 2 {
-                tasksMenu
-                    .frame(width: 290)
-                    .padding(.top, 36)
-                    .padding(.trailing, 10)
-                    .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topTrailing)))
-            }
-        }
-        .demoCursor(aim, clicks: clicks)
-        .task {
-            // The pointer selects the run; ⌘S and the menu happen on
-            // their own (keys, not clicks).
-            await runDemo(
-                phase: { phase },
-                beat: { p in
-                    switch p {
-                    case 0: (1.0, ["run"])
-                    case 1: (1.1, [])
-                    default: (3.2, [])
-                    }
-                },
-                aim: { aim = $0 },
-                click: { clicks += 1 },
-                advance: advance
-            )
-        }
-    }
-
-    /// The reply with the selection wash on the quoted run (phase 1+).
-    private var reply: AttributedString {
-        var out = AttributedString(before)
-        var run = AttributedString(quote)
-        if phase >= 1 { run.backgroundColor = Mini.selection }
-        out += run
-        out += AttributedString(after)
-        return out
-    }
-
-    /// ⌘ S keycaps: quiet until there's a selection, ringed while they're
-    /// the next click, pressed once the task is saved.
-    private var keys: some View {
-        HStack(spacing: 6) {
-            keycap("\u{2318}")
-            keycap("S")
-            Text(phase == 2 ? "Saved to Tasks" : "Add selection to Tasks")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.leading, 4)
-        }
-        .opacity(phase == 0 ? 0.45 : 1)
-        .contentShape(Rectangle())
-        .onTapGesture { if phase == 1 { advance() } }
-    }
-
-    private func keycap(_ glyph: String) -> some View {
-        Text(glyph)
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(phase == 2 ? .white : Theme.text)
-            .frame(width: 28, height: 28)
-            .background(RoundedRectangle(cornerRadius: 7).fill(phase == 2 ? Theme.link : Mini.bar))
-            .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(Theme.borderSidebar, lineWidth: 1))
-            .shadow(color: Color.black.opacity(phase == 2 ? 0 : 0.12), radius: 0, x: 0, y: 2)
-            .scaleEffect(phase == 2 ? 0.94 : 1)
-    }
-
-    /// The titlebar tasks menu, as the app draws it: caps header, the
-    /// project's group, the new task on top with a fading accent wash.
-    private var tasksMenu: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Mini.caps("TASKS").padding(.horizontal, 4)
-            Text("HIERARCH")
-                .font(.system(size: 10.5, weight: .semibold))
-                .kerning(0.6)
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 4)
-                .padding(.top, 4)
-            taskRow(quote, fresh: true)
-            taskRow("Fix the flaky webhook retry test", fresh: false)
-        }
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Theme.menuFill)
-                .shadow(color: Color.black.opacity(0.25), radius: 14, x: 0, y: 6)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.borderSidebar, lineWidth: 1))
-    }
-
-    private func taskRow(_ text: String, fresh: Bool) -> some View {
-        HStack(alignment: .top, spacing: 8) {
-            LucideIcon("circle", size: 13)
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.top, 1)
-            Text(text)
-                .font(.system(size: 12.5))
-                .foregroundStyle(Theme.text)
-                .fixedSize(horizontal: false, vertical: true)
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(fresh ? Theme.link.opacity(0.1) : Mini.page)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .strokeBorder(fresh ? Theme.link.opacity(0.5) : Theme.borderSidebar, lineWidth: 1)
-        )
-    }
-
-    private func advance() {
-        withAnimation(.spring(duration: 0.45, bounce: 0.12)) {
-            phase = (phase + 1) % 3
-        }
-    }
-}
 
 // MARK: - Sharing
 
