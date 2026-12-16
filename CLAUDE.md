@@ -56,78 +56,16 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
 - `TerminalSessionManager` / `TerminalPaneView` — panes and the libghostty
   surfaces. A project owns a list of `TerminalTab`s (`tabs[path]`): the
   first is its main terminal, extras appear as nested "name · N" sidebar
-  rows (`SidebarSelection.shell`), each tab owning its own root view.
-  Every pane lives in a `DockSlotView` that is a direct child of its
-  tab's root — frames only, no constraints, and panes never change
-  parents, so neither a selection change nor a dock drag can touch a
-  PTY. Split / tab commands resolve their target via first responder,
-  then the tab's last-focused pane (`actionPane`); right-click focuses
-  the clicked pane first (`HoustonTerminalView`), which is what makes
-  the terminal context menu act on the pane under the cursor. Ghostty's
-  view never consults `NSView.menu` — the context menu needs that
-  subclass.
-- **Splits are Trellis (`TerminalDock.swift` + `web/dock`, 2026-09-30).**
-  The real library (`@danfessler/trellis`, framework-free core — no
-  React), not a port: a transparent `DockWebView` laid over the terminal
-  area draws the panels, tab bars, dividers and drag previews, every
-  view's content is an empty HOLE, and the native terminal sits under it.
-  Trellis owns the layout, Houston owns the panes (view id = pane UUID);
-  `web/dock/main.js` reports each hole's rect and the manager frames the
-  pane's slot (`layoutDock`). One page hosts a workspace per sidebar
-  terminal. Rules that were each a bug or a deliberate call:
-  - **A lone pane involves none of it** — its slot fills the root, the
-    web view isn't even created until the first split (`ensureDock`).
-  - **The web view is above the terminals and gives the pointer back**
-    (`hitTest` → nil over a slot; `mouseMoved` dropped there too, since
-    tracking areas ignore hitTest). It refuses first responder, so a
-    press on a tab or divider never pulls typing out of the shell; the
-    page reports which pane should hold the keyboard instead (`focus`).
-    It must `unregisterDraggedTypes()` or it swallows file drops meant
-    for the terminal.
-  - **Focus reports carry an epoch.** A click on the panel "+" posted a
-    stale "focus the old tab" that raced the native open and snapped
-    the new tab back to the old one. Native bumps `focusEpoch` on every
-    focus change it makes; an older report is dropped.
-  - **Terminals resize live only for a divider drag or a window resize.**
-    Anything else that moves the layout (tab drag previews, Trellis's
-    460ms tween, maximize zoom) moves/crops the slot and sizes the
-    terminal once the motion stops (`settleDock`) — re-gridding per frame
-    storms the shell with SIGWINCH.
-  - **Measuring runs in frame-counted bursts**, not on a clock: WebKit
-    suspends rAF while the window is hidden, and a timed burst expired
-    before an animation parked there ever played.
-  - **Floating panels and Hide are off** (`floating: false`, filtered
-    from the panel menu): a float's hole would show docked chrome painted
-    over its own terminal, and nothing restores a hidden panel. A lifted
-    (dragged) panel draws as an opaque card and its pane hides.
-  - **Panel menus are native NSMenus** (`renderMenu`) — a DOM menu over a
-    terminal would have its clicks passed through to the shell.
-  - Shortcuts: ⌥⌘D / ⇧⌘D split, ⌥⌘T tab in the panel, ⇧⌘↩ maximize,
-    ⇧⌘W close pane.
-  - **The Map module** (`WorkspaceItem.map`, `DockMapView`) shows where
-    you are in the nested layout: every panel in Trellis's WORLD units
-    (the whole layout is the unit square whatever is zoomed), the focused
-    panel filled, and the camera outlined when zoomed in. Click focuses,
-    double-click maximizes, "Zoom out" steps up one level. It exists (as
-    a side-panel card or a bar chip) only while a split terminal is on
-    screen, and lives in the panel by default (`workspaceMapSeeded`
-    adds it once to layouts saved before it existed). Maps publish
-    through `DockMapStore`, NOT the manager — the camera moves every
-    frame of a zoom and only the module should re-render for it.
-  - **An occluded window throttles the web layer's frames**: time-based
-    tweens still finish, but the zoom camera is a stepped spring and
-    crawls. The smoke test logs window visibility for this reason — a
-    "stuck" zoom in an occluded window is not a bug.
-  - **Build:** the chrome is committed output. After editing `web/dock`
-    or bumping Trellis: `npm install && scripts/build-dock.sh` (esbuild →
-    `Resources/dock`). Dev hooks: `HOUSTON_DOCK_LOG=1` traces the bridge;
-    `HOUSTON_TEST_DOCK=1` (with `HOUSTON_TEST_PANE`) drives splits, a
-    tab, a maximize and the closes, logging every pane's frame and the
-    map after each.
-  - **License:** Trellis is free for NON-commercial use only; Houston
-    Pro is paid, so shipping it needs Dan Fessler's GitHub sponsorship
-    ($10/mo individual) and the attribution line "Uses Trellis by
-    DanFessler — github.com/DanFessler/trellis".
+  rows (`SidebarSelection.shell`), each tab owning its own view tree.
+  Within a tab, ⌘D / ⇧⌘D wrap the focused pane's view in an `NSSplitView`,
+  ⇧⌘W unwraps (a tab's last pane closing closes the tab). Trees are frames
+  + autoresizing (no constraints), so re-parenting on selection change
+  stays a no-op for the PTYs. Split commands resolve their target via
+  first responder, then the displayed tab (`activeTabID`); right-click
+  focuses the clicked pane first (`HoustonTerminalView`), which is what
+  makes the terminal context menu act on the pane under the cursor.
+  Ghostty's view never consults `NSView.menu` — the context menu needs
+  that subclass.
 - `ChatArchive` / `ChatSessionHub` / `ChatAgentSession` / `ChatBrowserView` —
   the chat feature. `ChatArchive` parses both CLIs' session stores into
   transcripts (and transplants chats across harnesses via handoff brief +

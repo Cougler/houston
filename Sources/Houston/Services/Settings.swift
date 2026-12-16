@@ -105,7 +105,7 @@ struct HoustonSettings {
     var chatsPanelCollapsed: Bool = false
     /// Which workspace items live in the side panel (the rest ride the
     /// top bar as chips). Empty = no panel at all.
-    var workspacePanelItems: [String] = ["terminals", "chats", "map"]
+    var workspacePanelItems: [String] = ["terminals", "chats"]
     /// Last window frame as [x, y, w, h]; empty until first saved. Lives
     /// here (not just NSWindow frame autosave) because settings.json is the
     /// store that survives updates AND is shared by debug and packaged
@@ -307,13 +307,6 @@ struct HoustonSettings {
         }
         if let items = json["workspacePanelItems"] as? [String] {
             s.workspacePanelItems = items
-            // The Map module (2026-09-30) lives in the panel by default;
-            // a layout saved before it existed gets it there once. The
-            // marker is written with the next save, so moving Map to the
-            // bar sticks.
-            if json["workspaceMapSeeded"] as? Bool != true, !items.contains("map") {
-                s.workspacePanelItems.append("map")
-            }
         }
         if let spacing = json["docBlockSpacing"] as? String, ["sm", "md", "lg"].contains(spacing) {
             s.docBlockSpacing = spacing
@@ -381,7 +374,6 @@ struct HoustonSettings {
         obj["rightPanelDocked"] = s.rightPanelDocked
         obj["chatsPanelCollapsed"] = s.chatsPanelCollapsed
         obj["workspacePanelItems"] = s.workspacePanelItems
-        obj["workspaceMapSeeded"] = true
         obj["windowFrame"] = s.windowFrame
         obj["previewWindowFrame"] = s.previewWindowFrame
         obj["chatBubbleColor"] = s.chatBubbleColor

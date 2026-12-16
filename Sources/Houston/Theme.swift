@@ -249,35 +249,6 @@ enum Theme {
     /// #D97706 can't reach 4.5:1 on the light chrome at any small size.
     static let textWarning = Color(light: 0x92400E, dark: 0xFBBF24)
 
-    // MARK: - Terminal dock (web-drawn, so NSColor → CSS)
-
-    /// Ink for the dock's chrome (`TerminalDock`), which Trellis draws in
-    /// a web view ON the terminal's background — so these resolve against
-    /// the terminal theme's darkness, not the app's, and are handed over
-    /// as CSS variables. Surfaces are washes of `ink`, mixed in CSS.
-    enum Dock {
-        /// The wash color: white on a dark terminal, black on a light one.
-        static let ink = NSColor(name: nil) { appearance in
-            appearance.isDark ? .white : .black
-        }
-        /// Selected-tab titles — the chrome's `text`.
-        static let text = NSColor(name: nil) { appearance in
-            NSColor(hex: appearance.isDark ? 0xFAFAFA : 0x09090B)
-        }
-        /// Unselected-tab titles and glyphs — `textSecondary`.
-        static let textMuted = NSColor(name: nil) { appearance in
-            NSColor(hex: appearance.isDark ? 0xA1A1AA : 0x71717A)
-        }
-        /// Drop slots, divider grips, the focused tab's ring — the brand
-        /// violet (`buttonActiveStroke`).
-        static let accent = NSColor(name: nil) { appearance in
-            NSColor(hex: appearance.isDark ? 0xA99BFF : 0x7C66E8)
-        }
-        /// Panel corner radius, shared by the web chrome and the native
-        /// slots clipped to match it.
-        static let radius: CGFloat = 8
-    }
-
     // MARK: - Metrics
 
     /// Default sidebar width (user-draggable around it).
@@ -382,18 +353,6 @@ extension NSAppearance {
 }
 
 extension NSColor {
-    /// This color as CSS, resolved for one appearance.
-    func css(in appearance: NSAppearance) -> String {
-        var resolved = self
-        appearance.performAsCurrentDrawingAppearance {
-            resolved = self.usingColorSpace(.sRGB) ?? self
-        }
-        let r = Int((resolved.redComponent * 255).rounded())
-        let g = Int((resolved.greenComponent * 255).rounded())
-        let b = Int((resolved.blueComponent * 255).rounded())
-        return "rgba(\(r), \(g), \(b), \(resolved.alphaComponent))"
-    }
-
     convenience init(hex: UInt32) {
         self.init(
             srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,

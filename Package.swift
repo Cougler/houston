@@ -24,13 +24,6 @@ let package = Package(
                 .copy("Resources/icons"),
                 .copy("Resources/skills"),
                 .copy("Resources/inspect.js"),
-<<<<<<< Updated upstream
-=======
-                .copy("Resources/liquid-thinking.html"),
-                // The terminal dock's web chrome — built from web/dock by
-                // scripts/build-dock.sh, committed as output.
-                .copy("Resources/dock"),
->>>>>>> Stashed changes
             ]
         )
     ]
