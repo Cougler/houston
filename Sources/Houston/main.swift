@@ -15,6 +15,10 @@ app.appearance = HoustonSettings.read().nsAppearance
 if ProcessInfo.processInfo.environment["HOUSTON_DOC_SELFTEST"] == "1" {
     exit(DocumentSelfTest.run())
 }
+// Chat scroll cost benchmark (see `ScrollBench`).
+if let path = ProcessInfo.processInfo.environment["HOUSTON_SCROLL_BENCH"] {
+    exit(MainActor.assumeIsolated { ScrollBench.run(path: path) })
+}
 // Headless chat-renderer checks (see `ChatRenderSelfTest`).
 if ProcessInfo.processInfo.environment["HOUSTON_CHAT_SELFTEST"] == "1" {
     exit(ChatRenderSelfTest.run())
@@ -22,6 +26,11 @@ if ProcessInfo.processInfo.environment["HOUSTON_CHAT_SELFTEST"] == "1" {
 // Headless Inbox parser checks (see `InboxSelfTest`).
 if ProcessInfo.processInfo.environment["HOUSTON_INBOX_SELFTEST"] == "1" {
     exit(InboxSelfTest.run())
+}
+// Simulator embed check (see `SimulatorSelfTest`): needs Xcode; with a
+// booted iOS simulator it also connects a live screen.
+if ProcessInfo.processInfo.environment["HOUSTON_SIM_SELFTEST"] == "1" {
+    exit(MainActor.assumeIsolated { SimulatorSelfTest.run() })
 }
 MainMenu.install(into: app)
 app.run()

@@ -36,6 +36,9 @@ extension Notification.Name {
     static let houstonToggleSidebar = Notification.Name("HoustonToggleSidebar")
     /// ⌘G — the Git sheet.
     static let houstonToggleGitPanel = Notification.Name("HoustonToggleGitPanel")
+    static let houstonToggleSimulator = Notification.Name("HoustonToggleSimulator")
+    /// Run a command in a project's terminal (userInfo `path`, `command`).
+    static let houstonRunInProjectTerminal = Notification.Name("HoustonRunInProjectTerminal")
     /// ⌘↩ — launch the header's selected agent in the current project.
     static let houstonLaunchAgent = Notification.Name("HoustonLaunchAgent")
     /// ⌘O — the sidebar footer's "Open Folder…" picker.
@@ -134,6 +137,9 @@ struct HoustonSettings {
     /// `pinnedProjects` order; the rest keep their normal order below.
     /// (`pinnedProjects` is the older name for "in the sidebar at all".)
     var starredProjects: [String] = []
+    /// Projects folded in the sidebar (hover chevron): their worktree
+    /// and branch rows are hidden.
+    var collapsedProjects: [String] = []
     /// Per-project default chat model (project path → harness / arg /
     /// provider), set from the composer's model menu. A new chat in the
     /// project opens on it; chats keep their own model once started.
@@ -334,6 +340,9 @@ struct HoustonSettings {
         if let known = json["knownServerPaths"] as? [String] {
             s.knownServerPaths = known
         }
+        if let collapsed = json["collapsedProjects"] as? [String] {
+            s.collapsedProjects = collapsed
+        }
         if let starred = json["starredProjects"] as? [String] {
             s.starredProjects = starred
         }
@@ -381,6 +390,7 @@ struct HoustonSettings {
         obj["recentServers"] = s.recentServers
         obj["knownServerPaths"] = s.knownServerPaths
         obj["starredProjects"] = s.starredProjects
+        obj["collapsedProjects"] = s.collapsedProjects
         obj["projectDefaultModels"] = s.projectDefaultModels
         obj["globalDocsDir"] = s.globalDocsDir
         obj["docBlockSpacing"] = s.docBlockSpacing

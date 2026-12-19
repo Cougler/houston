@@ -567,6 +567,73 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   answers any permission request that still arrives (the CLI may refuse
   a live bypass on a process not spawned with it; that switch is
   unverified live). Questions and plans still reach the user.
+- **Embedded iOS Simulator (2026-12-16).** A column after the modules
+  (`SimulatorPanel`, toggled by the top bar's "Simulator" chip, shown for
+  Xcode/SwiftPM/RN projects, or View ▸ Simulator ⇧⌘I). It hosts Xcode's
+  OWN display view, `SimulatorKit.SimDisplayView`, so it renders the
+  framebuffer and clicks are touches with no input code of ours. Devices,
+  boot (`simctl bootstatus -b`) and shutdown go through `simctl`
+  (`SimulatorStore`). The one call Swift can't make lives in the C/ObjC
+  target `HoustonSimShim`: `SimDisplayView.connect(screen:inputs:)` is
+  Swift-only, reached by its dispatch-thunk symbol with clang
+  `swiftcall` (self = `swift_context`, error = `swift_error_result`,
+  the resilient `ScreenInputDevice` passed BY POINTER, raw value 7).
+  Each of those was a crash when wrong. The view ignores its frame and
+  draws at its intrinsic size (456×910 with bezel), so
+  `SimulatorScreenHost` scales it with a bounds transform on an inner
+  box (layers and clicks both follow it, measured). Private API: an
+  Xcode update can rename the symbol; `HoustonSimLoad` then reports it
+  instead of crashing. `HOUSTON_SIM_SELFTEST=1 .build/debug/Houston`
+  checks the parser, the load, and (with a booted iOS simulator) a real
+  connection. Unverified: the packaged (hardened-runtime) build loading
+  the private frameworks. **Run** (`SimulatorRunner`, `SimulatorRun.swift`):
+  the project's Xcode workspace/project, found at the root or ONE folder
+  down (Hierarch keeps it in `apple/`, React Native in `ios/`), scheme
+  from `xcodebuild -list` (an iOS-named one first: Hierarch's
+  project-named scheme is the Mac app; the pick is remembered per
+  project), `-showBuildSettings -json` for the simulator `.app` path and
+  bundle id (fails fast on a non-app scheme), `xcodebuild build` into
+  Xcode's own DerivedData (log under `Application Support/Houston/
+  simulator-builds/`), then `simctl install` + `simctl launch`. Add
+  `HOUSTON_SIM_RUN=<project>` to the self-test for a real round trip
+  (verified on Hierarch 2026-12-16).
+  **Android (2026-12-16, `AndroidEmulator.swift`).** Same panel, an
+  "Android" section in the device menu (ids prefixed `android:` share
+  `SimulatorStore.selectedUDID`; the iOS auto-pick leaves them alone).
+  The emulator has no hostable view, so it runs WINDOWLESS
+  (`emulator -avd X -no-window -no-audio -no-boot-anim`, log under
+  `Application Support/Houston/android-emulator/`) and Houston draws the
+  screen: the bundled scrcpy server (`Resources/android/scrcpy-server`,
+  v5.1, Apache-2.0, see NOTICE) is pushed and started over `adb`,
+  streams H.264 on an `adb forward` socket into an
+  `AVSampleBufferDisplayLayer` (Annex-B → AVCC), and takes touches /
+  keys / text / scroll as scrcpy control messages on a second socket.
+  Framing per the v5.1 server source, verified live: dummy byte, 64-byte
+  name, codec id, then 12-byte headers (high bit = session meta with the
+  size; else pts+flags, bit 62 = config/SPS+PPS). Touches must carry the
+  CURRENT stream size or the server drops them. The server version
+  string must equal the jar's (`serverVersion`); bumping the jar means
+  bumping it. Swift gotcha that broke the device scan: `adb emu` answers
+  with `\r\n`, a SINGLE Character in Swift, so `split(separator: "\n")`
+  never splits it; split with `\.isNewline`. A second instance of one AVD
+  refuses to start, so `boot` adopts a running one. The SDK is found at
+  `ANDROID_HOME` / `ANDROID_SDK_ROOT` / `~/Library/Android/sdk`. The
+  self-test covers it: with an emulator running, a real stream, a Home
+  key and a tap (checked in `dumpsys input` at display pixels); add
+  `HOUSTON_ANDROID_BOOT=<avd>` for Houston's own shutdown + boot.
+  No Android "Run" yet (Gradle install + launch).
+- **MCPs module (2026-12-18, `WorkspaceItem.mcps`, `Views/MCPModule.swift`).**
+  Bar chip "MCPs" / side-panel card: the MCP servers of the chat ON
+  SCREEN, from its live Claude process — the `system/init` event's
+  `mcp_servers` (`{name, status, source}`, mostly "pending" at init),
+  then the `mcp_status` control request (status, `serverInfo`, `tools`,
+  `transport`), re-asked while any is pending. Each row's switch is
+  `mcp_toggle {serverName, enabled}`, which the CLI PERSISTS per project
+  (`disabledMcpServers` in `~/.claude.json`), not just for the session.
+  All three shapes verified live 2026-12-18. No live Claude chat (terminal,
+  new chat, other harness) → the project's `claude mcp list`
+  (`MCPStatusStore`). Sign-in runs `claude mcp login`, then re-asks the
+  session.
 - `NotifyFeed` / `NotifyStore` — "needs you" notifications off Claude Code's
   `Notification` (permission request / idle waiting) and `Stop` (turn done)
   hooks. One script dumps each hook payload to
@@ -633,6 +700,29 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   `server.allowedHosts: ['.local']` in their own vite config.
 
 ## Gotchas — all of these were bugs, not theory
+
+- **The transcript's history is LAZY; only the newest 8 messages are
+  eager (2026-12-19).** Every scroll frame makes SwiftUI re-validate the
+  whole view graph under the ScrollView (`ScrollViewHelper.
+  updateGraphState` → `propagate_dirty`, plus a hover hit-test over every
+  responder; each selectable paragraph is one), so an all-eager
+  transcript cost ~6ms a frame and scrolled visibly worse than the
+  desktop app; lazy rows cost ~0.4ms. The eager tail is what keeps the
+  old all-lazy bug away (blank viewport after scroll-to-bottom). Measure
+  before and after any change to message rendering:
+  `HOUSTON_SCROLL_BENCH=<transcript.jsonl> .build/debug/Houston`
+  (`ScrollBench`; `HOUSTON_SCROLL_VARIANT` = message / message-lazy /
+  plain / select…, `HOUSTON_BENCH_KEEP` = text,code,tool to isolate block
+  kinds). Hover state in message views lives in `HoverFlag` (a reference
+  the body never reads) for the same reason.
+
+- **Links in chat prose get their pointer from `LinkInteraction`
+  (2026-12-18).** SwiftUI never changes the cursor over a Text link, and
+  in a selectable Text the click goes to the selection layer; the
+  modifier lays the same string out with TextKit at the view's width to
+  hit-test links (cursor + tap), deduped against SwiftUI's own open by
+  `LinkOpener`. The composer's lists (`ComposerLists`): `- ` becomes a
+  `•` in the field and goes out as `- `.
 
 - **`loadDataRepresentation` is BANNED — the release pipeline imports
   its completion as `@MainActor`.** The real root cause of the composer
@@ -870,7 +960,14 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   and markdown parts are keyed by position like the block pieces — a
   count or content hash in the id rebuilt them on every step / flush.
   A change to how transcripts render needs the same change in
-  `LiveTurnView`.
+  `LiveTurnView`. **One exception, deliberate (2026-12-17):** while the
+  activity row is up, the reply's TRAILING tool calls ride
+  `TurnActivityRow` (indicator, what it's doing, an "N steps" dropdown)
+  instead of a separate "N steps" row above it (`LiveTurnView.
+  splitReply`); once text follows them they fold back into the reply at
+  the same spot. Replies carry no harness label; the user bubble is the
+  neutral `Theme.chatUserBubble`, not the accent. Chat images open in
+  `ImageLightbox` (a child window over the main one, Esc / click closes).
 - **Side chrome is ONE surface: `ChromeGlass` (2026-10-02).** The left
   sidebar, right sheet, workspace module cards and the top bar pill all
   draw `ChromeGlass` (frosted glass + 70% `sidebarFill`; flat

@@ -279,8 +279,14 @@ struct ChatThreadTarget: Equatable, Hashable {
     /// on what the terminal runs rather than the chat default.
     var modelArg: String? = nil
     var modelLabel: String? = nil
+    /// History threads: a NEW session in the project (nothing to fork),
+    /// started at `file`'s id. The anchor names the history item.
+    var fresh = false
 
     var isTerminalThread: Bool { forkOf != nil }
+    /// No main conversation behind it: the panel is the whole chat, so
+    /// it shows permission cards and boots its session on open.
+    var standalone: Bool { forkOf != nil || fresh }
     var preferredModel: ChatModelChoice? {
         modelArg.map { ChatModelChoice(label: modelLabel ?? $0, harness: .claude, arg: $0) }
     }
@@ -328,7 +334,10 @@ struct ChatThreadPanel: View {
                     VStack(alignment: .leading, spacing: 16) {
                         anchorQuote
                         if exchanges.isEmpty, !(hub.sessions[target.file]?.hasLiveContent ?? false) {
-                            Text(target.isTerminalThread
+                            Text(target.fresh
+                                ? "Ask about this. Claude answers here, in the "
+                                    + "project, and can read its git history."
+                                : target.isTerminalThread
                                 ? "Ask about this. A fork of the terminal's session "
                                     + "answers here, with everything it knows so far, "
                                     + "and the terminal itself stays put."
@@ -348,7 +357,7 @@ struct ChatThreadPanel: View {
                                 session: session,
                                 anchor: target.anchor,
                                 harness: target.harness,
-                                showsApproval: target.isTerminalThread,
+                                showsApproval: target.standalone,
                                 onGrow: {
                                     guard stickToBottom else { return }
                                     proxy.scrollTo("thread-bottom", anchor: .bottom)
@@ -411,7 +420,7 @@ struct ChatThreadPanel: View {
             reload()
             // A terminal thread boots its fork on open, like a chat
             // prewarms — the fork load is the slow part, not the reply.
-            if target.isTerminalThread {
+            if target.standalone {
                 let session = threadSession()
                 session.warmUp(model: model(for: session))
             }
@@ -419,7 +428,10 @@ struct ChatThreadPanel: View {
     }
 
     private func threadSession() -> ChatAgentSession {
-        hub.session(for: target.ref, project: target.project, forkOf: target.forkOf)
+        hub.session(
+            for: target.ref, project: target.project, forkOf: target.forkOf,
+            fresh: target.fresh
+        )
     }
 
     private func model(for session: ChatAgentSession) -> ChatModelChoice {

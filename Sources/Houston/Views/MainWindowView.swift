@@ -91,6 +91,21 @@ struct MainWindowView: View {
 
     private var historyShowing: Bool { showHistory || branchHistory != nil }
 
+    /// The embedded iOS Simulator column, right of the modules.
+    @State private var simulatorOpen = UserDefaults.standard.bool(forKey: "simulatorOpen")
+    /// The simulator panel's width, dragged from its left edge.
+    @State private var simulatorWidth: CGFloat = {
+        let saved = UserDefaults.standard.double(forKey: "simulatorWidth")
+        return saved > 0 ? saved : 320
+    }()
+    @State private var simulatorDragStart: CGFloat?
+    private var simulatorShowing: Bool { simulatorOpen && !historyShowing }
+
+    private func setSimulator(_ open: Bool) {
+        withAnimation(sheetSpring) { simulatorOpen = open }
+        UserDefaults.standard.set(open, forKey: "simulatorOpen")
+    }
+
     private func closeHistory() {
         showHistory = false
         branchHistory = nil
@@ -349,6 +364,11 @@ struct MainWindowView: View {
             // re-render mid-slide (chatIndex refresh, snippets, titler)
             // — the same baked-subpixel blur the right sheet had.
             workspacePanelColumn(historyShowing ? nil : chatTarget?.path)
+            // The simulator, after the modules (2026-12-16). Same
+            // always-mounted, whole-pixel width animation; the panel's
+            // content mounts only while open, so a closed panel holds
+            // no screen connection's view.
+            simulatorColumn
             // Reserve the sheet's width in the layout. The sheet itself
             // always draws in the overlay flush with the right edge, so
             // pin/unpin animates nothing but this width (and the scrim) —
@@ -655,8 +675,24 @@ struct MainWindowView: View {
     /// (see shortcutListeners), and an alert presents from the window
     /// wherever it's attached. The anchor is always mounted, so its
     /// onReceive/onChange links fire exactly as they did on the root.
-    private var consentDialogs: some View {
+    /// Listeners split off `consentDialogs`, which sits at the
+    /// type-checker's limit.
+    private var moreListeners: some View {
         Color.clear
+            .onReceive(NotificationCenter.default.publisher(for: .houstonToggleSimulator)) { _ in
+                setSimulator(!simulatorShowing)
+                if simulatorShowing { closeHistory() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .houstonRunInProjectTerminal)) { note in
+                guard let path = note.userInfo?["path"] as? String,
+                      let command = note.userInfo?["command"] as? String else { return }
+                branchHistory = nil
+                runGit(command, in: path, execute: true)
+            }
+    }
+
+    private var consentDialogs: some View {
+        moreListeners
             // Going anywhere puts the History page away.
             .onReceive(NotificationCenter.default.publisher(for: .houstonOpenConnections)) { note in
                 guard let path = note.userInfo?["path"] as? String else { return }
@@ -1408,6 +1444,29 @@ struct MainWindowView: View {
     /// The pane's session comes from the statusline feed (exact, per
     /// pane) or the active-session scan (by cwd); without one there's
     /// nothing to fork, so say so instead of opening an empty sheet.
+    /// Ask about a History item: a NEW Claude session in the project,
+    /// its id chosen up front so the panel keys by its transcript.
+    /// Registered like a terminal fork (source "history") so asking about
+    /// the same item reopens its thread and the chat list hides it.
+    private func openHistoryThread(project: String, anchor raw: String) {
+        let anchor = TerminalThreadStore.anchor(forSelection: raw)
+        guard !anchor.isEmpty else { return }
+        let registry = TerminalThreadStore.shared
+        let source = "history:" + project
+        let id = registry.forkID(source: source, anchor: anchor)
+            ?? UUID().uuidString.lowercased()
+        registry.register(forkID: id, project: project, source: source, anchor: anchor)
+        let target = ChatThreadTarget(
+            project: project,
+            file: ChatArchive.claudeProjectDir(for: project) + "/" + id + ".jsonl",
+            harnessRaw: ChatHarness.claude.rawValue, anchor: anchor,
+            fresh: true
+        )
+        if rightPanel != .chatThread(target) {
+            toggleRightPanel(.chatThread(target))
+        }
+    }
+
     private func openTerminalThread(paneID: String, project: String, selection: String) {
         guard let source = TerminalThreadStore.source(
             paneID: paneID, project: project,
@@ -2649,7 +2708,7 @@ struct MainWindowView: View {
                 .foregroundStyle(Theme.textSecondary)
                 .frame(width: 16, height: 16)
             Text(title)
-                .font(Theme.Fonts.body)
+                .font(.system(size: 14))
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -3015,6 +3074,8 @@ struct MainWindowView: View {
             inboxRows(path, dismiss: true)
         case .docs:
             docRows(path, dismiss: true)
+        case .mcps:
+            mcpRows(path, dismiss: true)
         }
     }
 
@@ -3155,7 +3216,8 @@ struct MainWindowView: View {
                         serversFlyoutList
                     }
                 }
-                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(16)
                 .frame(width: 300)
                 .fixedSize(horizontal: false, vertical: true)
                 .background(
@@ -3185,14 +3247,36 @@ struct MainWindowView: View {
     private var serversFlyoutList: some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("Servers")
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.text)
                 .padding(.bottom, 8)
             if servers.devServers.isEmpty {
-                Text("No servers running")
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.vertical, 4)
+                // Empty state: glyph in a soft tile, a title, one line on
+                // how a server gets here. Centered in the card.
+                VStack(spacing: 10) {
+                    ServerGlyph(color: Theme.textSecondary, size: 18)
+                        .frame(width: 40, height: 40)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                                .fill(Theme.buttonFill)
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                        )
+                    VStack(spacing: 4) {
+                        Text("No servers running")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Theme.text)
+                        Text("Start a dev server in any terminal and it shows up here.")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Theme.textSecondary)
+                            .multilineTextAlignment(.center)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 14)
             }
             ForEach(servers.devServers, id: \.id) { server in
                 ServerFlyoutListRow(server: server) {
@@ -3960,6 +4044,7 @@ struct MainWindowView: View {
     /// already shows is left out.
     private func projectRows(_ path: String) -> [SidebarEntry] {
         var out: [SidebarEntry] = [.folder(path: path, name: name(of: path))]
+        if settings.collapsedProjects.contains(path) { return out }
         var shownBranches = Set<String>()
         for tree in git.worktrees[path] ?? []
         where !store.pinnedProjects.contains(tree.path) {
@@ -4070,6 +4155,24 @@ struct MainWindowView: View {
     /// What a row's glyph and cards render, for its content key.
     private func pullKey(_ pulls: [BranchPull]) -> String {
         pulls.map { "\($0.number)\($0.status.rawValue)" }.joined(separator: ",")
+    }
+
+    /// Whether a project row has anything under it to fold.
+    private func hasChildRows(_ path: String) -> Bool {
+        if (git.worktrees[path] ?? []).contains(where: { !store.pinnedProjects.contains($0.path) }) {
+            return true
+        }
+        return !(branchPulls.listings[path]?.branches ?? []).isEmpty
+    }
+
+    private func toggleCollapsed(_ path: String) {
+        updateSettings {
+            if $0.collapsedProjects.contains(path) {
+                $0.collapsedProjects.removeAll { $0 == path }
+            } else {
+                $0.collapsedProjects.append(path)
+            }
+        }
     }
 
     private func isStarred(_ path: String) -> Bool {
@@ -4462,6 +4565,7 @@ struct MainWindowView: View {
         guard windowContentWidth > 0 else { return false }
         let sidebar = sidebarRevealed ? (sidebarCollapsed ? railWidth : sidebarWidth) : 0
         let available = windowContentWidth - sidebar - 1 - rightPanelReservedWidth
+            - (simulatorShowing ? simulatorSlot : 0)
         return available - Self.workspacePanelSlot < Self.minWorkspaceSurface
     }
 
@@ -4492,6 +4596,7 @@ struct MainWindowView: View {
         case .chats: newChat(in: path)
         case .inbox: newIssue(in: path)
         case .docs: newDocument(in: DocumentStore.docsDir(for: path))
+        case .mcps: mcpDialogPath = path
         }
     }
 
@@ -4503,6 +4608,7 @@ struct MainWindowView: View {
         case .chats: "Start a new chat"
         case .inbox: "New issue on GitHub"
         case .docs: "New document"
+        case .mcps: "Manage MCPs"
         }
     }
 
@@ -4548,6 +4654,82 @@ struct MainWindowView: View {
         .clipped()
     }
 
+    /// The panel plus its air on both sides.
+    private var simulatorSlot: CGFloat { shownSimulatorWidth + 24 + 14 }
+    private static let minSimulatorWidth: CGFloat = 280
+    /// What the chat or terminal keeps however wide the simulator gets.
+    /// Before it comes to this, the modules fold into the top bar
+    /// (`workspacePanelSuppressed` counts the simulator's slot).
+    private static let minSurfaceBesideSimulator: CGFloat = 380
+
+    /// The saved width, held inside what this window can give it.
+    private var shownSimulatorWidth: CGFloat {
+        clampSimulatorWidth(simulatorWidth).rounded()
+    }
+
+    private func clampSimulatorWidth(_ width: CGFloat) -> CGFloat {
+        guard windowContentWidth > 0 else { return max(width, Self.minSimulatorWidth) }
+        let sidebar = sidebarRevealed ? (sidebarCollapsed ? railWidth : sidebarWidth) : 0
+        let room = windowContentWidth - sidebar - 1 - rightPanelReservedWidth
+            - 38 - Self.minSurfaceBesideSimulator
+        return min(max(width, Self.minSimulatorWidth), max(room, Self.minSimulatorWidth))
+    }
+
+    /// The panel's left-edge grip: dragging LEFT widens it. Global
+    /// coordinates, since the grip moves with the edge it drags.
+    private var simulatorResizeHandle: some View {
+        Rectangle()
+            .fill(Color.clear)
+            .frame(width: 8)
+            .frame(maxHeight: .infinity)
+            .contentShape(Rectangle())
+            .onHover { inside in
+                if inside { NSCursor.resizeLeftRight.set() } else { NSCursor.arrow.set() }
+            }
+            .gesture(
+                DragGesture(coordinateSpace: .global)
+                    .onChanged { value in
+                        let start = simulatorDragStart ?? shownSimulatorWidth
+                        simulatorDragStart = start
+                        simulatorWidth = clampSimulatorWidth(start - value.translation.width)
+                    }
+                    .onEnded { _ in
+                        simulatorDragStart = nil
+                        UserDefaults.standard.set(Double(simulatorWidth), forKey: "simulatorWidth")
+                    }
+            )
+            .help("Drag to resize")
+    }
+
+    /// The simulator's layout slot, built like the modules' column:
+    /// trailing-anchored content at a fixed width, the slot's width
+    /// animated in whole pixels.
+    private var simulatorColumn: some View {
+        let top = chatTarget == nil ? 14 : Self.topBarSlot + 10
+        let open = simulatorShowing
+        return GeometryReader { _ in
+            if open {
+                SimulatorPanel(project: chatTarget?.path ?? selection?.projectPath) {
+                    setSimulator(false)
+                }
+                    .frame(width: shownSimulatorWidth)
+                    .overlay(alignment: .leading) {
+                        simulatorResizeHandle.offset(x: -4)
+                    }
+                    .padding(.top, top)
+                    .padding(.bottom, 14)
+                    .frame(
+                        maxWidth: .infinity, maxHeight: .infinity,
+                        alignment: .topTrailing
+                    )
+                    .padding(.trailing, 24)
+                    .frame(width: simulatorSlot)
+            }
+        }
+        .modifier(WholePixelWidth(width: open ? simulatorSlot : 0))
+        .clipped()
+    }
+
     /// The floating workspace panel: each module is its OWN rounded
     /// card on the side chrome, stacked with a gap. Inside a card the
     /// hierarchy is three steps: the module title (13pt semibold, with
@@ -4567,6 +4749,7 @@ struct MainWindowView: View {
                         case .chats: subChatsSection(path)
                         case .inbox: subInboxSection(path)
                         case .docs: subDocsSection(path)
+                        case .mcps: subMCPSection(path)
                         case .terminals: EmptyView()
                         }
                     }
@@ -4667,6 +4850,14 @@ struct MainWindowView: View {
                 ForEach(items.prefix(shown), id: \.self) { barChip($0, path: path) }
                 if shown < items.count {
                     moreChip(Array(items.dropFirst(shown)), path: path)
+                }
+                if simulatorShowing || (SimulatorStore.shared.xcodeInstalled
+                    && SimulatorStore.shared.isAppleProject(path))
+                    || (AndroidStore.shared.sdkInstalled
+                        && AndroidStore.shared.isAndroidProject(path)) {
+                    headerChip(icon: "smartphone", label: "Simulator") {
+                        setSimulator(!simulatorShowing)
+                    }
                 }
             }
         }
@@ -4867,6 +5058,7 @@ struct MainWindowView: View {
         case .inbox:
             inbox.items(for: path).isEmpty ? "Inbox" : "Inbox · \(inbox.items(for: path).count)"
         case .docs: "Docs"
+        case .mcps: "MCPs"
         }
     }
 
@@ -4926,6 +5118,8 @@ struct MainWindowView: View {
                 ) { toggleBarDropdown(item) }
             case .docs:
                 headerChip(icon: "file-text", label: "Docs") { toggleBarDropdown(item) }
+            case .mcps:
+                headerChip(icon: "plug", label: "MCPs") { toggleBarDropdown(item) }
             }
         }
         // The chip anchors its dropdown (and, for Servers, the server
@@ -5422,6 +5616,32 @@ struct MainWindowView: View {
         ForEach(documents.globalDocs) { ref in
             docRow(ref, dismiss: dismiss)
         }
+    }
+
+    /// The MCP servers of the chat on screen (or the project's).
+    private func subMCPSection(_ path: String) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            SubSectionHeader(
+                title: "MCPS", addHelp: "",
+                onMoveToBar: { moveToBar(.mcps) }
+            )
+            mcpRows(path, dismiss: false)
+        }
+    }
+
+    /// The rows both homes share. The open chat's live Claude process
+    /// when there is one; otherwise the project's list.
+    private func mcpRows(_ path: String, dismiss: Bool) -> some View {
+        let file = chatTarget?.path == path && docTarget == nil && inboxTarget == nil
+            && !terminalSurfaceShowing ? chatTarget?.sessionFile : nil
+        return MCPModuleRows(
+            session: file.flatMap { chatHub.sessions[$0] },
+            store: mcp, path: path
+        ) {
+            if dismiss { withAnimation(Theme.quick) { barDropdown = nil } }
+            mcpDialogPath = path
+        }
+        .task(id: path) { mcp.refreshIfStale(path: path) }
     }
 
     /// The repo's open pull requests and issues as a module card.
@@ -6019,9 +6239,14 @@ struct MainWindowView: View {
                 Text(folderName)
                     // Regular weight at 0.85 — headers should sit in the
                     // chrome, not shout over the rows (2026-09-12).
-                    .font(.system(size: 14))
+                    .font(.system(size: nested ? 12 : 14))
                     .foregroundStyle(Theme.text.opacity(0.85))
                     .lineLimit(1)
+                // Fold toggle, right of the name, on hover.
+                if !nested, hovered, hasChildRows(path) {
+                    let collapsed = settings.collapsedProjects.contains(path)
+                    FoldChevron(collapsed: collapsed) { toggleCollapsed(path) }
+                }
                 Spacer(minLength: 0)
                 if busy, !hovered {
                     Circle()
@@ -6049,7 +6274,7 @@ struct MainWindowView: View {
             // The breathing room lives inside the row (and its hover
             // chrome), not as a gap between rows.
             .padding(.vertical, 2)
-            .modifier(RowChrome(hovered: hovered, selected: chatOpen))
+            .modifier(RowChrome(hovered: hovered, selected: chatOpen, cornerRadius: 7))
             .modifier(PullHover(hovered: hovered, pulls: pulls))
             .onTapGesture { openProjectChats(path) }
             // While this pinned project is dragged, its row IS the slot.
@@ -6145,6 +6370,8 @@ struct MainWindowView: View {
                 $0.projectPath == path && $0.phase != .idle
             }
             return "f:\(folderName)|\(busy ? "w" : "-")|\(isNestedWorktree(path) ? "n" : "-")"
+                + (settings.collapsedProjects.contains(path) ? "|c" : "")
+                + (hasChildRows(path) ? "|k" : "")
                 + "|\(chatOpen ? "o" : "-")|\(hovered ? "h" : "-")|\(pullKey(worktreePulls(path)))"
                 + (draggedPin == path ? "|d" + chatStyle.bubbleHex : "")
         case let .branch(repo, branch):
@@ -6448,6 +6675,14 @@ struct MainWindowView: View {
                       let project = info["project"] as? String,
                       let selection = info["selection"] as? String else { return }
                 openTerminalThread(paneID: paneID, project: project, selection: selection)
+            }
+            // A History row → a thread with a fresh Claude in the project.
+            .onReceive(
+                NotificationCenter.default.publisher(for: .houstonOpenHistoryThread)
+            ) { note in
+                guard let project = note.userInfo?["project"] as? String,
+                      let anchor = note.userInfo?["anchor"] as? String else { return }
+                openHistoryThread(project: project, anchor: anchor)
             }
             // Edit ▸ Ask About Selection with a terminal focused: the
             // transcript view ignores it, the terminal manager threads it.
@@ -7248,7 +7483,7 @@ private struct TopListRow: View {
                     }
                 }
                 Text(label)
-                    .font(Theme.Fonts.body)
+                    .font(.system(size: 14))
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -7259,7 +7494,7 @@ private struct TopListRow: View {
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
-            .modifier(RowChrome(hovered: hovered, selected: active))
+            .modifier(RowChrome(hovered: hovered, selected: active, cornerRadius: 7))
             // Outside RowChrome: the chrome fills whatever height it is
             // given (table rows get theirs from the table), so a free-
             // standing row must cap itself or it stretches to share the
@@ -7476,13 +7711,14 @@ struct MenuAnchorReader: NSViewRepresentable {
 struct RowChrome: ViewModifier {
     let hovered: Bool
     let selected: Bool
+    var cornerRadius: CGFloat = Theme.radiusSurface
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                RoundedRectangle(cornerRadius: cornerRadius)
                     .fill(fill)
             )
             .padding(.horizontal, Theme.rowInset)
@@ -7557,7 +7793,7 @@ struct SidebarRow: View {
                 }
             } else {
                 Text(name)
-                    .font(.system(size: nested ? 12 : 13))
+                    .font(.system(size: nested ? 12 : 14))
                     .foregroundStyle(nested ? Theme.textSecondary : Theme.text)
                     .lineLimit(1)
             }
@@ -7783,7 +8019,7 @@ private struct AttentionRing: View {
 /// (as a labeled chip) or the side panel (as a section). Order here is
 /// the display order in both.
 enum WorkspaceItem: String, CaseIterable {
-    case branches, servers, terminals, chats, inbox, docs
+    case branches, servers, terminals, chats, inbox, docs, mcps
 }
 
 /// A module card's header (2026-09-23 mock): caps title on the left,
@@ -7804,7 +8040,7 @@ private struct SubSectionHeader: View {
             // The module's name leads its rows: full ink and a step
             // heavier than them, where the 10pt caps labels are the
             // sub-groups INSIDE a module.
-            Text(title.capitalized)
+            Text(title == "MCPS" ? "MCPs" : title.capitalized)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
@@ -9376,6 +9612,29 @@ struct RowActionIcon: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(help)
+    }
+}
+
+/// A project row's fold toggle: a rounded square lights behind it on hover.
+private struct FoldChevron: View {
+    let collapsed: Bool
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            LucideIcon(collapsed ? "chevron-right" : "chevron-down", size: 12)
+                .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+                .frame(width: 18, height: 18)
+                .background(
+                    RoundedRectangle(cornerRadius: 5)
+                        .fill(hovered ? Theme.text.opacity(0.1) : .clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(collapsed ? "Show branches" : "Hide branches")
     }
 }
 

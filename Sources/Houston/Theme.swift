@@ -197,6 +197,17 @@ enum Theme {
     /// The chat view's user bubble — blue (white text clears 4.5:1 in
     /// both modes — don't lighten without rechecking).
     static let chatUserFill = Color(light: 0x2563EB, dark: 0x2563EB)
+    /// The user's chat bubble (2026-12-17): a quiet neutral wash, white
+    /// 10% on dark, black 5% on light, carrying body text.
+    static let chatUserBubble = Color(nsColor: NSColor(name: nil) { _ in
+        NSColor(red: 0x2F / 255, green: 0x61 / 255, blue: 0xDB / 255, alpha: 0.12)
+    })
+    /// Chips and inline code ON the user bubble: one step past it.
+    static let onUserBubbleFill = Color(nsColor: NSColor(name: nil) { appearance in
+        appearance.isDark
+            ? NSColor.white.withAlphaComponent(0.10)
+            : NSColor.black.withAlphaComponent(0.06)
+    })
     /// Assistant chat prose. Dark mode steps down from full foreground —
     /// full-brightness paragraphs glare at 16pt reading size; zinc-300
     /// still clears 10:1 on the chat background.
@@ -234,6 +245,10 @@ enum Theme {
     static let ctaFill = Color(nsColor: NSColor(name: nil) { _ in
         AccentBox.shared.fillColor
     })
+    /// Primary buttons (everything but the composer's send): white on
+    /// dark, zinc-900 on light, shadcn's primary. Text is the inverse.
+    static let primaryFill = Color(light: 0x18181B, dark: 0xFFFFFF)
+    static let primaryText = Color(light: 0xFAFAFA, dark: 0x09090B)
     /// Text and glyphs ON `ctaFill` (the accent's text color).
     static let ctaText = Color(nsColor: NSColor(name: nil) { _ in
         AccentBox.shared.textColor

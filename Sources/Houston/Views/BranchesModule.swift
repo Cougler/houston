@@ -47,7 +47,7 @@ struct BranchesModuleRows: View {
                     onTap: { onOpenBranch(item.name) }
                 )
             }
-            CreateRow(title: "New branch", action: onNewBranch)
+            CreateRow(title: "New branch", fontSize: 13, action: onNewBranch)
             if !worktrees.isEmpty {
                 Text("WORKTREES")
                     .font(.system(size: 10, weight: .semibold))
@@ -114,7 +114,9 @@ private struct BranchListRow: View {
             BranchGlyph(item: item)
                 .frame(width: 18, height: 18)
             Text(item.name)
-                .font(.system(size: 14, weight: item.isCurrent ? .semibold : .medium))
+                // The sidebar's branch size; main keeps the larger one.
+                .font(.system(size: item.isDefault ? 14 : 13,
+                              weight: item.isCurrent ? .semibold : .medium))
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
@@ -173,6 +175,7 @@ struct BranchGlyph: View {
 /// chat"): a plus and the words, quieter than the rows above it.
 struct CreateRow: View {
     let title: String
+    var fontSize: CGFloat = 14
     let action: () -> Void
     @State private var hovered = false
 
@@ -181,7 +184,7 @@ struct CreateRow: View {
             LucideIcon("plus", size: 14)
                 .frame(width: 18, height: 18)
             Text(title)
-                .font(.system(size: 14, weight: .medium))
+                .font(.system(size: fontSize, weight: .medium))
             Spacer(minLength: 0)
         }
         .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)

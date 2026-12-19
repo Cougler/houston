@@ -72,7 +72,7 @@ struct BranchSidebarRow: View {
             // name above it (the leading padding below).
             .frame(width: 13, height: 18)
             Text(name)
-                .font(.system(size: 13))
+                .font(.system(size: 12))
                 .foregroundStyle(current ? Theme.text.opacity(0.85) : Theme.textSecondary)
                 .lineLimit(1)
                 .truncationMode(.middle)

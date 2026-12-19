@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 /// Composer completions (2026-10-21): `/` at the start of the draft lists
@@ -278,5 +279,106 @@ struct CompletionListView: View {
                 .strokeBorder(Theme.buttonStroke, lineWidth: 1)
         )
         .frame(maxWidth: 520, alignment: .leading)
+    }
+}
+
+/// Lists in the composer's plain text field: `- ` / `* ` at a line's
+/// start becomes a `•` bullet, Shift+Return continues the list (numbers
+/// count up), Shift+Return on an empty item ends it, Tab / Shift+Tab
+/// nest. Bullets go out as markdown `- `, so the transcript renders a
+/// real list.
+@MainActor
+enum ComposerLists {
+    private static let marker = try! NSRegularExpression(pattern: #"^([ \t]*)(•|[-*]|(\d+)([.)]))[ ]"#)
+
+    private struct Item {
+        let lineStart: Int
+        let indent: String
+        let token: String
+        let number: Int?
+        let delimiter: String
+        let markerLength: Int
+        let isEmpty: Bool
+    }
+
+    private static func editor() -> NSTextView? {
+        NSApp.keyWindow?.firstResponder as? NSTextView
+    }
+
+    private static func item(in editor: NSTextView) -> Item? {
+        let text = editor.string as NSString
+        let caret = editor.selectedRange().location
+        guard caret <= text.length else { return nil }
+        let line = text.lineRange(for: NSRange(location: caret, length: 0))
+        var lineText = text.substring(with: line)
+        if lineText.hasSuffix("\n") { lineText.removeLast() }
+        let ns = lineText as NSString
+        guard let match = marker.firstMatch(in: lineText, range: NSRange(location: 0, length: ns.length))
+        else { return nil }
+        let number = match.range(at: 3).location == NSNotFound ? nil : Int(ns.substring(with: match.range(at: 3)))
+        let delimiter = match.range(at: 4).location == NSNotFound ? "" : ns.substring(with: match.range(at: 4))
+        return Item(
+            lineStart: line.location,
+            indent: ns.substring(with: match.range(at: 1)),
+            token: ns.substring(with: match.range(at: 2)),
+            number: number,
+            delimiter: delimiter,
+            markerLength: match.range.length,
+            isEmpty: match.range.length == ns.length
+        )
+    }
+
+    /// Shift+Return. True when the list took the keystroke.
+    static func continueList() -> Bool {
+        guard let editor = editor(), let item = item(in: editor) else { return false }
+        if item.isEmpty {
+            // Empty item: the list ends, the marker goes.
+            editor.insertText("", replacementRange: NSRange(location: item.lineStart, length: item.markerLength))
+            return true
+        }
+        let next: String
+        if let number = item.number {
+            next = item.indent + "\(number + 1)\(item.delimiter) "
+        } else {
+            next = item.indent + "• "
+        }
+        editor.insertNewlineIgnoringFieldEditor(nil)
+        editor.insertText(next, replacementRange: editor.selectedRange())
+        return true
+    }
+
+    /// Tab / Shift+Tab on a list line. True when it nested the item.
+    static func indent(outdent: Bool) -> Bool {
+        guard let editor = editor(), let item = item(in: editor) else { return false }
+        if outdent {
+            guard !item.indent.isEmpty else { return true }
+            let drop = item.indent.hasSuffix("\t") ? 1 : min(2, item.indent.count)
+            editor.insertText("", replacementRange: NSRange(
+                location: item.lineStart + (item.indent as NSString).length - drop, length: drop))
+        } else {
+            editor.insertText("  ", replacementRange: NSRange(location: item.lineStart, length: 0))
+        }
+        return true
+    }
+
+    /// After an edit: `- ` or `* ` just typed at a line's start turns
+    /// into a bullet.
+    static func promoteBullet() {
+        guard let editor = editor() else { return }
+        let range = editor.selectedRange()
+        guard range.length == 0, range.location >= 2 else { return }
+        let text = editor.string as NSString
+        let line = text.lineRange(for: NSRange(location: range.location, length: 0))
+        let before = text.substring(with: NSRange(location: line.location, length: range.location - line.location))
+        guard before.range(of: #"^[ \t]*[-*] $"#, options: .regularExpression) != nil else { return }
+        editor.insertText("•", replacementRange: NSRange(location: range.location - 2, length: 1))
+    }
+
+    /// What the model receives: bullets back to markdown dashes.
+    nonisolated static func outgoing(_ text: String) -> String {
+        guard text.contains("•") else { return text }
+        return text.replacingOccurrences(
+            of: #"(?m)^([ \t]*)• "#, with: "$1- ", options: .regularExpression
+        )
     }
 }

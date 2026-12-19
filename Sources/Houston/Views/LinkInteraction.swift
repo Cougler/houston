@@ -1,0 +1,152 @@
+import AppKit
+import SwiftUI
+
+/// Pointing hand over the links in a selectable `Text`, and a click that
+/// always opens them. SwiftUI draws AttributedString links but never
+/// changes the cursor, and in a selectable Text the first click goes to
+/// the selection layer. The same string is laid out with TextKit at the
+/// view's width (same fonts, same fixed line height as
+/// `selectionStable`) to find the character under the pointer.
+struct LinkInteraction: ViewModifier {
+    let text: AttributedString
+    let size: CGFloat
+    var weight: Font.Weight = .regular
+    var spacing: CGFloat = 0
+    /// Held by reference and never observed: hover and layout changes
+    /// re-render nothing (the pointer crosses paragraphs constantly
+    /// while a chat scrolls).
+    @State private var box = LinkHoverBox()
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if !BenchFlags.off.contains("links"), text.runs.contains(where: { $0.link != nil }) {
+            let box = box
+            content
+                .background(GeometryReader { geo in
+                    Color.clear
+                        .onAppear { box.width = geo.size.width }
+                        .onChange(of: geo.size.width) { _, new in box.width = new }
+                })
+                .onContinuousHover { phase in
+                    switch phase {
+                    case let .active(point):
+                        let on = url(at: point) != nil
+                        if on {
+                            NSCursor.pointingHand.set()
+                        } else if box.overLink {
+                            NSCursor.iBeam.set()
+                        }
+                        box.overLink = on
+                    case .ended:
+                        if box.overLink { NSCursor.arrow.set() }
+                        box.overLink = false
+                    }
+                }
+                .simultaneousGesture(SpatialTapGesture().onEnded { tap in
+                    if let link = url(at: tap.location) { LinkOpener.open(link) }
+                })
+                .environment(\.openURL, OpenURLAction { link in
+                    LinkOpener.open(link)
+                    return .handled
+                })
+        } else {
+            content
+        }
+    }
+
+    private func url(at point: CGPoint) -> URL? {
+        let width = box.width
+        guard width > 0 else { return nil }
+        if box.layout?.width != width || box.layout?.text != text {
+            box.layout = LinkLayout(text: text, size: size, weight: weight, spacing: spacing, width: width)
+        }
+        return box.layout?.url(at: point)
+    }
+}
+
+final class LinkHoverBox {
+    var width: CGFloat = 0
+    var overLink = false
+    var layout: LinkLayout?
+}
+
+/// One paragraph laid out by TextKit, only for hit-testing links.
+final class LinkLayout {
+    let text: AttributedString
+    let width: CGFloat
+    private let storage: NSTextStorage
+    private let manager = NSLayoutManager()
+    private let container: NSTextContainer
+
+    init(text: AttributedString, size: CGFloat, weight: Font.Weight, spacing: CGFloat, width: CGFloat) {
+        self.text = text
+        self.width = width
+        let base = NSFont.systemFont(ofSize: size, weight: weight == .semibold ? .semibold : .regular)
+        let style = NSMutableParagraphStyle()
+        let lineHeight = base.ascender - base.descender + base.leading
+        style.minimumLineHeight = lineHeight
+        style.maximumLineHeight = lineHeight
+        style.lineSpacing = spacing
+        let plain = String(text.characters)
+        let out = NSMutableAttributedString(
+            string: plain, attributes: [.font: base, .paragraphStyle: style]
+        )
+        for run in text.runs {
+            let range = NSRange(run.range, in: text)
+            guard range.location != NSNotFound else { continue }
+            if let link = run.link { out.addAttribute(.link, value: link, range: range) }
+            if let intent = run.inlinePresentationIntent {
+                if intent.contains(.code) {
+                    out.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular), range: range)
+                } else if intent.contains(.stronglyEmphasized) {
+                    out.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: .bold), range: range)
+                } else if intent.contains(.emphasized) {
+                    out.addAttribute(.font, value: NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask), range: range)
+                }
+            }
+        }
+        storage = NSTextStorage(attributedString: out)
+        container = NSTextContainer(size: CGSize(width: width, height: .greatestFiniteMagnitude))
+        container.lineFragmentPadding = 0
+        manager.addTextContainer(container)
+        storage.addLayoutManager(manager)
+        manager.ensureLayout(for: container)
+    }
+
+    func url(at point: CGPoint) -> URL? {
+        guard storage.length > 0 else { return nil }
+        var fraction: CGFloat = 0
+        let glyph = manager.glyphIndex(for: point, in: container, fractionOfDistanceThroughGlyph: &fraction)
+        let rect = manager.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: container)
+        guard rect.insetBy(dx: -1, dy: -1).contains(point) else { return nil }
+        let index = manager.characterIndexForGlyph(at: glyph)
+        guard index < storage.length else { return nil }
+        switch storage.attribute(.link, at: index, effectiveRange: nil) {
+        case let url as URL: return url
+        case let string as String: return URL(string: string)
+        default: return nil
+        }
+    }
+}
+
+/// Both the tap and SwiftUI's own link handling can fire for one click;
+/// the second open of the same URL within a beat is dropped.
+@MainActor
+enum LinkOpener {
+    private static var last: (URL, Date)?
+
+    static func open(_ url: URL) {
+        if let (prev, at) = last, prev == url, Date().timeIntervalSince(at) < 0.8 { return }
+        last = (url, Date())
+        NSWorkspace.shared.open(url)
+    }
+}
+
+/// Parts the scroll benchmark can switch off (`HOUSTON_BENCH_OFF`,
+/// comma-separated). Empty in normal runs.
+enum BenchFlags {
+    static let off: Set<String> = Set(
+        (ProcessInfo.processInfo.environment["HOUSTON_BENCH_OFF"] ?? "")
+            .split(separator: ",").map(String.init)
+    )
+}

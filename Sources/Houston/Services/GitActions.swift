@@ -81,11 +81,14 @@ enum GitActions {
 
     /// Push the current branch; a branch with no upstream yet gets one.
     static func push(in path: String) -> Outcome {
-        let upstream = run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], in: path)
-        if upstream.ok { return run(["push"], in: path) }
         guard let branch = currentBranch(in: path) else {
             return Outcome(ok: false, output: "Not on a branch.")
         }
+        // A plain push only when the upstream IS this branch's remote
+        // copy. A branch made from origin/main tracks origin/main, and a
+        // plain push there is refused (or would push to main).
+        let upstream = run(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"], in: path)
+        if upstream.ok, upstream.output.hasSuffix("/" + branch) { return run(["push"], in: path) }
         return run(["push", "-u", "origin", branch], in: path)
     }
 

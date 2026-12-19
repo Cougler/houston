@@ -47,6 +47,8 @@ struct BranchPull: Hashable, Identifiable {
     /// notifications also ask GitHub about reviews and comments.
     var mine = false
     var mergedAt: Date?
+    /// Last activity on the pull request (a push, review, comment).
+    var updatedAt: Date?
 
     enum Checks: String { case none, pending, passing, failing }
 
@@ -95,6 +97,9 @@ struct BranchPull: Hashable, Identifiable {
                 }
             }(),
             mergedAt: (node["mergedAt"] as? String).flatMap {
+                ISO8601DateFormatter().date(from: $0)
+            },
+            updatedAt: (node["updatedAt"] as? String).flatMap {
                 ISO8601DateFormatter().date(from: $0)
             }
         )

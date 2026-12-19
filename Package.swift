@@ -13,9 +13,18 @@ let package = Package(
         .package(url: "https://github.com/Lakr233/libghostty-spm.git", from: "1.3.2"),
     ],
     targets: [
+        // The embedded iOS Simulator's one call Swift can't make: a
+        // Swift-only SimulatorKit method reached through its dispatch
+        // thunk with clang's swiftcall convention.
+        .target(
+            name: "HoustonSimShim",
+            path: "Sources/HoustonSimShim",
+            linkerSettings: [.linkedFramework("AppKit")]
+        ),
         .executableTarget(
             name: "Houston",
             dependencies: [
+                "HoustonSimShim",
                 .product(name: "GhosttyTerminal", package: "libghostty-spm"),
                 .product(name: "GhosttyTheme", package: "libghostty-spm"),
             ],
@@ -24,6 +33,7 @@ let package = Package(
                 .copy("Resources/icons"),
                 .copy("Resources/skills"),
                 .copy("Resources/inspect.js"),
+                .copy("Resources/android"),
             ]
         )
     ]

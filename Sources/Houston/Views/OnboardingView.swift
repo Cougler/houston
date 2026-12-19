@@ -285,12 +285,12 @@ private struct OnbButton: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(primary ? .white : Theme.text)
+                .foregroundStyle(primary ? Theme.primaryText : Theme.text)
                 .padding(.horizontal, wide ? 28 : 16)
                 .frame(height: wide ? 40 : 34)
                 .background(
                     RoundedRectangle(cornerRadius: 8)
-                        .fill(primary ? Theme.ctaFill : Theme.buttonFill)
+                        .fill(primary ? Theme.primaryFill : Theme.buttonFill)
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: 8)

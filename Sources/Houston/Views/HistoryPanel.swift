@@ -92,7 +92,7 @@ struct HistoryPage: View {
         let count = history.changedFiles.count
         return Item(
             id: history.path + "|dirty" + (dated ? "|t" : ""),
-            date: dated ? history.lastEdit : nil, project: history.path,
+            date: history.lastEdit, project: history.path,
             kind: "Uncommitted", icon: "file-pen-line", tint: Theme.textWarning,
             // What changed, in words, once it has been written.
             text: summaries.text[history.path] ?? Self.fileSummary(history.changedFiles),
@@ -132,7 +132,7 @@ struct HistoryPage: View {
         var out: [Item] = []
         if let unfinished = history.unfinished {
             out.append(Item(
-                id: path + "|unfinished", project: path,
+                id: path + "|unfinished", date: history.unfinishedAt, project: path,
                 kind: "Unfinished " + unfinished, icon: "triangle-alert",
                 tint: Theme.textDanger,
                 text: "Stopped partway", detail: history.branch
@@ -140,7 +140,7 @@ struct HistoryPage: View {
         }
         for pull in entry.failing {
             out.append(Item(
-                id: path + "|pr|\(pull.number)", project: path,
+                id: path + "|pr|\(pull.number)", date: pull.updatedAt, project: path,
                 kind: pull.status.label, icon: "circle-alert", tint: Theme.textDanger,
                 text: pull.title, detail: "#\(pull.number)", url: pull.url
             ))
@@ -150,7 +150,7 @@ struct HistoryPage: View {
         }
         if let ahead = history.ahead, ahead > 0 {
             out.append(Item(
-                id: path + "|ahead", project: path,
+                id: path + "|ahead", date: history.aheadSince, project: path,
                 kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
                 text: "\(ahead) commit\(ahead == 1 ? "" : "s")", detail: history.branch
             ))
@@ -174,7 +174,8 @@ struct HistoryPage: View {
             text: item.text, detail: item.detail,
             project: showProject ? displayName(item.project) : nil,
             help: item.url != nil ? "Open on GitHub"
-                : item.chatFile != nil ? "Open this chat" : "Open the project"
+                : item.chatFile != nil ? "Open this chat" : "Open the project",
+            askProject: item.project
         ) { open(item) }
     }
 
@@ -287,7 +288,7 @@ struct HistoryPage: View {
         let waiting = all.flatMap(standing).filter { listed.insert($0.url ?? $0.id).inserted }
         if !waiting.isEmpty {
             sectionHeading("Waiting on you", note: "\(waiting.count)")
-            ForEach(waiting) { row($0, when: nil, showProject: true) }
+            ForEach(waiting) { row($0, when: $0.date.map(Self.ago), showProject: true) }
         }
         let days = Dictionary(grouping: events(all)) {
             Calendar.current.startOfDay(for: $0.date ?? .distantPast)
@@ -308,14 +309,15 @@ struct HistoryPage: View {
         var items = standing(entry)
         if let behind = history.behind, behind > 0 {
             items.append(Item(
-                id: history.path + "|behind", project: history.path,
+                id: history.path + "|behind", date: history.behindLatest, project: history.path,
                 kind: "To pull", icon: "arrow-down", tint: Theme.textSecondary,
                 text: "\(behind) commit\(behind == 1 ? "" : "s")", detail: history.branch
             ))
         }
         for pull in entry.merged.prefix(2) {
             items.append(Item(
-                id: history.path + "|merged|\(pull.number)", project: history.path,
+                id: history.path + "|merged|\(pull.number)", date: pull.mergedAt ?? pull.updatedAt,
+                project: history.path,
                 kind: "PR merged", icon: "git-merge", tint: Theme.link,
                 text: pull.title, detail: "#\(pull.number)", url: pull.url
             ))
@@ -332,7 +334,7 @@ struct HistoryPage: View {
                 .contentShape(Rectangle())
                 .onTapGesture { onOpenProject(history.path) }
                 .help("Open \(displayName(history.path))")
-            ForEach(items) { row($0, when: nil, showProject: false) }
+            ForEach(items) { row($0, when: $0.date.map(Self.ago), showProject: false) }
             ForEach(dated) { item in
                 row(item, when: item.date.map(Self.ago), showProject: false)
             }
@@ -418,9 +420,6 @@ struct BranchHistoryPage: View {
             VStack(alignment: .leading, spacing: 0) {
                 header
                 if loaded {
-                    actionBar
-                        .padding(.horizontal, 12)
-                        .padding(.top, 16)
                     if let notice {
                         HStack(alignment: .top, spacing: 6) {
                             LucideIcon(notice.isError ? "circle-x" : "circle-check", size: 13)
@@ -466,9 +465,12 @@ struct BranchHistoryPage: View {
                         heading("Now", note: nil)
                         ForEach(standing, id: \.kind) { fact in
                             HistoryRow(
-                                when: nil, kind: fact.kind, icon: fact.icon, tint: fact.tint,
+                                when: fact.date.map(HistoryPage.ago),
+                                kind: fact.kind, icon: fact.icon, tint: fact.tint,
                                 text: fact.text, detail: fact.detail, project: nil,
-                                help: "Open the project", action: onOpenProject
+                                help: "Open the project",
+                                askProject: repo, askContext: "branch " + branch,
+                                action: onOpenProject
                             )
                         }
                     }
@@ -477,12 +479,14 @@ struct BranchHistoryPage: View {
                     heading("Pull requests", note: nil)
                     ForEach(pulls, id: \.number) { pull in
                         HistoryRow(
-                            when: nil, kind: pull.status.label, icon: pull.status.icon,
+                            when: (pull.mergedAt ?? pull.updatedAt).map(HistoryPage.ago),
+                            kind: pull.status.label, icon: pull.status.icon,
                             // Anything merged reads purple, like a merge commit.
                             tint: pull.status == .merged ? Theme.link : Theme.textSecondary,
                             text: pull.title,
                             detail: "#\(pull.number)", project: nil,
-                            help: "Open on GitHub"
+                            help: "Open on GitHub",
+                            askProject: repo, askContext: "branch " + branch
                         ) { Actions.openExternal(pull.url) }
                     }
                 }
@@ -512,6 +516,8 @@ struct BranchHistoryPage: View {
                             kind: event.kind, icon: event.icon, tint: event.tint,
                             text: event.text, detail: event.detail,
                             project: event.who, help: event.help,
+                            askProject: repo,
+                            askContext: "branch " + branch + " · " + title.date,
                             action: event.action ?? onOpenProject
                         )
                     }
@@ -567,18 +573,25 @@ struct BranchHistoryPage: View {
     }
 
     private var header: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .center, spacing: 10) {
-                Text(branch)
-                    .font(.system(size: 26, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+        // Title and description on the left, the branch's controls on the
+        // right, centred on the pair.
+        HStack(alignment: .center, spacing: 16) {
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .center, spacing: 10) {
+                    Text(branch)
+                        .font(.system(size: 26, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if loaded { checkoutBadge.fixedSize() }
+                }
+                Text(subtitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
-                    .truncationMode(.middle)
-                if loaded { checkoutBadge }
             }
-            Text(subtitle)
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
+            Spacer(minLength: 12)
+            if loaded { actionBar.layoutPriority(1) }
         }
         .padding(.horizontal, 12)
         // Clear of the titlebar strip.
@@ -626,17 +639,17 @@ struct BranchHistoryPage: View {
                     } success: { "Stash restored." }
                 }
                 if state.ahead > 0 || (!state.hasUpstream && !commits.isEmpty) {
-                    button(state.hasUpstream ? "Push" : "Publish", key: "push",
-                           help: "Send this branch's commits to GitHub.") {
-                        GitActions.push(in: work)
-                    } success: { "Pushed." }
+                    HoustonButton(title: busy == "push" ? "…" : (state.hasUpstream ? "Push" : "Publish"),
+                                  enabled: busy == nil) { pushThenOffer(in: work) }
+                        .help("Send this branch's commits to GitHub.")
                 }
                 if state.behind > 0 {
                     button("Pull", key: "pull", help: "Bring in what was pushed to GitHub.") {
                         GitActions.pull(in: work)
                     } success: { "Pulled." }
                 }
-                if let base = state.base, !state.mergedIntoBase, state.changes.isEmpty {
+                if let base = state.base, !state.mergedIntoBase, state.unmerged > 0,
+                   state.changes.isEmpty {
                     HoustonButton(
                         title: busy == "merge" ? "…" : "Merge into " + base,
                         enabled: busy == nil
@@ -644,19 +657,16 @@ struct BranchHistoryPage: View {
                     .help("Add this branch's commits to \(base). Nothing is pushed.")
                 }
                 if state.base == nil, isCurrent {
-                    // Always on the default branch, so it can be found;
-                    // live once the project has a release script.
-                    let ready = state.changes.isEmpty && state.hasUpstream
-                        && state.ahead == 0 && state.behind == 0
-                    HoustonButton(
-                        title: "Release…",
-                        enabled: busy == nil && ready && hasReleaseScript
-                    ) { release() }
-                    .help(!hasReleaseScript
-                        ? "This project has no release script yet. Add an executable scripts/release.sh that takes a version (1.2.3) and Release runs it."
-                        : ready
-                        ? "Package, publish and deploy a new version (runs scripts/release.sh in a terminal)."
-                        : "Commit, push and pull first: a release ships what's on GitHub.")
+                    // Always on the default branch, so it can be found.
+                    // An app RELEASES a version; a website LAUNCHES.
+                    let ship = ShipKind.detect(repo)
+                    // A website deploys the files on disk, so committed is
+                    // enough; a release ships what's on GitHub.
+                    let ready = ship.isWebsite
+                        ? state.changes.isEmpty
+                        : state.changes.isEmpty && state.hasUpstream
+                            && state.ahead == 0 && state.behind == 0
+                    shipButton(ship, ready: ready)
                 }
             } else {
                 if let base = state.base, !merged, state.mainCheckoutBranch == base {
@@ -680,7 +690,6 @@ struct BranchHistoryPage: View {
                 .help("Check this branch out in the project folder.")
             }
             moreMenu
-            Spacer(minLength: 0)
         }
     }
 
@@ -742,7 +751,13 @@ struct BranchHistoryPage: View {
                     committingFile = change.path
                     fileMessage = summary ?? ""
                 },
-                onDiscard: { discard(change, in: work) }
+                onDiscard: { discard(change, in: work) },
+                onAsk: {
+                    HistoryAsk.post(
+                        project: work,
+                        anchor: "branch \(branch) · Uncommitted change: \(change.path) (\(change.status), +\(change.added) −\(change.removed))"
+                    )
+                }
             )
             if committingFile == change.path {
                 HStack(spacing: 8) {
@@ -826,33 +841,80 @@ struct BranchHistoryPage: View {
         }
     }
 
-    private var hasReleaseScript: Bool {
-        FileManager.default.isExecutableFile(atPath: repo + "/scripts/release.sh")
+    @ViewBuilder
+    private func shipButton(_ ship: ShipKind, ready: Bool) -> some View {
+        switch ship {
+        case .release, .none:
+            HoustonButton(
+                title: "Release…",
+                enabled: busy == nil && ready && ship == .release
+            ) { release() }
+            .help(ship == .none
+                ? "This project has no release script yet. Add an executable scripts/release.sh that takes a version (1.2.3) and Release runs it."
+                : ready
+                ? "Package, publish and deploy a new version (runs scripts/release.sh in a terminal)."
+                : "Commit, push and pull first: a release ships what's on GitHub.")
+        case let .linked(platform):
+            HoustonButton(
+                title: "Publish on " + platform.name,
+                enabled: busy == nil && ready
+            ) { publish(on: platform, setUp: false) }
+            .help(ready
+                ? "Put this site live on \(platform.name) (runs in a terminal)."
+                : "Commit your changes first: publishing sends what's committed.")
+        case .unpublished:
+            // Nothing set up yet: Vercel by default, the others one
+            // click away. Either starts the platform's own setup.
+            HStack(spacing: 2) {
+                HoustonButton(
+                    title: "Publish on " + PublishPlatform.vercel.name,
+                    enabled: busy == nil && ready
+                ) { publish(on: .vercel, setUp: true) }
+                HoustonButton(title: "▾", enabled: busy == nil && ready) {
+                    let menu = NSMenu()
+                    let header = NSMenuItem(title: "Publish on…", action: nil, keyEquivalent: "")
+                    header.isEnabled = false
+                    menu.addItem(header)
+                    for platform in PublishPlatform.allCases {
+                        menu.addItem(ClosureMenuItem(platform.name) {
+                            publish(on: platform, setUp: true)
+                        })
+                    }
+                    menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+                }
+                .help("Publish somewhere else")
+            }
+            .help(ready
+                ? "Set this site up on a host and put it live. You sign in and pick a name in a terminal."
+                : "Commit your changes first: publishing sends what's committed.")
+        }
+    }
+
+    /// Put the website live: confirm, then run the platform's CLI in a
+    /// terminal. A first publish runs its interactive setup (sign in,
+    /// create the project, link this folder) on the way.
+    private func publish(on platform: PublishPlatform, setUp: Bool) {
+        let alert = NSAlert()
+        alert.messageText = setUp
+            ? "Publish \(projectName) on \(platform.name)?"
+            : "Publish \(projectName)?"
+        alert.informativeText = setUp
+            ? "This sets the site up on \(platform.name) and puts it live. A terminal opens where you sign in (or make a free account) and answer a few questions; the defaults are fine."
+            : "Puts what's committed on \(branch) live on \(platform.name), where everyone sees it. It runs in a terminal so you can watch it."
+        alert.addButton(withTitle: "Publish")
+        alert.addButton(withTitle: "Cancel")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        onRunInTerminal(setUp ? platform.setupCommand : platform.publishCommand)
     }
 
     /// Ask for the version (next patch prefilled), then run the
     /// project's release script where its output can be watched.
-    private func release() {
+    private func release(afterPush: Bool = false) {
         let repo = repo
         Task {
-            let next = await Task.detached { GitActions.nextReleaseVersion(in: repo) }.value
-            let alert = NSAlert()
-            alert.messageText = "Release a new version"
-            alert.informativeText = "Builds, signs and notarizes the app, publishes the GitHub release and updates the site. It runs in a terminal so you can watch it."
-            let field = NSTextField(string: next)
-            field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
-            alert.accessoryView = field
-            alert.addButton(withTitle: "Release")
-            alert.addButton(withTitle: "Cancel")
-            alert.window.initialFirstResponder = field
-            guard alert.runModal() == .alertFirstButtonReturn else { return }
-            let version = field.stringValue.trimmingCharacters(in: .whitespaces)
-                .trimmingCharacters(in: CharacterSet(charactersIn: "v"))
-            guard version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil else {
-                show("A version looks like 1.2.3.", error: true)
-                return
+            if let problem = await ReleasePrompt.ask(in: repo, afterPush: afterPush, run: onRunInTerminal) {
+                show(problem, error: true)
             }
-            onRunInTerminal("scripts/release.sh " + version)
         }
     }
 
@@ -908,6 +970,26 @@ struct BranchHistoryPage: View {
         }
     }
 
+    /// Push; on the default branch of a project that releases, offer
+    /// the release right away.
+    private func pushThenOffer(in work: String) {
+        busy = "push"
+        notice = nil
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { GitActions.push(in: work) }.value
+            busy = nil
+            reload += 1
+            guard result.ok else {
+                show(result.output.isEmpty ? "git failed." : result.output, error: true)
+                return
+            }
+            show("Pushed.", error: false)
+            if await Task.detached(operation: { ReleasePrompt.applies(to: work) }).value {
+                release(afterPush: true)
+            }
+        }
+    }
+
     private func show(_ text: String, error: Bool) {
         notice = (text, error)
         guard !error else { return }
@@ -923,6 +1005,7 @@ struct BranchHistoryPage: View {
         let tint: Color
         let text: String
         var detail: String? = nil
+        var date: Date? = nil
     }
 
     /// What's waiting, with no date to place it on the timeline: work
@@ -932,24 +1015,28 @@ struct BranchHistoryPage: View {
         if !state.hasUpstream, !commits.isEmpty {
             out.append(Fact(
                 kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
-                text: "Only on this Mac"
+                text: "Only on this Mac",
+                date: state.createdAt ?? commits.last?.date
             ))
         } else if state.ahead > 0 {
             out.append(Fact(
                 kind: "Not pushed", icon: "arrow-up", tint: Theme.textWarning,
-                text: "\(state.ahead) commit\(state.ahead == 1 ? "" : "s") to push"
+                text: "\(state.ahead) commit\(state.ahead == 1 ? "" : "s") to push",
+                date: state.aheadSince
             ))
         }
         if state.behind > 0 {
             out.append(Fact(
                 kind: "To pull", icon: "arrow-down", tint: Theme.textSecondary,
-                text: "\(state.behind) commit\(state.behind == 1 ? "" : "s") on GitHub not here"
+                text: "\(state.behind) commit\(state.behind == 1 ? "" : "s") on GitHub not here",
+                date: state.behindLatest
             ))
         }
-        if let base = state.base, !merged {
+        if let base = state.base, !merged, state.unmerged > 0 {
             out.append(Fact(
                 kind: "Not merged", icon: "git-merge", tint: Theme.textWarning,
-                text: "\(state.unmerged) commit\(state.unmerged == 1 ? "" : "s") not in " + base
+                text: "\(state.unmerged) commit\(state.unmerged == 1 ? "" : "s") not in " + base,
+                date: commits.first?.date
             ))
         }
         return out
@@ -988,8 +1075,8 @@ struct BranchHistoryPage: View {
                 text: commit.subject, detail: commit.hash, who: commit.author
             )
         }
-        if let base = state.base, merged,
-           let when = mergedPull?.mergedAt ?? state.mergedAt {
+        let facts = state.events(mergedPull: mergedPull)
+        if let base = state.base, let when = facts.merged {
             let pull = mergedPull
             out.append(Event(
                 id: "merged", date: when, kind: "Merged", icon: "git-merge",
@@ -1000,7 +1087,7 @@ struct BranchHistoryPage: View {
                 rank: 4
             ))
         }
-        if let when = state.pushedAt {
+        if let when = facts.pushed {
             out.append(Event(
                 id: "pushed", date: when, kind: "Pushed", icon: "arrow-up",
                 tint: Theme.textPositive,
@@ -1014,7 +1101,7 @@ struct BranchHistoryPage: View {
                 tint: Theme.textSecondary, text: "Changes put aside", rank: 1
             ))
         }
-        if let when = state.createdAt {
+        if let when = facts.created {
             out.append(Event(
                 id: "created", date: when, kind: "Created", icon: "git-branch",
                 tint: Theme.textSecondary,
@@ -1064,6 +1151,7 @@ private struct UncommittedFileRow: View {
     let busy: Bool
     let onCommit: () -> Void
     let onDiscard: () -> Void
+    let onAsk: () -> Void
     @State private var hovered = false
 
     private var kind: (label: String, icon: String, tint: Color) {
@@ -1077,13 +1165,18 @@ private struct UncommittedFileRow: View {
 
     var body: some View {
         HStack(spacing: 14) {
+            Text(change.modified.map(HistoryPage.ago) ?? "")
+                .font(.system(size: 12))
+                .monospacedDigit()
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 72, alignment: .leading)
             HStack(spacing: 7) {
                 LucideIcon(kind.icon, size: 14)
                 Text(kind.label)
                     .font(.system(size: 12, weight: .medium))
             }
             .foregroundStyle(kind.tint)
-            .frame(width: 72, alignment: .leading)
+            .frame(width: 150, alignment: .leading)
             Text(summary ?? (change.path as NSString).lastPathComponent)
                 .font(.system(size: 13))
                 .foregroundStyle(summary == nil ? Theme.textSecondary : Theme.text)
@@ -1122,6 +1215,8 @@ private struct UncommittedFileRow: View {
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .contextMenu {
+            Button("Ask About This", action: onAsk)
+            Divider()
             Button("Commit This File", action: onCommit)
             Button("Copy Path") {
                 NSPasteboard.general.clearContents()
@@ -1146,8 +1241,18 @@ private struct HistoryRow: View {
     let detail: String?
     let project: String?
     let help: String
+    /// Right-click ▸ Ask About This: the project the question runs in,
+    /// and where the row sits (a branch) for the model's benefit.
+    var askProject: String? = nil
+    var askContext: String? = nil
     let action: () -> Void
     @State private var hovered = false
+
+    /// The row in words, for the model: "branch x · Commit: Fix y · 3aa18ba".
+    private var askAnchor: String {
+        ([askContext, kind + ": " + text, detail] as [String?])
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+    }
 
     var body: some View {
         HStack(spacing: 14) {
@@ -1198,5 +1303,93 @@ private struct HistoryRow: View {
         .onHover { hovered = $0 }
         .onTapGesture(perform: action)
         .help(help)
+        .contextMenu {
+            if let askProject {
+                Button("Ask About This") {
+                    HistoryAsk.post(project: askProject, anchor: askAnchor)
+                }
+            }
+        }
+    }
+}
+
+enum HistoryAsk {
+    static func post(project: String, anchor: String) {
+        NotificationCenter.default.post(
+            name: .houstonOpenHistoryThread, object: nil,
+            userInfo: ["project": project, "anchor": anchor]
+        )
+    }
+}
+
+
+/// How a project ships from its default branch: an app with a release
+/// script releases a version; a website publishes to a host. Checked on
+/// the files, no spawn.
+enum ShipKind: Equatable {
+    case release
+    /// A website already set up on a host.
+    case linked(PublishPlatform)
+    /// A website with no host yet.
+    case unpublished
+    /// An app (or anything else) without a release script.
+    case none
+
+    static func detect(_ repo: String) -> ShipKind {
+        let fm = FileManager.default
+        let has = { (name: String) in fm.fileExists(atPath: repo + "/" + name) }
+        if fm.isExecutableFile(atPath: repo + "/scripts/release.sh") { return .release }
+        if let platform = PublishPlatform.allCases.first(where: { $0.markers.contains(where: has) }) {
+            return .linked(platform)
+        }
+        let app = has("Package.swift") || has("Cargo.toml") || has("go.mod")
+            || ((try? fm.contentsOfDirectory(atPath: repo)) ?? [])
+                .contains { $0.hasSuffix(".xcodeproj") || $0.hasSuffix(".xcworkspace") }
+        if !app, has("package.json") || has("index.html") { return .unpublished }
+        return .none
+    }
+
+    var isWebsite: Bool {
+        switch self {
+        case .linked, .unpublished: true
+        case .release, .none: false
+        }
+    }
+}
+
+/// A host a website can publish on, driven by its own CLI through npx
+/// (nothing to install first). Setup is the CLI's interactive first
+/// deploy: sign in, create or pick the project, link the folder.
+enum PublishPlatform: CaseIterable, Equatable {
+    case vercel, netlify
+
+    var name: String {
+        switch self {
+        case .vercel: "Vercel"
+        case .netlify: "Netlify"
+        }
+    }
+
+    /// Files the CLI leaves once the folder is linked.
+    var markers: [String] {
+        switch self {
+        case .vercel: [".vercel/project.json", "vercel.json"]
+        case .netlify: [".netlify/state.json", "netlify.toml"]
+        }
+    }
+
+    var publishCommand: String {
+        switch self {
+        case .vercel: "npx vercel deploy --prod --yes"
+        case .netlify: "npx netlify-cli deploy --build --prod"
+        }
+    }
+
+    var setupCommand: String {
+        switch self {
+        // No --yes: the questions ARE the setup.
+        case .vercel: "npx vercel deploy --prod"
+        case .netlify: "npx netlify-cli deploy --build --prod"
+        }
     }
 }

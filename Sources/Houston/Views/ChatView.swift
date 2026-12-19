@@ -645,19 +645,27 @@ struct ChatBrowserView: View {
                                     .foregroundStyle(Theme.link)
                                     .frame(maxWidth: .infinity)
                                 }
-                                ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
-                                    MessageView(
-                                        message: message, harness: ref.harness,
-                                        blockThreads: blockThreads,
-                                        onThread: { anchor in
-                                            openThread(ref: ref, anchor: anchor)
-                                        },
-                                        actions: messageActions(
-                                            ref, message: message,
-                                            previous: index > 0 ? visible[index - 1] : nil
-                                        )
-                                    )
-                                    .id(message.id)
+                                // Older history is LAZY, the newest
+                                // messages eager (2026-12-19). Every scroll
+                                // frame re-validates SwiftUI's whole view
+                                // graph, so an eager transcript scrolled at
+                                // ~6ms a frame (measured, ScrollBench) and
+                                // felt clunky; lazy rows cost ~0.4ms. The
+                                // eager tail keeps what the old all-lazy
+                                // version broke: the bottom (and the
+                                // scroll-to-bottom target) always has real
+                                // heights.
+                                let tailStart = max(0, visible.count - Self.eagerTail)
+                                let rows = Array(visible.enumerated())
+                                if tailStart > 0 {
+                                    LazyVStack(alignment: .leading, spacing: 28) {
+                                        ForEach(rows[..<tailStart], id: \.element.id) { index, _ in
+                                            messageRow(ref, visible, index, blockThreads)
+                                        }
+                                    }
+                                }
+                                ForEach(rows[tailStart...], id: \.element.id) { index, _ in
+                                    messageRow(ref, visible, index, blockThreads)
                                 }
                                 if let session = hub.sessions[ref.filePath] {
                                     LiveTurnView(
@@ -845,6 +853,29 @@ struct ChatBrowserView: View {
             }
             openThread(ref: ref, anchor: anchor)
         }
+    }
+
+    /// How many of the newest messages render eagerly under the lazy
+    /// history.
+    private static let eagerTail = 8
+
+    private func messageRow(
+        _ ref: ChatSessionRef, _ visible: [ChatMessage], _ index: Int,
+        _ blockThreads: [String: [(anchor: String, count: Int)]]
+    ) -> some View {
+        let message = visible[index]
+        return MessageView(
+            message: message, harness: ref.harness,
+            blockThreads: blockThreads,
+            onThread: { anchor in
+                openThread(ref: ref, anchor: anchor)
+            },
+            actions: messageActions(
+                ref, message: message,
+                previous: index > 0 ? visible[index - 1] : nil
+            )
+        )
+        .id(message.id)
     }
 
     /// The transcript's composer — one construction for the loaded
@@ -1713,6 +1744,30 @@ private struct LiveTurnView: View {
         )
     }
 
+    /// The activity row is up: a turn running, a subagent working on, or
+    /// a turn about to start.
+    private var activityShowing: Bool {
+        session.running || session.hasBackgroundAgent || session.turnImminent
+    }
+
+    /// While the agent works, the tool calls at the TAIL of the reply
+    /// ride the activity row (2026-12-17): one line with the indicator,
+    /// what it's doing, and an "N steps" dropdown, instead of a separate
+    /// "N steps" row stacked above it. Once text follows them (or the
+    /// turn ends) they're no longer the tail and fold into the reply
+    /// where they were, the same place the row drew them.
+    private var splitReply: (blocks: [ChatMessage.Block], steps: [ToolCall]) {
+        let blocks = liveReplyBlocks
+        guard activityShowing else { return (blocks, []) }
+        var steps: [ToolCall] = []
+        var end = blocks.count
+        while end > 0, case let .tool(call) = blocks[end - 1] {
+            steps.insert(call, at: 0)
+            end -= 1
+        }
+        return (Array(blocks[..<end]), steps)
+    }
+
     /// Carried exchanges are FINISHED turns waiting on the re-read, so
     /// they render the way it will show them: parsed block shape.
     private var carried: [ChatMessage] {
@@ -1760,7 +1815,8 @@ private struct LiveTurnView: View {
             // Steps stay after the turn ends (2026-10-21): the finished
             // transcript shows them too, so the turn-end swap moves
             // nothing.
-            let replyBlocks = liveReplyBlocks
+            let split = splitReply
+            let replyBlocks = split.blocks
             if !threadTurn, !replyBlocks.isEmpty {
                 MessageView(
                     message: ChatMessage(role: .assistant, blocks: replyBlocks),
@@ -1783,7 +1839,7 @@ private struct LiveTurnView: View {
                         ? { session.reject(approval, feedback: $0) } : nil
                 )
             }
-            if session.running || session.hasBackgroundAgent || session.turnImminent {
+            if activityShowing {
                 // Stop lives in the composer (the send button's slot).
                 // The orbiting solar system is THE activity indicator — no
                 // spinner anywhere in a turn. Thinking adds the CLI's live
@@ -1792,7 +1848,7 @@ private struct LiveTurnView: View {
                 // A background subagent keeps the row up between turns:
                 // Claude ends the turn while the agent works on, and a
                 // bare transcript there read as "done" (2026-10-01).
-                TurnActivityRow(session: session)
+                TurnActivityRow(session: session, steps: threadTurn ? [] : split.steps)
             } else if !session.backgroundTasks.isEmpty {
                 // A background shell (a build, a dev server) outliving the
                 // turn: a quiet line, not the indicator — it can run for hours,
@@ -1810,6 +1866,7 @@ private struct LiveTurnView: View {
             ForEach(session.queued) { held in
                 QueuedMessageRow(
                     text: held.text,
+                    showsShortcuts: held.id == session.queued.last?.id,
                     onSendNow: { session.sendQueuedNow(held.id) },
                     onCancel: { session.cancelQueued(held.id) }
                 )
@@ -1911,6 +1968,11 @@ private struct LiveTurnView: View {
 struct TurnActivityRow: View {
     @ObservedObject var session: ChatAgentSession
     var indicatorSize: CGFloat = 30
+    /// The reply's trailing tool calls: an "N steps" dropdown at the end
+    /// of the line, opening the steps below it.
+    var steps: [ToolCall] = []
+    @State private var stepsOpen = false
+    @State private var stepsHovered = false
 
     /// The step's name without its sentence-ending mark, so the ellipsis
     /// the row adds doesn't follow a period.
@@ -1920,35 +1982,81 @@ struct TurnActivityRow: View {
     }
 
     var body: some View {
-        HStack(spacing: 10) {
-            OrbitIndicator(size: indicatorSize)
-            Group {
-                if !session.running {
-                    // Between turns: the subagent's own progress line, or
-                    // the turn Claude is about to start.
-                    Text((session.backgroundActivity
-                        ?? (session.turnImminent ? "Thinking" : "Subagent working")) + "…")
-                } else if let tokens = session.thinkingTokens {
-                    // The summary's first sentence names the step
-                    // ("Planning the wave physics"); the token count
-                    // rides beside it as progress.
-                    Text(thinkingName + "…")
-                        + Text(tokens > 0 ? "  \(formatTokens(tokens)) tokens" : "")
-                            .foregroundColor(Theme.textSecondary.opacity(0.7))
-                } else {
-                    // What it's doing now: the running tool in plain
-                    // words, "Writing" while the reply streams. Before
-                    // the first event of a turn the model is reading the
-                    // prompt — thinking.
-                    Text(session.activity.map { $0 + "…" } ?? "Thinking…")
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                OrbitIndicator(size: indicatorSize)
+                activityText
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .monospacedDigit()
+                    .contentTransition(.numericText())
+                if !steps.isEmpty {
+                    stepsToggle
+                        .fixedSize()
+                        .layoutPriority(1)
                 }
+                Spacer(minLength: 0)
             }
-            .font(Theme.Fonts.body)
-            .foregroundStyle(Theme.textSecondary)
-            .lineLimit(2)
-            .monospacedDigit()
-            .contentTransition(.numericText())
+            if stepsOpen, !steps.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(steps) { call in
+                        ToolCallView(call: call)
+                    }
+                }
+                // Under the words, not the indicator.
+                .padding(.leading, indicatorSize + 10)
+            }
         }
+    }
+
+    @ViewBuilder
+    private var activityText: some View {
+        if !session.running {
+            // Between turns: the subagent's own progress line, or
+            // the turn Claude is about to start.
+            Text((session.backgroundActivity
+                ?? (session.turnImminent ? "Thinking" : "Subagent working")) + "…")
+        } else if let tokens = session.thinkingTokens {
+            // The summary's first sentence names the step
+            // ("Planning the wave physics"); the token count
+            // rides beside it as progress.
+            Text(thinkingName + "…")
+                + Text(tokens > 0 ? "  \(formatTokens(tokens)) tokens" : "")
+                    .foregroundColor(Theme.textSecondary.opacity(0.7))
+        } else {
+            // What it's doing now: the running tool in plain
+            // words, "Writing" while the reply streams. Before
+            // the first event of a turn the model is reading the
+            // prompt — thinking.
+            Text(session.activity.map { $0 + "…" } ?? "Thinking…")
+        }
+    }
+
+    private var stepsToggle: some View {
+        let failed = steps.filter { $0.status == .failed }.count
+        return Button {
+            withAnimation(.easeOut(duration: 0.15)) { stepsOpen.toggle() }
+        } label: {
+            HStack(spacing: 5) {
+                Text(steps.count == 1 ? "1 step" : "\(steps.count) steps")
+                if failed > 0 {
+                    Text("· \(failed) failed").foregroundStyle(Theme.textDanger)
+                }
+                LucideIcon("chevron-down", size: 11)
+                    .rotationEffect(.degrees(stepsOpen ? 180 : 0))
+            }
+            .font(Theme.Fonts.secondary)
+            .foregroundStyle(stepsHovered ? Theme.text : Theme.textSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(Theme.text.opacity(stepsHovered ? 0.09 : 0.05)))
+            .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .onHover { stepsHovered = $0 }
+        .help(stepsOpen ? "Hide the steps" : "Show the steps")
     }
 }
 
@@ -2085,28 +2193,15 @@ private struct ChatScrollDots: View {
 
 private struct QueuedMessageRow: View {
     let text: String
-    /// The ⬆ beside the ✕: interrupt the running turn and send this
-    /// held message now.
+    /// The newest held message answers the composer's ⌘↩ / Esc, so only
+    /// its actions wear the key hints.
+    var showsShortcuts = false
+    /// Interrupt the running turn and send this held message now.
     let onSendNow: () -> Void
     let onCancel: () -> Void
 
-    @State private var hovered = false
-
     var body: some View {
-        HStack(alignment: .top, spacing: 6) {
-            Spacer(minLength: 40)
-            if hovered {
-                CircleIconButton(
-                    icon: "x", iconSize: 9,
-                    help: "Remove this held message",
-                    action: onCancel
-                )
-                CircleIconButton(
-                    icon: "arrow-up", iconSize: 9,
-                    help: "Send now — interrupts the current turn",
-                    action: onSendNow
-                )
-            }
+        VStack(alignment: .trailing, spacing: 4) {
             HStack(spacing: 6) {
                 LucideIcon("clock", size: 12)
                     .foregroundStyle(Theme.textSecondary)
@@ -2123,10 +2218,86 @@ private struct QueuedMessageRow: View {
                     .fill(Theme.attachedWellFill)
             )
             .opacity(0.65)
+            .help("Queued. Sends when the current turn finishes.")
+            HStack(spacing: 2) {
+                QueuedAction(
+                    title: "Send Now", keys: showsShortcuts ? "⌘↩" : nil,
+                    help: "Stop the current turn and send this now",
+                    action: onSendNow
+                )
+                QueuedAction(
+                    title: "Cancel", keys: showsShortcuts ? "Esc" : nil,
+                    help: "Remove this message",
+                    action: onCancel
+                )
+            }
         }
+        .padding(.leading, 40)
         .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+/// One of a held message's actions: a quiet text button with its key.
+private struct QueuedAction: View {
+    let title: String
+    let keys: String?
+    let help: String
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                Text(title)
+                    .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+                if let keys {
+                    Text(keys)
+                        .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                }
+            }
+            .font(.system(size: 12))
+            .padding(.horizontal, 6)
+            .frame(height: 22)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(hovered ? Theme.rowHovered : .clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
         .onHover { hovered = $0 }
-        .help("Queued — sends when the current turn finishes")
+        .help(help)
+    }
+}
+
+/// The composer's "+": a rounded-square wash on hover and an instant
+/// "Add" tip above it (the system tooltip waits about a second).
+private struct ComposerAddButton: View {
+    let action: () -> Void
+    @State private var hovered = false
+
+    var body: some View {
+        Button(action: action) {
+            LucideIcon("plus", size: 17)
+                .foregroundStyle(Theme.text)
+                .frame(width: 30, height: 30)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(hovered ? Theme.rowHovered : .clear)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .overlay(alignment: .top) {
+            if hovered {
+                TipCard(text: "Add")
+                    .fixedSize()
+                    .offset(y: -30)
+                    .allowsHitTesting(false)
+            }
+        }
+        .accessibilityLabel("Add")
     }
 }
 
@@ -2573,11 +2744,8 @@ private struct ChatComposer: View {
     @State private var completionIndex = 0
     @ObservedObject private var fileIndex = ProjectFileIndex.shared
     @ObservedObject private var claudeAuth = ClaudeAuthStore.shared
-    @ObservedObject private var mcpStore = MCPStatusStore.shared
     @ObservedObject private var connections = ConnectionStore.shared
     @ObservedObject private var providerKeys = ProviderAuthStore.shared
-    /// Servers whose reconnect notice was dismissed.
-    @State private var dismissedMCP: Set<String> = []
     /// Images (or files) staged for the next send — shown as thumbnails,
     /// sent as quoted paths appended to the message text.
     @State private var attachments: [URL] = []
@@ -2649,16 +2817,6 @@ private struct ChatComposer: View {
                 .foregroundStyle(Theme.textDanger)
                 .modifier(AboveInputRow(attached: attached))
                 .transition(.opacity)
-            }
-            // A connector the project uses has lost its sign-in.
-            if model.harness == .claude, let projectPath {
-                let needing = (mcpStore.statuses[projectPath]?.servers ?? [])
-                    .filter { $0.state == .needsAuth && !dismissedMCP.contains($0.name) }
-                if !needing.isEmpty {
-                    mcpNotice(needing, path: projectPath)
-                        .modifier(AboveInputRow(attached: attached))
-                        .transition(.opacity)
-                }
             }
             // The picked model's service (OpenAI, Grok, Gemini…) isn't
             // signed in: say so before the send, with the way in.
@@ -2920,14 +3078,7 @@ private struct ChatComposer: View {
     }
 
     private var attachButton: some View {
-        Button(action: attachImage) {
-            LucideIcon("plus", size: 14)
-                .foregroundStyle(Theme.text)
-                .frame(width: 30, height: 30)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("Attach an image (inserts its path)")
+        ComposerAddButton(action: attachImage)
     }
 
     /// Project + model + harness + effort + meter.
@@ -2999,47 +3150,6 @@ private struct ChatComposer: View {
     /// The card's corner radius: 12 on a transcript's compact bar
     /// (Figma 778:1713), 16 on the taller new-chat card.
     private var cardRadius: CGFloat { attached ? 12 : 16 }
-
-    /// "A connector this session uses needs to reconnect." with a button
-    /// per server, and the dialog behind "All servers".
-    private func mcpNotice(_ servers: [MCPStatusStore.Server], path: String) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .top) {
-                Text(servers.count == 1
-                    ? "A connector this session uses needs to reconnect."
-                    : "\(servers.count) connectors this session uses need to reconnect.")
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.text)
-                Spacer(minLength: 8)
-                Button {
-                    dismissedMCP.formUnion(servers.map(\.name))
-                } label: {
-                    LucideIcon("x", size: 14)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 24, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .help("Dismiss")
-            }
-            HStack(spacing: 8) {
-                ForEach(servers.prefix(3)) { server in
-                    HoustonButton(
-                        title: mcpStore.authInFlight.contains(server.name)
-                            ? "Connecting…" : "Reconnect \(server.name)",
-                        enabled: !mcpStore.authInFlight.contains(server.name)
-                    ) { mcpStore.login(server: server.name, path: path) }
-                }
-                HoustonButton(title: "All servers", variant: .ghost) {
-                    NotificationCenter.default.post(name: .houstonOpenMCPDialog, object: path)
-                }
-            }
-        }
-        .padding(14)
-        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.inputFill.opacity(0.5)))
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.inputBorder, lineWidth: 1))
-        .onAppear { mcpStore.refreshIfStale(path: path) }
-    }
 
     // MARK: Control chips
 
@@ -3363,11 +3473,17 @@ private struct ChatComposer: View {
                 // Shift+Enter breaks the line; plain Enter still submits
                 // via onSubmit.
                 .onKeyPress(keys: [.return], phases: .down) { press in
+                    if press.modifiers.contains(.command),
+                       let session = runningSession, let held = session.queued.last {
+                        session.sendQueuedNow(held.id)
+                        return .handled
+                    }
                     if !completions.isEmpty, !press.modifiers.contains(.shift) {
                         accept(completions[min(completionIndex, completions.count - 1)])
                         return .handled
                     }
                     guard press.modifiers.contains(.shift) else { return .ignored }
+                    if ComposerLists.continueList() { return .handled }
                     // At the caret, not the end: text after it moves to
                     // the new line.
                     if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
@@ -3377,12 +3493,13 @@ private struct ChatComposer: View {
                     }
                     return .handled
                 }
-                .onKeyPress(.tab) {
-                    if !completions.isEmpty {
+                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")], phases: .down) { press in
+                    let back = press.key == KeyEquivalent("\u{19}") || press.modifiers.contains(.shift)
+                    if !back, !completions.isEmpty {
                         accept(completions[min(completionIndex, completions.count - 1)])
                         return .handled
                     }
-                    return .ignored
+                    return ComposerLists.indent(outdent: back) ? .handled : .ignored
                 }
                 .onKeyPress(.upArrow) {
                     guard !completions.isEmpty else { return .ignored }
@@ -3395,11 +3512,18 @@ private struct ChatComposer: View {
                     return .handled
                 }
                 .onKeyPress(.escape) {
-                    guard !completions.isEmpty else { return .ignored }
-                    completions = []
-                    return .handled
+                    if !completions.isEmpty {
+                        completions = []
+                        return .handled
+                    }
+                    if let session = runningSession, let held = session.queued.last {
+                        session.cancelQueued(held.id)
+                        return .handled
+                    }
+                    return .ignored
                 }
                 .onChange(of: draft) { _, text in
+                    if inputFocused { ComposerLists.promoteBullet() }
                     promoteDroppedImagePaths(text)
                     refreshCompletions(text)
                 }
@@ -3484,7 +3608,7 @@ private struct ChatComposer: View {
     }
 
     private func send() {
-        let base = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = ComposerLists.outgoing(draft).trimmingCharacters(in: .whitespacesAndNewlines)
         // Attachments travel as file paths in the message text — both
         // CLIs read images straight off disk, same as the terminal.
         // Capsules lead as their marker lines, fragments as their marker
@@ -3732,6 +3856,12 @@ private struct ChatComposer: View {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fill)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            ImageLightbox.show(image, openInPreview: {
+                                NSWorkspace.shared.open(url)
+                            })
+                        }
                 } else {
                     Image(nsImage: NSWorkspace.shared.icon(forFile: url.path))
                         .resizable()
@@ -3963,13 +4093,15 @@ struct MessageView: View {
     /// / branch) under it on hover. nil for live and carried turns.
     var actions: MessageActions? = nil
 
-    @ObservedObject var style = ChatStyleStore.shared
-    @State private var hovered = false
+    /// Hover lives in a reference the body never reads, so the pointer
+    /// crossing a message (which scrolling does constantly) re-renders
+    /// only the toolbar, never the message's text.
+    @State private var hover = HoverFlag()
 
     var body: some View {
         if message.role == .user {
-            // The user's turn: a brand-orange card pushed right; white
-            // text — chatUserFill is picked to hold 4.5:1 under it.
+            // The user's turn: a quiet neutral card pushed right
+            // (2026-12-17; it wore the accent color before), body text.
             VStack(alignment: .trailing, spacing: 4) {
                 HStack {
                     Spacer(minLength: 0)
@@ -3978,33 +4110,29 @@ struct MessageView: View {
                     }
                     .padding(.horizontal, 12)
                     .padding(.vertical, 13)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusFloat).fill(style.bubble))
+                    .background(RoundedRectangle(cornerRadius: Theme.radiusFloat).fill(Theme.chatUserBubble))
                     .frame(maxWidth: 500, alignment: .trailing)
                 }
                 if let actions {
-                    MessageToolbar(message: message, actions: actions, visible: hovered)
+                    HoverToolbar(hover: hover, message: message, actions: actions)
                 }
             }
-            .onHover { hovered = $0 }
+            .onHover { hover.set($0) }
         } else {
             // The agent's turn: plain rich text on the page. 12pt between
             // blocks — thoughts, tool folds, and prose need air to read
             // as separate beats (8 packed them into one column of lines).
             VStack(alignment: .leading, spacing: 12) {
-                if showsHeader {
-                    Text(harness.rawValue.uppercased())
-                        .font(Theme.Fonts.label)
-                        .kerning(0.5)
-                        .foregroundStyle(Theme.heading)
-                }
+                // No harness label over replies (2026-12-17): the user
+                // bubble on the right is the only speaker marker needed.
                 blocksView
                 if let actions {
-                    MessageToolbar(message: message, actions: actions, visible: hovered)
+                    HoverToolbar(hover: hover, message: message, actions: actions)
                         .padding(.top, -6)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .onHover { hovered = $0 }
+            .onHover { hover.set($0) }
         }
     }
 
@@ -4126,7 +4254,7 @@ struct MessageView: View {
             let prose = MarkdownBlockView(
                 text: text,
                 color: message.role == .user
-                    ? style.text
+                    ? Theme.text
                     : (isNarration(index) ? Theme.textSecondary : Theme.chatProse),
                 accent: message.role == .user
             )
@@ -4361,13 +4489,14 @@ private struct ThreadableBlock<Content: View>: View {
     let onOpen: (String) -> Void
     @ViewBuilder let content: () -> Content
 
-    @State private var hovered = false
+    /// Not observed here: only the overlay re-renders on hover.
+    @State private var hover = HoverFlag()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             content()
                 .overlay(alignment: .topTrailing) {
-                    if hovered {
+                    HoverGate(hover: hover) {
                         Button {
                             onOpen(anchor)
                         } label: {
@@ -4401,7 +4530,7 @@ private struct ThreadableBlock<Content: View>: View {
                 }
             }
         }
-        .onHover { hovered = $0 }
+        .onHover { hover.set($0) }
     }
 
     /// One thread's chip. A lone thread reads as its reply count; when
@@ -4416,8 +4545,8 @@ private struct ThreadableBlock<Content: View>: View {
 }
 
 /// An attached image in a transcript bubble: a real thumbnail (the path
-/// still travels in the message text for the CLI). Click opens the file;
-/// a deleted temp file degrades to a filename chip.
+/// still travels in the message text for the CLI). Click shows it large
+/// (`ImageLightbox`); a deleted temp file degrades to a filename chip.
 private struct ChatImageBlock: View {
     /// A file the composer attached (rendered live from disk), or the
     /// bytes a transcript line carries (a paste — Claude stores it
@@ -4503,7 +4632,7 @@ private struct ChatImageBlock: View {
                     RoundedRectangle(cornerRadius: Theme.radiusSurface)
                         .strokeBorder(Color.black.opacity(0.15), lineWidth: 1)
                 )
-                .onTapGesture { open() }
+                .onTapGesture { ImageLightbox.show(image, openInPreview: { open() }) }
                 .help(path.isEmpty
                     ? "Pasted image" : (path as NSString).abbreviatingWithTildeInPath)
         } else {
@@ -4513,12 +4642,12 @@ private struct ChatImageBlock: View {
                     .font(Theme.Fonts.bodyMedium)
                     .lineLimit(1)
             }
-            .foregroundStyle(Color.white.opacity(0.8))
+            .foregroundStyle(Theme.textSecondary)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(
                 RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(Color.white.opacity(0.22))
+                    .fill(Theme.onUserBubbleFill)
             )
             .help("The image file is no longer on disk")
         }
@@ -4553,13 +4682,13 @@ struct CapsuleChip: View {
                 .help("Remove")
             }
         }
-        .foregroundStyle(accent ? .white : Theme.text)
+        .foregroundStyle(Theme.text)
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusControl)
                 .fill(accent
-                    ? Color.white.opacity(hovered ? 0.3 : 0.22)
+                    ? (hovered ? Theme.rowHovered : Theme.onUserBubbleFill)
                     : (hovered ? Theme.rowHovered : Theme.panelFill))
         )
         .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
@@ -4601,12 +4730,12 @@ struct FragmentChip: View {
                 .help("Remove")
             }
         }
-        .foregroundStyle(accent ? .white : Theme.text)
+        .foregroundStyle(Theme.text)
         .padding(.horizontal, 9)
         .padding(.vertical, 5)
         .background(
             RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(accent ? Color.white.opacity(0.22) : Theme.panelFill)
+                .fill(accent ? Theme.onUserBubbleFill : Theme.panelFill)
         )
         .help("A quoted piece of an earlier chat, attached as context")
     }
@@ -4841,11 +4970,12 @@ struct MarkdownBlockView: View {
     private func styled(
         _ body: String, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat = 0
     ) -> some View {
-        Text(ChatRenderCache.styled(body, size: size, weight: weight, spacing: spacing, accent: accent) {
+        let attr = ChatRenderCache.styled(body, size: size, weight: weight, spacing: spacing, accent: accent) {
             Self.selectionStable(
                 Self.inline(body, onAccent: accent), size: size, weight: weight, spacing: spacing
             )
-        })
+        }
+        return Text(attr)
             .font(.system(size: size, weight: weight))
             .lineSpacing(spacing)
             .foregroundStyle(color)
@@ -4859,6 +4989,7 @@ struct MarkdownBlockView: View {
             // User bubbles (accent) hug their text; assistant prose fills
             // the column.
             .frame(maxWidth: accent ? nil : .infinity, alignment: .leading)
+            .modifier(LinkInteraction(text: attr, size: size, weight: weight, spacing: spacing))
     }
 
     /// Pins the AppKit line height to SwiftUI's own line metrics (ascender
@@ -4890,7 +5021,7 @@ struct MarkdownBlockView: View {
         where run.inlinePresentationIntent?.contains(.code) == true {
             attr[run.range].font = .system(size: 13.5, design: .monospaced)
             attr[run.range].backgroundColor = onAccent
-                ? Color.white.opacity(0.22)
+                ? Theme.onUserBubbleFill
                 : Theme.attachedWellFill
         }
         return attr
@@ -5386,6 +5517,78 @@ enum ChatRenderSelfTest {
             "Update a.swift, b.swift, c and 1 more")
         try? FileManager.default.removeItem(atPath: repo)
 
+        // Branch history: events come from real events (reflog times, a
+        // real remote copy, the branch's own commits), never inferred
+        // from a tip that equals main.
+        do {
+            let root = FileManager.default.temporaryDirectory
+                .appendingPathComponent("houston-branch-\(UUID().uuidString.prefix(6))").path
+            let origin = root + "/origin.git", work = root + "/work"
+            try? FileManager.default.createDirectory(atPath: root, withIntermediateDirectories: true)
+            let git = { (args: [String]) in _ = GitActions.run(args, in: work) }
+            _ = GitActions.run(["init", "-q", "--bare", "-b", "main", origin], in: root)
+            _ = GitActions.run(["clone", "-q", origin, work], in: root)
+            git(["config", "user.email", "t@example.com"]); git(["config", "user.name", "T"])
+            // The base commit is OLD, so an event wrongly timed by it shows.
+            let old = "2020-01-01T00:00:00Z"
+            setenv("GIT_COMMITTER_DATE", old, 1); setenv("GIT_AUTHOR_DATE", old, 1)
+            try? "a\n".write(toFile: work + "/a.txt", atomically: true, encoding: .utf8)
+            git(["switch", "-q", "-c", "main"]); git(["add", "-A"]); git(["commit", "-q", "-m", "base"])
+            unsetenv("GIT_COMMITTER_DATE"); unsetenv("GIT_AUTHOR_DATE")
+            git(["push", "-q", "-u", "origin", "main"])
+            git(["fetch", "-q"])
+            let start = Date().addingTimeInterval(-5)
+            let recent = { (d: Date?) in d.map { $0 >= start } ?? false }
+            func commit(_ name: String) {
+                try? name.write(toFile: work + "/" + name, atomically: true, encoding: .utf8)
+                git(["add", "-A"]); git(["commit", "-q", "-m", name])
+            }
+
+            // 1. Fresh branch at origin/main: only Created, timed now.
+            git(["switch", "-q", "-c", "fresh", "origin/main"])
+            let fresh = WorkHistoryStore.branchState(repo: work, branch: "fresh")
+            let freshEvents = fresh.events(mergedPull: nil)
+            expect("fresh branch: created now, not merged, not pushed",
+                [recent(freshEvents.created), freshEvents.merged == nil, freshEvents.pushed == nil,
+                 fresh.hasUpstream, fresh.unmerged == 0, fresh.ownCommits == 0],
+                [true, true, true, false, true, true])
+            expect("fresh branch lists no commits",
+                WorkHistoryStore.branchLog(repo: work, branch: "fresh").commits.count, 0)
+
+            // 2. Local commits, never pushed.
+            commit("local.txt")
+            let local = WorkHistoryStore.branchState(repo: work, branch: "fresh")
+            let localEvents = local.events(mergedPull: nil)
+            expect("unpushed branch: not merged, not pushed, 1 own commit",
+                [localEvents.merged == nil, localEvents.pushed == nil, local.hasUpstream,
+                 local.unmerged == 1],
+                [true, true, false, true])
+
+            // 3. Pushed, with an open PR. The branch tracks origin/main,
+            //    so a plain push would be refused: push must publish it.
+            let pushOK = GitActions.push(in: work).ok
+            let pushed = WorkHistoryStore.branchState(repo: work, branch: "fresh")
+            let openPR = BranchPull(number: 1, title: "t", url: "u", branch: "fresh", status: .open)
+            let pushedEvents = pushed.events(mergedPull: [openPR].first { $0.status == .merged })
+            expect("pushed branch with an open PR: pushed now, not merged",
+                [pushOK, pushed.hasUpstream, recent(pushedEvents.pushed), pushedEvents.merged == nil,
+                 pushed.ahead == 0],
+                [true, true, true, true, true])
+
+            // 4a. PR merged on GitHub (a squash: main never gets the commits).
+            let mergedDay = Date(timeIntervalSince1970: 1_790_000_000)
+            let mergedPR = BranchPull(number: 1, title: "t", url: "u", branch: "fresh",
+                                  status: .merged, mergedAt: mergedDay)
+            expect("merged PR: Merged at the PR's time",
+                pushed.events(mergedPull: mergedPR).merged, mergedDay)
+            // 4b. Merged locally into main.
+            git(["switch", "-q", "main"]); git(["merge", "-q", "--no-ff", "--no-edit", "fresh"])
+            let merged = WorkHistoryStore.branchState(repo: work, branch: "fresh")
+            expect("merged locally: Merged now",
+                [merged.mergedIntoBase, recent(merged.events(mergedPull: nil).merged)], [true, true])
+            try? FileManager.default.removeItem(atPath: root)
+        }
+
         // Incremental transcript reads on real Claude transcripts.
         let projects = NSHomeDirectory() + "/.claude/projects"
         let samples = ((try? FileManager.default.subpathsOfDirectory(atPath: projects)) ?? [])
@@ -5483,5 +5686,34 @@ enum ChatRenderCache {
         if styledByKey.count >= cap { styledByKey.removeAll(keepingCapacity: true) }
         styledByKey[key] = made
         return made
+    }
+}
+
+
+/// A hover bit held by reference: the view that owns it doesn't observe
+/// it, only the small `HoverGate` / `HoverToolbar` children do.
+final class HoverFlag: ObservableObject {
+    @Published private(set) var on = false
+    func set(_ value: Bool) { if on != value { on = value } }
+}
+
+/// Shows its content only while the flag is on.
+struct HoverGate<Content: View>: View {
+    @ObservedObject var hover: HoverFlag
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        if hover.on { content() }
+    }
+}
+
+/// The message toolbar, revealed by the message's hover flag.
+struct HoverToolbar: View {
+    @ObservedObject var hover: HoverFlag
+    let message: ChatMessage
+    let actions: MessageActions
+
+    var body: some View {
+        MessageToolbar(message: message, actions: actions, visible: hover.on)
     }
 }

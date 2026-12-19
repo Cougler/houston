@@ -197,6 +197,12 @@ enum MainMenu {
         gitSheet.keyEquivalent = "g"
         gitSheet.keyEquivalentModifierMask = [.command]
         viewMenu.addItem(gitSheet)
+        let simulator = ClosureMenuItem("Simulator") {
+            NotificationCenter.default.post(name: .houstonToggleSimulator, object: nil)
+        }
+        simulator.keyEquivalent = "i"
+        simulator.keyEquivalentModifierMask = [.command, .shift]
+        viewMenu.addItem(simulator)
         viewItem.submenu = viewMenu
         main.addItem(viewItem)
 

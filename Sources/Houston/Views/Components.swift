@@ -226,7 +226,7 @@ struct HoustonButton: View {
 
     private var ink: Color {
         switch style {
-        case .primary: Theme.ctaText
+        case .primary: Theme.primaryText
         case .destructive: .white
         case .secondary, .outline: Theme.text
         case .ghost: hovered ? Theme.text : Theme.textSecondary
@@ -235,7 +235,7 @@ struct HoustonButton: View {
 
     private var fill: Color {
         switch style {
-        case .primary: Theme.ctaFill.opacity(hovered && !hoverPrimary ? 0.9 : 1)
+        case .primary: Theme.primaryFill.opacity(hovered && !hoverPrimary ? 0.9 : 1)
         case .destructive: Theme.closeRed.opacity(hovered ? 0.9 : 1)
         case .secondary: Theme.buttonFill.opacity(hovered ? 0.8 : 1)
         case .outline, .ghost: hovered ? Theme.buttonFill : .clear

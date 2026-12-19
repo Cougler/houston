@@ -265,7 +265,15 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     /// that isn't there.
     var forkFromID: String?
     var forkFile: String?
+    /// A history thread: a brand-new session whose id was chosen up
+    /// front (`--session-id`), so its transcript lands at this path.
+    /// Once the file exists it resumes like any chat.
+    var newSessionFile: String?
     @Published private(set) var running = false
+    /// The MCP servers this session's process loaded (Claude only): the
+    /// init event's list, then the live `mcp_status` answer. nil until
+    /// the process has reported.
+    @Published private(set) var mcpServers: [SessionMCP]?
     @Published private(set) var pendingUserText: String?
     /// Finished blocks of the running turn (text runs + tool chips).
     @Published private(set) var liveBlocks: [ChatMessage.Block] = []
@@ -543,6 +551,38 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 "jsonrpc": "2.0", "method": "session/cancel",
                 "params": ["sessionId": sessionID],
             ])
+        }
+    }
+
+    /// Ask the live process for its MCP servers' current status
+    /// (`mcp_status`, verified on the CLI 2026-12-18).
+    func refreshMCP() {
+        guard harness == .claude, transport?.isRunning == true else { return }
+        controlCounter += 1
+        transport?.write([
+            "type": "control_request",
+            "request_id": "houston-\(controlCounter)",
+            "request": ["subtype": "mcp_status"],
+        ])
+    }
+
+    /// Turn one server on or off (`mcp_toggle`). The CLI saves it for
+    /// the project (`disabledMcpServers` in ~/.claude.json), so it holds
+    /// for later sessions there too.
+    func setMCP(_ name: String, enabled: Bool) {
+        guard harness == .claude, transport?.isRunning == true else { return }
+        controlCounter += 1
+        transport?.write([
+            "type": "control_request",
+            "request_id": "houston-\(controlCounter)",
+            "request": ["subtype": "mcp_toggle", "serverName": name, "enabled": enabled],
+        ])
+        if let index = mcpServers?.firstIndex(where: { $0.name == name }) {
+            mcpServers?[index].status = enabled ? "pending" : "disabled"
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            self?.refreshMCP()
         }
     }
 
@@ -870,6 +910,9 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             if let fork = forkFromID, let id = sessionID,
                !(forkFile.map { FileManager.default.fileExists(atPath: $0) } ?? false) {
                 args += ["--resume", fork, "--fork-session", "--session-id", id]
+            } else if let file = newSessionFile, let id = sessionID,
+                      !FileManager.default.fileExists(atPath: file) {
+                args += ["--session-id", id]
             } else if let id = sessionID {
                 forkFromID = nil
                 args += ["--resume", id]
@@ -901,6 +944,15 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             switch o["subtype"] as? String {
             case "init":
                 if let id = o["session_id"] as? String { sessionID = id }
+                if let list = o["mcp_servers"] as? [[String: Any]] {
+                    mcpServers = list.compactMap(SessionMCP.init)
+                    // Init reports most as "pending"; the live status
+                    // lands a beat later.
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(3))
+                        self?.refreshMCP()
+                    }
+                }
             case "thinking_tokens":
                 // The CLI's own running estimate for the open thinking
                 // block — the same number the terminal's spinner shows.
@@ -1036,6 +1088,21 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                       case var .tool(call) = liveBlocks[index] else { continue }
                 call.applyClaudeResult(block: block, structured: o["tool_use_result"])
                 liveBlocks[index] = .tool(call)
+            }
+        case "control_response":
+            // Answers to OUR control requests; only mcp_status carries a
+            // payload Houston reads.
+            if let response = o["response"] as? [String: Any],
+               let body = response["response"] as? [String: Any],
+               let list = body["mcpServers"] as? [[String: Any]] {
+                let servers = list.compactMap(SessionMCP.init)
+                if servers != mcpServers { mcpServers = servers }
+                if servers.contains(where: { $0.status == "pending" }) {
+                    Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .seconds(3))
+                        self?.refreshMCP()
+                    }
+                }
             }
         case "control_request":
             guard let id = o["request_id"] as? String,
@@ -2073,7 +2140,8 @@ final class ChatSessionHub: ObservableObject {
     /// that may not exist yet; its session forks from that pane session on
     /// first spawn (see `ChatAgentSession.forkFromID`).
     func session(
-        for ref: ChatSessionRef, project: String, forkOf: String? = nil
+        for ref: ChatSessionRef, project: String, forkOf: String? = nil,
+        fresh: Bool = false
     ) -> ChatAgentSession {
         if let existing = sessions[ref.filePath] { return existing }
         let file = (ref.filePath as NSString).lastPathComponent
@@ -2092,6 +2160,9 @@ final class ChatSessionHub: ObservableObject {
            !FileManager.default.fileExists(atPath: ref.filePath) {
             session.forkFromID = forkOf
             session.forkFile = ref.filePath
+        } else if fresh, ref.harness == .claude,
+                  !FileManager.default.fileExists(atPath: ref.filePath) {
+            session.newSessionFile = ref.filePath
         }
         sessions[ref.filePath] = session
         seedContext(session, transcript: ref.filePath)
@@ -2165,5 +2236,29 @@ final class ChatSessionHub: ObservableObject {
         for session in drafts.values { session.shutdown() }
         sessions = [:]
         drafts = [:]
+    }
+}
+
+
+/// One MCP server as a live Claude session sees it: the init event's
+/// `{name, status, source}`, or `mcp_status`'s richer entry (title,
+/// tools, transport). Status: connected / pending / needs-auth / failed
+/// / disabled.
+struct SessionMCP: Equatable, Identifiable {
+    var id: String { name }
+    let name: String
+    var status: String
+    var title: String?
+    var toolCount: Int?
+    var transport: String?
+
+    init?(_ o: [String: Any]) {
+        guard let name = o["name"] as? String else { return nil }
+        self.name = name
+        status = o["status"] as? String ?? "pending"
+        title = (o["serverInfo"] as? [String: Any])?["title"] as? String
+            ?? (o["serverInfo"] as? [String: Any])?["name"] as? String
+        toolCount = (o["tools"] as? [Any])?.count
+        transport = o["transport"] as? String
     }
 }

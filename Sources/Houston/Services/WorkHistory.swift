@@ -31,6 +31,11 @@ struct ProjectHistory: Identifiable, Equatable, Sendable {
     var behind: Int?
     /// "merge" / "rebase" / "cherry-pick" left unfinished in the tree.
     var unfinished: String?
+    /// When the unfinished operation started (its marker file's mtime).
+    var unfinishedAt: Date?
+    /// Oldest commit not pushed yet; newest commit waiting to be pulled.
+    var aheadSince: Date?
+    var behindLatest: Date?
     var commits: [Commit] = []
 
     var id: String { path }
@@ -177,17 +182,27 @@ final class WorkHistoryStore: ObservableObject {
             if parts.count == 2 {
                 history.behind = parts[0]
                 history.ahead = parts[1]
+                if parts[1] > 0 {
+                    history.aheadSince = Self.commitTime(
+                        git(["log", "--format=%ct", "@{upstream}..HEAD"], in: path), last: true)
+                }
+                if parts[0] > 0 {
+                    history.behindLatest = Self.commitTime(
+                        git(["log", "-1", "--format=%ct", "HEAD..@{upstream}"], in: path), last: false)
+                }
             }
         }
 
         if let gitDir {
-            if fm.fileExists(atPath: gitDir + "/MERGE_HEAD") {
-                history.unfinished = "merge"
-            } else if fm.fileExists(atPath: gitDir + "/rebase-merge")
-                        || fm.fileExists(atPath: gitDir + "/rebase-apply") {
-                history.unfinished = "rebase"
-            } else if fm.fileExists(atPath: gitDir + "/CHERRY_PICK_HEAD") {
-                history.unfinished = "cherry-pick"
+            for (marker, kind) in [
+                ("MERGE_HEAD", "merge"), ("rebase-merge", "rebase"),
+                ("rebase-apply", "rebase"), ("CHERRY_PICK_HEAD", "cherry-pick"),
+            ] {
+                let file = gitDir + "/" + marker
+                guard fm.fileExists(atPath: file) else { continue }
+                history.unfinished = kind
+                history.unfinishedAt = (try? fm.attributesOfItem(atPath: file))?[.modificationDate] as? Date
+                break
             }
         }
 
@@ -205,14 +220,23 @@ final class WorkHistoryStore: ObservableObject {
         /// The default branch it is measured against; nil when it IS
         /// the default branch (or there is none).
         var base: String?
-        /// Every commit of the branch is already in `base`.
+        /// The branch had commits of its own and every one is now in
+        /// `base`. Never true for a branch that only points at base.
         var mergedIntoBase = false
-        /// Commits `base` doesn't have.
+        /// The branch's own commits `base` doesn't have.
         var unmerged = 0
-        /// Has a remote counterpart.
+        /// Commits made on the branch since it was created (first-parent).
+        /// nil = no reflog to tell.
+        var ownCommits: Int?
+        /// A copy of THIS branch exists on the remote
+        /// (`refs/remotes/<remote>/<branch>`). Tracking origin/main, as a
+        /// branch made from it does, is not that.
         var hasUpstream = false
         var ahead = 0
         var behind = 0
+        /// Oldest commit not pushed yet; newest commit waiting to be pulled.
+        var aheadSince: Date?
+        var behindLatest: Date?
         /// The branch is out in a checkout (main or a worktree).
         var checkedOut = false
         /// That checkout's folder.
@@ -224,9 +248,11 @@ final class WorkHistoryStore: ObservableObject {
         var stashes = 0
         /// When the branch landed in `base` (its merge commit there).
         var mergedAt: Date?
-        /// When the remote copy last moved (a push from here).
+        /// When the remote copy last moved (a push from here), from that
+        /// ref's reflog. nil when there is no remote copy.
         var pushedAt: Date?
-        /// When the branch was made, and from what.
+        /// When the branch was made (its reflog's creation entry, NOT the
+        /// base commit's time), and from what. nil when unknown.
         var createdAt: Date?
         var createdFrom: String?
         /// This branch's stashes, newest first.
@@ -235,12 +261,21 @@ final class WorkHistoryStore: ObservableObject {
         var mainCheckoutBranch: String?
     }
 
+    /// The branch page's dated events, decided from real events only.
+    struct Events: Equatable {
+        var merged: Date?
+        var pushed: Date?
+        var created: Date?
+    }
+
     struct FileChange: Equatable, Sendable, Identifiable {
         let path: String
         /// "new", "deleted", "renamed" or "edited".
         let status: String
         var added: Int?
         var removed: Int?
+        /// When the file was last touched (a deleted file: its folder).
+        var modified: Date?
         var id: String { path }
     }
 
@@ -251,22 +286,64 @@ final class WorkHistoryStore: ObservableObject {
                 .split(separator: "\n").map(String.init)
         )
         let base = BranchPullStore.defaultBranch(gitDir: repo + "/.git", among: names)
+        func count(_ args: [String]) -> Int? {
+            git(["rev-list", "--count"] + args, in: repo)
+                .flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
+        }
+        // Creation: the reflog's first entry, timed by the REFLOG (when it
+        // happened), never by the commit it points at.
+        let branchLog = reflog("refs/heads/" + branch, in: repo)
+        var createdHash: String?
+        if let first = branchLog.last, first.subject.hasPrefix("branch: Created from ") {
+            state.createdAt = first.time
+            createdHash = first.hash
+            let from = first.subject.dropFirst("branch: Created from ".count)
+            state.createdFrom = from == "HEAD" ? nil : String(from)
+        }
+        if let createdHash {
+            state.ownCommits = count(["--first-parent", createdHash + ".." + branch])
+        }
         if base != branch, names.contains(base) {
             state.base = base
-            if let count = git(["rev-list", "--count", base + ".." + branch], in: repo)
-                .flatMap({ Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }) {
-                state.unmerged = count
-                state.mergedIntoBase = count == 0
-            }
+            // Own commits base lacks: excluding the creation point keeps a
+            // local base that's behind origin from counting origin's
+            // commits as the branch's.
+            state.unmerged = count(
+                [branch, "^" + base] + (createdHash.map { ["^" + $0] } ?? [])
+            ) ?? 0
+            let reachable = git(["merge-base", "--is-ancestor", branch, base], in: repo) != nil
+            // Merged needs commits of its own: a branch that only points
+            // at base is trivially "reachable" and was never merged. With
+            // no reflog to count them, nothing is claimed (a GitHub PR's
+            // merged state still says it, in the view).
+            state.mergedIntoBase = reachable && (state.ownCommits ?? 0) > 0
         }
-        if let counts = git(
-            ["rev-list", "--left-right", "--count", branch + "@{upstream}..." + branch], in: repo
-        ) {
+        // The remote copy of THIS branch. The upstream setting can't say:
+        // `git switch -c x origin/main` tracks origin/main.
+        let remote = git(["config", "branch." + branch + ".remote"], in: repo)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let remoteRef = "refs/remotes/" + ((remote?.isEmpty == false && remote != ".") ? remote! : "origin")
+            + "/" + branch
+        if git(["rev-parse", "--verify", "--quiet", remoteRef], in: repo) != nil,
+           let counts = git(["rev-list", "--left-right", "--count", remoteRef + "..." + branch], in: repo) {
             let parts = counts.split(whereSeparator: \.isWhitespace).compactMap { Int($0) }
             if parts.count == 2 {
                 state.hasUpstream = true
                 state.behind = parts[0]
                 state.ahead = parts[1]
+                if parts[1] > 0 {
+                    state.aheadSince = Self.commitTime(git(
+                        ["log", "--format=%ct", remoteRef + ".." + branch], in: repo
+                    ), last: true)
+                }
+                if parts[0] > 0 {
+                    state.behindLatest = Self.commitTime(git(
+                        ["log", "-1", "--format=%ct", branch + ".." + remoteRef], in: repo
+                    ), last: false)
+                }
+                // The last push from here, else when the copy last moved.
+                let moves = reflog(remoteRef, in: repo)
+                state.pushedAt = (moves.first { $0.subject.hasPrefix("update by push") } ?? moves.first)?.time
             }
         }
         // The checkout that has the branch out, if any: its working
@@ -294,7 +371,11 @@ final class WorkHistoryStore: ObservableObject {
                 let status = code == "??" || code.contains("A") ? "new"
                     : code.contains("D") ? "deleted"
                     : code.contains("R") ? "renamed" : "edited"
-                state.changes.append(FileChange(path: file, status: status))
+                let touched = (try? FileManager.default.attributesOfItem(
+                    atPath: checkout + "/" + (status == "deleted"
+                        ? (file as NSString).deletingLastPathComponent : file)
+                ))?[.modificationDate] as? Date
+                state.changes.append(FileChange(path: file, status: status, modified: touched))
             }
             // Line counts against the last commit (new files have none
             // until added).
@@ -326,37 +407,18 @@ final class WorkHistoryStore: ObservableObject {
             // reflog first holds the branch tip is when it landed.
             // Binary search: containment only grows along the reflog.
             if state.mergedAt == nil {
-                let entries = (git(["reflog", "show", "--format=%ct %H", "refs/heads/" + base], in: repo) ?? "")
-                    .split(separator: "\n").prefix(400).reversed()
-                    .map { $0.split(separator: " ") }
-                    .filter { $0.count == 2 }
+                let entries = Array(reflog("refs/heads/" + base, in: repo).prefix(400).reversed())
                 var low = 0, high = entries.count - 1, found: Int?
                 while low <= high {
                     let mid = (low + high) / 2
-                    if git(["merge-base", "--is-ancestor", branch, String(entries[mid][1])], in: repo) != nil {
+                    if git(["merge-base", "--is-ancestor", branch, entries[mid].hash], in: repo) != nil {
                         found = mid
                         high = mid - 1
                     } else {
                         low = mid + 1
                     }
                 }
-                if let found { state.mergedAt = date(entries[found][0]) }
-            }
-        }
-        if state.hasUpstream,
-           let ref = git(["rev-parse", "--symbolic-full-name", branch + "@{upstream}"], in: repo)?
-               .trimmingCharacters(in: .whitespacesAndNewlines), !ref.isEmpty {
-            state.pushedAt = date(
-                git(["log", "-g", "-1", "--format=%ct", ref], in: repo)?.split(separator: "\n").first
-            )
-        }
-        if let first = (git(["reflog", "show", "--format=%ct\u{1f}%gs", "refs/heads/" + branch], in: repo) ?? "")
-            .split(separator: "\n").last {
-            let parts = first.split(separator: "\u{1f}", maxSplits: 1)
-            if parts.count == 2, parts[1].hasPrefix("branch: Created from ") {
-                state.createdAt = date(parts[0])
-                let from = parts[1].dropFirst("branch: Created from ".count)
-                state.createdFrom = from == "HEAD" ? nil : String(from)
+                if let found { state.mergedAt = entries[found].time }
             }
         }
         for line in (git(["stash", "list", "--format=%ct\u{1f}%gs"], in: repo) ?? "").split(separator: "\n") {
@@ -381,17 +443,21 @@ final class WorkHistoryStore: ObservableObject {
         )
         let base = BranchPullStore.defaultBranch(gitDir: repo + "/.git", among: names)
         if base != branch, names.contains(base) {
-            let own = log(["-n", "200", base + ".." + branch], in: repo)
+            // Where the branch was made: commits before it are never the
+            // branch's own (a local base behind origin would otherwise
+            // lend the branch origin's commits).
+            let created = reflog("refs/heads/" + branch, in: repo).last
+                .flatMap { $0.subject.hasPrefix("branch: Created from ") ? $0.hash : nil }
+            let own = log(
+                ["-n", "200", branch, "^" + base] + (created.map { ["^" + $0] } ?? []), in: repo
+            )
             if !own.isEmpty { return (own, base) }
-            // Already merged, so base has every commit: the branch's own
-            // are the ones since it was made (its reflog's first entry).
+            // Already merged (or nothing of its own yet), so base has every
+            // commit: the branch's own are the ones since it was made.
             // Without that, main's older history would read as the
             // branch's.
-            let reflog = (git(["reflog", "show", "--format=%H\u{1f}%gs", "refs/heads/" + branch], in: repo) ?? "")
-                .split(separator: "\n")
-            if let first = reflog.last?.split(separator: "\u{1f}", maxSplits: 1),
-               first.count == 2, first[1].hasPrefix("branch: Created from ") {
-                return (log(["-n", "200", String(first[0]) + ".." + branch], in: repo), nil)
+            if let created {
+                return (log(["-n", "200", created + ".." + branch], in: repo), nil)
             }
         }
         return (log(["-n", "60", branch], in: repo), nil)
@@ -436,6 +502,33 @@ final class WorkHistoryStore: ObservableObject {
         return commits
     }
 
+    /// A ref's reflog, newest first, each entry timed by WHEN IT HAPPENED
+    /// (`--date=unix` puts it in `%gd` as `ref@{<seconds>}`), not by the
+    /// commit it points at.
+    nonisolated static func reflog(
+        _ ref: String, in repo: String
+    ) -> [(time: Date, hash: String, subject: String)] {
+        let out = git(
+            ["reflog", "show", "--date=unix", "--format=%gd\u{1f}%H\u{1f}%gs", ref, "--"], in: repo
+        ) ?? ""
+        return out.split(separator: "\n").compactMap { line in
+            let parts = line.split(separator: "\u{1f}", maxSplits: 2, omittingEmptySubsequences: false)
+            guard parts.count == 3,
+                  let open = parts[0].lastIndex(of: "{"),
+                  let seconds = Double(parts[0][parts[0].index(after: open)...].dropLast())
+            else { return nil }
+            return (Date(timeIntervalSince1970: seconds), String(parts[1]), String(parts[2]))
+        }
+    }
+
+    /// A `--format=%ct` listing's first (newest) or last (oldest) time.
+    nonisolated static func commitTime(_ output: String?, last: Bool) -> Date? {
+        let lines = (output ?? "").split(separator: "\n")
+        guard let line = last ? lines.last : lines.first,
+              let seconds = Double(line.trimmingCharacters(in: .whitespaces)) else { return nil }
+        return Date(timeIntervalSince1970: seconds)
+    }
+
     nonisolated static func git(_ args: [String], in path: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
@@ -452,5 +545,20 @@ final class WorkHistoryStore: ObservableObject {
         process.waitUntilExit()
         guard process.terminationStatus == 0 else { return nil }
         return String(data: data, encoding: .utf8)
+    }
+}
+
+
+extension WorkHistoryStore.BranchState {
+    /// Merged: GitHub's merged PR when there is one, else a local merge
+    /// of the branch's own commits. Pushed: only with a remote copy of
+    /// the branch. Created: the reflog time, or nothing.
+    func events(mergedPull: BranchPull?) -> WorkHistoryStore.Events {
+        WorkHistoryStore.Events(
+            merged: base == nil ? nil
+                : mergedPull.map { $0.mergedAt } ?? (mergedIntoBase ? mergedAt : nil),
+            pushed: hasUpstream ? pushedAt : nil,
+            created: createdAt
+        )
     }
 }

@@ -117,7 +117,7 @@ struct ChangesCard: View {
     var hint: String? = nil
     let onDismiss: () -> Void
 
-    private enum Phase: Equatable { case ask, commit, pushOffer, pushing, done(String) }
+    private enum Phase: Equatable { case ask, commit, pushOffer, pushing, releaseOffer, done(String) }
     @State private var phase: Phase = .ask
     @State private var error: String?
 
@@ -145,8 +145,10 @@ struct ChangesCard: View {
                 CommitFlowView(
                     path: path, hint: hint, compact: true,
                     onCommitted: { pushed in
-                        withAnimation(.easeOut(duration: 0.15)) {
-                            phase = pushed ? .done("Committed and pushed.") : .pushOffer
+                        if pushed {
+                            afterPush("Committed and pushed.")
+                        } else {
+                            withAnimation(.easeOut(duration: 0.15)) { phase = .pushOffer }
                         }
                     },
                     onCancel: { withAnimation(.easeOut(duration: 0.15)) { phase = .ask } }
@@ -178,6 +180,27 @@ struct ChangesCard: View {
                     ToolPulse()
                     Text("Pushing…").font(Theme.Fonts.body).foregroundStyle(Theme.textSecondary)
                 }
+            case .releaseOffer:
+                HStack(spacing: 8) {
+                    LucideIcon("circle-check", size: 13).foregroundStyle(Theme.textPositive)
+                    Text("Pushed. Release a new version now?")
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(Theme.text)
+                }
+                Text("Builds, signs and publishes the app from what's on GitHub. It runs in a terminal so you can watch it.")
+                    .font(Theme.Fonts.secondary)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let error {
+                    Text(error)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.textDanger)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack(spacing: 6) {
+                    ApprovalButton(label: "Release…", primary: true) { release() }
+                    HoustonButton(title: "Not now", variant: .ghost, action: onDismiss)
+                }
             case let .done(text):
                 HStack(spacing: 8) {
                     LucideIcon("circle-check", size: 13).foregroundStyle(Theme.textPositive)
@@ -204,13 +227,77 @@ struct ChangesCard: View {
             let result = await Task.detached(priority: .userInitiated) { GitActions.push(in: path) }.value
             withAnimation(.easeOut(duration: 0.15)) {
                 if result.ok {
-                    phase = .done("Pushed.")
+                    afterPush("Pushed.")
                 } else {
                     error = result.output
                     phase = .pushOffer
                 }
             }
         }
+    }
+}
+
+extension ChangesCard {
+    /// Pushed: a project that releases from this branch gets the offer,
+    /// anything else is done.
+    fileprivate func afterPush(_ done: String) {
+        let path = path
+        Task {
+            let offer = await Task.detached { ReleasePrompt.applies(to: path) }.value
+            withAnimation(.easeOut(duration: 0.15)) {
+                phase = offer ? .releaseOffer : .done(done)
+            }
+        }
+    }
+
+    fileprivate func release() {
+        let path = path
+        Task {
+            let problem = await ReleasePrompt.ask(in: path, afterPush: false) { command in
+                NotificationCenter.default.post(
+                    name: .houstonRunInProjectTerminal, object: nil,
+                    userInfo: ["path": path, "command": command]
+                )
+            }
+            if let problem { error = problem } else { onDismiss() }
+        }
+    }
+}
+
+/// "Release a new version?" — the version alert, then the project's
+/// `scripts/release.sh` in a terminal. Offered after a push lands on the
+/// default branch of a project that has the script.
+@MainActor
+enum ReleasePrompt {
+    /// Spawns git: call off the main thread.
+    nonisolated static func applies(to path: String) -> Bool {
+        guard ShipKind.detect(path) == .release,
+              let branch = GitActions.currentBranch(in: path) else { return false }
+        return branch == (GitActions.defaultBranch(in: path) ?? "main")
+    }
+
+    /// nil when it ran or the user cancelled; else what was wrong.
+    static func ask(
+        in repo: String, afterPush: Bool, run: @escaping (String) -> Void
+    ) async -> String? {
+        let next = await Task.detached { GitActions.nextReleaseVersion(in: repo) }.value
+        let alert = NSAlert()
+        alert.messageText = afterPush ? "Pushed. Release a new version?" : "Release a new version"
+        alert.informativeText = "Builds, signs and notarizes the app, publishes the GitHub release and updates the site. It runs in a terminal so you can watch it."
+        let field = NSTextField(string: next)
+        field.frame = NSRect(x: 0, y: 0, width: 220, height: 24)
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Release")
+        alert.addButton(withTitle: afterPush ? "Not now" : "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return nil }
+        let version = field.stringValue.trimmingCharacters(in: .whitespaces)
+            .trimmingCharacters(in: CharacterSet(charactersIn: "v"))
+        guard version.range(of: #"^\d+\.\d+\.\d+$"#, options: .regularExpression) != nil else {
+            return "A version looks like 1.2.3."
+        }
+        run("scripts/release.sh " + version)
+        return nil
     }
 }
 

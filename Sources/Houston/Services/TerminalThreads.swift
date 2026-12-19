@@ -129,4 +129,7 @@ extension Notification.Name {
     /// A terminal pane's selection wants a thread. userInfo: paneID,
     /// project, selection (raw text).
     static let houstonOpenTerminalThread = Notification.Name("houstonOpenTerminalThread")
+    /// Right-click ▸ Ask About This on a History row. userInfo: project,
+    /// anchor (what the row is, in words).
+    static let houstonOpenHistoryThread = Notification.Name("houstonOpenHistoryThread")
 }
