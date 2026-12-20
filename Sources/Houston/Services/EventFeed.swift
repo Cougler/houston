@@ -7,12 +7,10 @@ struct HoustonEvent: Identifiable, Equatable {
         case needsInput
         /// A session's turn finished.
         case finished
-        /// A tracked obligation entered its lead window (or is overdue).
-        case trackedDue
         /// New commits landed on the watched project's branch.
         case commit
-        /// A pull request in the Inbox crossed the policy's line.
-        case inboxNeedsYou
+        /// A pull request's checks finished.
+        case pullChecks
     }
 
     let id = UUID()
@@ -23,13 +21,11 @@ struct HoustonEvent: Identifiable, Equatable {
     let detail: String
     /// Clicking the row jumps here, when the event has a home.
     let projectPath: String?
-    /// For `.inboxNeedsYou`: the PR to open.
-    var inboxNumber: Int? = nil
 }
 
 /// The bell's feed: an in-session log of what happened while the user wasn't
-/// looking. Sources post into it — NotifyStore's hook events, TrackedStore's
-/// lead-window openings, the commit watch below — and the bell badges the
+/// looking. Sources post into it — NotifyStore's hook events, the sidebar's
+/// PR check results, the commit watch below — and the bell badges the
 /// unread count until the flyout is opened.
 ///
 /// Deliberately in-memory only: like Houston's sessions, the feed dies with
@@ -48,8 +44,7 @@ final class EventFeed: ObservableObject {
         _ kind: HoustonEvent.Kind,
         title: String,
         detail: String,
-        projectPath: String? = nil,
-        inboxNumber: Int? = nil
+        projectPath: String? = nil
     ) {
         events.insert(
             HoustonEvent(
@@ -57,8 +52,7 @@ final class EventFeed: ObservableObject {
                 date: Date(),
                 title: title,
                 detail: detail,
-                projectPath: projectPath,
-                inboxNumber: inboxNumber
+                projectPath: projectPath
             ),
             at: 0
         )

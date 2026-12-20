@@ -23,10 +23,6 @@ if let path = ProcessInfo.processInfo.environment["HOUSTON_SCROLL_BENCH"] {
 if ProcessInfo.processInfo.environment["HOUSTON_CHAT_SELFTEST"] == "1" {
     exit(ChatRenderSelfTest.run())
 }
-// Headless Inbox parser checks (see `InboxSelfTest`).
-if ProcessInfo.processInfo.environment["HOUSTON_INBOX_SELFTEST"] == "1" {
-    exit(InboxSelfTest.run())
-}
 // Simulator embed check (see `SimulatorSelfTest`): needs Xcode; with a
 // booted iOS simulator it also connects a live screen.
 if ProcessInfo.processInfo.environment["HOUSTON_SIM_SELFTEST"] == "1" {

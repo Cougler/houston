@@ -4,7 +4,13 @@ import Foundation
 /// Polls running claude sessions and the configured project folders.
 @MainActor
 final class ActiveSessionStore: ObservableObject {
-    @Published private(set) var sessions: [ActiveSession] = []
+    /// NOT published: the scan changes on every tick while any agent works
+    /// (transcript mtimes move), and nothing on screen reads it, so every
+    /// assignment re-ran the whole root body. Imperative reads only.
+    private(set) var sessions: [ActiveSession] = []
+    /// What the root actually reacts to (selection pruning): the cwds of
+    /// sessions Houston hosts. Assigned only when it changes.
+    @Published private(set) var ownedCwds: [String] = []
     @Published private(set) var projectsDirs: [String] = HoustonSettings.defaults.projectsDirs
     /// Single projects added directly to the sidebar (never expanded).
     @Published private(set) var pinnedProjects: [String] = []
@@ -43,6 +49,10 @@ final class ActiveSessionStore: ObservableObject {
             await MainActor.run {
                 self.refreshInFlight = false
                 self.sessions = snapshot
+                // Sorted: the scan orders by activity, which reshuffles on
+                // every tick without the set changing.
+                let owned = snapshot.filter(\.isHoustonOwned).map(\.cwd).sorted()
+                if owned != self.ownedCwds { self.ownedCwds = owned }
             }
         }
     }

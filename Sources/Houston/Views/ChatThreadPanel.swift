@@ -35,21 +35,26 @@ enum ChatThread {
     /// italic match only costs a pill.
     static func matchable(_ text: String) -> String {
         var out = normalize(text)
-        // [label](url) → label
-        while let range = out.range(
-            of: #"\[([^\]]+)\]\([^)]*\)"#, options: .regularExpression
-        ) {
+        // [label](url) → label. Compiled once; most text has no link.
+        while out.contains("]("),
+              let match = linkPattern.firstMatch(
+                  in: out, range: NSRange(out.startIndex..., in: out)
+              ),
+              let range = Range(match.range, in: out) {
             let link = String(out[range])
             let label = link
                 .drop(while: { $0 == "[" })
                 .prefix(while: { $0 != "]" })
             out.replaceSubrange(range, with: label)
         }
-        for token in ["**", "__", "`", "~~", "###", "##", "#"] {
+        for token in ["**", "__", "`", "~~", "###", "##", "#"] where out.contains(token) {
             out = out.replacingOccurrences(of: token, with: "")
         }
         return out
     }
+
+    private static let linkPattern =
+        try! NSRegularExpression(pattern: #"\[([^\]]+)\]\([^)]*\)"#)
 
     /// Where a quote sits in a paragraph's markdown SOURCE, so the
     /// paragraph can be split around it and the reply chip drawn under
@@ -112,10 +117,29 @@ enum ChatThread {
         counts: [String: Int], in messages: [ChatMessage]
     ) -> [String: [(anchor: String, count: Int)]] {
         guard !counts.isEmpty else { return [:] }
+        // Each paragraph's matchable form ONCE (it was recomputed per
+        // anchor per paragraph: regex + nine string passes each), built
+        // lazily so the common case stops at the first containing block.
+        var paragraphs: [(text: String, matchable: String?)] = []
+        for message in messages where message.role == .assistant {
+            for block in message.blocks {
+                if case let .text(text) = block { paragraphs.append((text, nil)) }
+            }
+        }
         var out: [String: [(anchor: String, count: Int)]] = [:]
         for (anchor, count) in counts {
-            guard let key = blockKey(containing: anchor, in: messages)
-            else { continue }
+            let needle = matchable(anchor)
+            guard !needle.isEmpty else { continue }
+            var key: String?
+            for index in paragraphs.indices {
+                let form = paragraphs[index].matchable ?? matchable(paragraphs[index].text)
+                paragraphs[index].matchable = form
+                if form.contains(needle) {
+                    key = anchorKey(for: paragraphs[index].text)
+                    break
+                }
+            }
+            guard let key else { continue }
             out[key, default: []].append((anchor, count))
         }
         for key in out.keys {
@@ -607,7 +631,7 @@ private struct ThreadLiveSection: View {
                 if session.running {
                     // The main live turn's indicator, shared: the orbiting
                     // solar system plus the running step in words.
-                    TurnActivityRow(session: session, indicatorSize: 26)
+                    TurnActivityRow(session: session)
                 }
             }
         }

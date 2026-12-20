@@ -372,6 +372,7 @@ extension ToolCall {
             }.joined(separator: "\n")
         }
         let result = structured as? [String: Any]
+        var clipped = false
         switch kind {
         case .edit, .write:
             if let patch = FileDiff.fromStructuredPatch(result?["structuredPatch"]) {
@@ -384,8 +385,11 @@ extension ToolCall {
                let content = file["content"] as? String {
                 text = content
             } else {
-                // The raw result has "N\tline" prefixes; strip them.
-                text = text.split(separator: "\n", omittingEmptySubsequences: false)
+                // The raw result has "N\tline" prefixes; strip them —
+                // from the part the cap can keep, not a whole file.
+                let (kept, cut) = Self.head(text)
+                clipped = cut
+                text = kept.split(separator: "\n", omittingEmptySubsequences: false)
                     .map { line -> String in
                         if let tab = line.firstIndex(of: "\t"),
                            line[..<tab].allSatisfy(\.isNumber) {
@@ -402,9 +406,21 @@ extension ToolCall {
         default:
             break
         }
-        let (kept, cut) = Self.capped(text.trimmingCharacters(in: .whitespacesAndNewlines))
+        // Only the head can survive the cap: trim and count THAT. A Read
+        // of a big file used to be trimmed and counted whole, on main.
+        let (head, headCut) = Self.head(text)
+        let (kept, cut) = Self.capped(head.trimmingCharacters(in: .whitespacesAndNewlines))
         output = kept.isEmpty ? nil : kept
-        outputTruncated = cut
+        outputTruncated = cut || headCut || clipped
+    }
+
+    /// The first `outputCap` characters plus slack for trimming — O(cap),
+    /// whatever the text's size — and whether anything was cut.
+    private static func head(_ text: String) -> (String, Bool) {
+        guard let end = text.index(
+            text.startIndex, offsetBy: outputCap + 2048, limitedBy: text.endIndex
+        ), end < text.endIndex else { return (text, false) }
+        return (String(text[..<end]), true)
     }
 }
 

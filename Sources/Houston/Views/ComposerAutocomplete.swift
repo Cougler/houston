@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 /// Composer completions (2026-10-21): `/` at the start of the draft lists
@@ -47,6 +48,19 @@ struct CompletionContext: Equatable {
 }
 
 enum ComposerCompletions {
+    /// A project's file list or command list landed (off-main): composers
+    /// with an open list for that project re-run their query. A plain
+    /// subject, not a published store, so nothing re-renders for it.
+    @MainActor static let updated = PassthroughSubject<String, Never>()
+
+    /// The last @ query's matches, so a query that only EXTENDS it (the
+    /// next keystroke) filters those instead of the whole index. Every
+    /// match condition in `fuzzyScore` implies an in-order subsequence
+    /// match, so an extended query's matches are a subset: same ranking.
+    @MainActor private static var lastFileQuery: (
+        project: String, generation: Int, query: String, matches: [Int]
+    )?
+
     /// Items for a context, ranked. Files come from the project index
     /// (async-refreshed; an empty index yields nothing until it loads).
     @MainActor
@@ -59,17 +73,54 @@ enum ComposerCompletions {
             return rank(commands, query: context.query) { $0.insert }
         case .file:
             guard let project else { return [] }
-            let files = ProjectFileIndex.shared.files(for: project)
-            let scored = files.compactMap { path -> (ComposerCompletion, Int)? in
-                guard let score = fuzzyScore(path, query: context.query) else { return nil }
-                let item = ComposerCompletion(
-                    kind: .file, insert: path,
-                    title: (path as NSString).lastPathComponent,
-                    detail: (path as NSString).deletingLastPathComponent
-                )
-                return (item, score)
+            let index = ProjectFileIndex.shared
+            let entries = index.files(for: project)
+            let generation = index.generation(for: project)
+            let q = context.query.lowercased()
+            let candidates: [Int]
+            if let last = lastFileQuery, last.project == project,
+               last.generation == generation, q.hasPrefix(last.query) {
+                candidates = last.matches
+            } else {
+                candidates = Array(entries.indices)
             }
-            return scored.sorted { $0.1 > $1.1 }.prefix(8).map(\.0)
+            var matches: [Int] = []
+            var top = TopK(limit: 8)
+            for i in candidates {
+                let entry = entries[i]
+                guard let score = score(entry, q) else { continue }
+                matches.append(i)
+                top.insert(i, score: score)
+            }
+            lastFileQuery = (project, generation, q, matches)
+            return top.indices.map { i in
+                let entry = entries[i]
+                return ComposerCompletion(
+                    kind: .file, insert: entry.path,
+                    title: entry.base, detail: entry.dir
+                )
+            }
+        }
+    }
+
+    /// A stable top-k: ties keep their input order, exactly like the
+    /// stable full sort it replaces, without sorting every match.
+    private struct TopK {
+        let limit: Int
+        private(set) var indices: [Int] = []
+        private var scores: [Int] = []
+        init(limit: Int) { self.limit = limit }
+
+        mutating func insert(_ index: Int, score: Int) {
+            if scores.count == limit, let worst = scores.last, score <= worst { return }
+            var at = scores.count
+            while at > 0, scores[at - 1] < score { at -= 1 }
+            scores.insert(score, at: at)
+            indices.insert(index, at: at)
+            if scores.count > limit {
+                scores.removeLast()
+                indices.removeLast()
+            }
         }
     }
 
@@ -86,13 +137,17 @@ enum ComposerCompletions {
     /// contiguous runs; nil when the query's letters don't all appear
     /// in order.
     static func fuzzyScore(_ candidate: String, query: String) -> Int? {
-        guard !query.isEmpty else { return 0 }
-        let lower = candidate.lowercased()
-        let q = query.lowercased()
-        let base = (lower as NSString).lastPathComponent
-        if base.hasPrefix(q) { return 1000 - candidate.count }
-        if base.contains(q) { return 800 - candidate.count }
-        if lower.contains(q) { return 600 - candidate.count }
+        score(ProjectFileIndex.Entry(candidate), query.lowercased())
+    }
+
+    /// `fuzzyScore` over a precomputed entry and an already-lowercased
+    /// query: the per-keystroke path allocates nothing per candidate.
+    static func score(_ entry: ProjectFileIndex.Entry, _ q: String) -> Int? {
+        guard !q.isEmpty else { return 0 }
+        let lower = entry.lower
+        if entry.lowerBase.hasPrefix(q) { return 1000 - entry.count }
+        if entry.lowerBase.contains(q) { return 800 - entry.count }
+        if lower.contains(q) { return 600 - entry.count }
         var score = 0
         var last: String.Index? = nil
         var cursor = lower.startIndex
@@ -102,21 +157,50 @@ enum ComposerCompletions {
             last = hit
             cursor = lower.index(after: hit)
         }
-        return score - candidate.count / 4
+        return score - entry.count / 4
     }
 }
 
 /// Slash commands per harness. Claude: skills (`SkillsCatalog`) plus the
 /// `.claude/commands/*.md` custom commands, user then project. Other
 /// harnesses: none yet — add a case when its command surface is wired.
+/// Read off the main thread: a stale or missing entry answers with what
+/// it has and reloads in the background (`ComposerCompletions.updated`
+/// re-runs the open list when it lands).
 enum CommandCatalog {
     @MainActor private static var cache: [String: (at: Date, items: [ComposerCompletion])] = [:]
+    @MainActor private static var loading: Set<String> = []
 
     @MainActor
     static func commands(for harness: ChatHarness, project: String?) -> [ComposerCompletion] {
         guard harness == .claude else { return [] }
         let key = project ?? ""
-        if let hit = cache[key], Date().timeIntervalSince(hit.at) < 20 { return hit.items }
+        let hit = cache[key]
+        if hit.map({ Date().timeIntervalSince($0.at) >= 20 }) ?? true {
+            prefetch(project: project)
+        }
+        return hit?.items ?? []
+    }
+
+    /// Warm the list (the composer calls this on mount) so the first `/`
+    /// already has it.
+    @MainActor
+    static func prefetch(project: String?) {
+        let key = project ?? ""
+        if let hit = cache[key], Date().timeIntervalSince(hit.at) < 20 { return }
+        guard !loading.contains(key) else { return }
+        loading.insert(key)
+        Task.detached(priority: .utility) {
+            let items = load(project: project)
+            await MainActor.run {
+                loading.remove(key)
+                cache[key] = (Date(), items)
+                ComposerCompletions.updated.send(key)
+            }
+        }
+    }
+
+    nonisolated private static func load(project: String?) -> [ComposerCompletion] {
         var byName: [String: ComposerCompletion] = [:]
         for skill in SkillsCatalog.load(projectPath: project) {
             byName[skill.name] = ComposerCompletion(
@@ -138,16 +222,14 @@ enum CommandCatalog {
                 )
             }
         }
-        let items = byName.values.sorted {
+        return byName.values.sorted {
             $0.insert.localizedCaseInsensitiveCompare($1.insert) == .orderedAscending
         }
-        cache[key] = (Date(), items)
-        return items
     }
 
     /// A command file's `description:` frontmatter, else its first prose
     /// line, clipped.
-    private static func firstDescription(_ raw: String) -> String {
+    nonisolated private static func firstDescription(_ raw: String) -> String {
         let lines = raw.components(separatedBy: "\n")
         if lines.first?.trimmingCharacters(in: .whitespaces) == "---" {
             for line in lines.dropFirst() {
@@ -168,31 +250,65 @@ enum CommandCatalog {
 /// The project's file list for `@` completion: `git ls-files` (tracked +
 /// untracked, gitignore respected) off the main thread, refreshed every
 /// 30s while asked for; a non-git folder falls back to a bounded walk
-/// that skips the usual build and dependency dirs.
+/// that skips the usual build and dependency dirs. Asked for ONLY by an
+/// open `@` query, never from a view body (a body-level read spawned git
+/// every 30s of plain typing). Not observable: a landed list is
+/// announced on `ComposerCompletions.updated`.
 @MainActor
-final class ProjectFileIndex: ObservableObject {
+final class ProjectFileIndex {
     static let shared = ProjectFileIndex()
 
-    @Published private var lists: [String: [String]] = [:]
+    /// One indexed path with what scoring needs, computed once per index
+    /// instead of per candidate per keystroke.
+    struct Entry: Sendable {
+        let path: String
+        let lower: String
+        let lowerBase: String
+        let base: String
+        let dir: String
+        let count: Int
+
+        nonisolated init(_ path: String) {
+            self.path = path
+            lower = path.lowercased()
+            lowerBase = (lower as NSString).lastPathComponent
+            base = (path as NSString).lastPathComponent
+            dir = (path as NSString).deletingLastPathComponent
+            count = path.count
+        }
+    }
+
+    private var lists: [String: [Entry]] = [:]
+    /// Bumped when a project's list actually changes (invalidates the
+    /// incremental query cache).
+    private var generations: [String: Int] = [:]
     private var refreshedAt: [String: Date] = [:]
     private var inFlight: Set<String> = []
 
-    func files(for project: String) -> [String] {
+    func files(for project: String) -> [Entry] {
         let stale = refreshedAt[project].map { Date().timeIntervalSince($0) > 30 } ?? true
         if stale, !inFlight.contains(project) {
             inFlight.insert(project)
             Task.detached(priority: .utility) {
-                let files = Self.list(project)
-                await MainActor.run { Self.shared.store(files, for: project) }
+                let paths = Self.list(project)
+                let entries = paths.map(Entry.init)
+                await MainActor.run { Self.shared.store(paths, entries, for: project) }
             }
         }
         return lists[project] ?? []
     }
 
-    private func store(_ files: [String], for project: String) {
-        lists[project] = files
+    func generation(for project: String) -> Int { generations[project] ?? 0 }
+
+    private func store(_ paths: [String], _ entries: [Entry], for project: String) {
         refreshedAt[project] = Date()
         inFlight.remove(project)
+        let old = lists[project]
+        guard old == nil || old!.count != entries.count
+                || !zip(old!, paths).allSatisfy({ $0.path == $1 }) else { return }
+        lists[project] = entries
+        generations[project, default: 0] += 1
+        ComposerCompletions.updated.send(project)
     }
 
     nonisolated private static func list(_ project: String) -> [String] {

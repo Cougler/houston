@@ -16,9 +16,6 @@ extension Notification.Name {
     /// A macOS notification was clicked — select this project
     /// (`userInfo["path"]`).
     static let houstonOpenProject = Notification.Name("HoustonOpenProject")
-    /// The PR page's "Work on it": check the pull request out into a
-    /// kept worktree and select it (`userInfo["path"]`, `["number"]`).
-    static let houstonWorkOnPull = Notification.Name("HoustonWorkOnPull")
     /// A left click landed in a terminal pane. The ghostty view consumes
     /// clicks before SwiftUI sees them, so dismissing the floating right
     /// sheet on terminal clicks needs this side channel.

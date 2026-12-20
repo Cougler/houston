@@ -73,6 +73,59 @@ struct ToolRunView: View {
     }
 }
 
+/// A finished reply's whole working prefix (narration + every step)
+/// behind ONE collapsed line, "Worked · N steps", like the desktop apps:
+/// only the answer after it shows at full size. Expanded, it shows the
+/// original interleaved narration and step runs.
+struct WorkFoldView<Content: View>: View {
+    let calls: [ToolCall]
+    @Binding var expanded: Bool
+    @ViewBuilder let content: () -> Content
+
+    private var failed: Int { calls.filter { $0.status == .failed }.count }
+    private var edits: (added: Int, removed: Int) {
+        calls.reduce((0, 0)) { acc, call in
+            guard let counts = call.changeCounts else { return acc }
+            return (acc.0 + counts.added, acc.1 + counts.removed)
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    LucideIcon("chevron-right", size: 10)
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                    Text("Worked")
+                    if !calls.isEmpty {
+                        Text("· " + (calls.count == 1 ? "1 step" : "\(calls.count) steps"))
+                    }
+                    if failed > 0 {
+                        Text("· \(failed) failed").foregroundStyle(Theme.textDanger)
+                    }
+                    let counts = edits
+                    if counts.added > 0 || counts.removed > 0 {
+                        DiffCounts(added: counts.added, removed: counts.removed)
+                    }
+                }
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.textSecondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Hide the work" : "Show the work")
+            if expanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    content()
+                }
+                .padding(.leading, 14)
+            }
+        }
+    }
+}
+
 /// One tool call: a row (icon, title, change counts or the command,
 /// status) that opens into the kind's body — a diff for an edit, the
 /// output for a shell command, the excerpt for a read, the checklist
@@ -404,27 +457,42 @@ struct ToolOutputBlock: View {
     private let foldAt = 40
     @State private var showAll = false
 
-    private var lines: [String] {
-        text.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+    /// Line count and where the fold cuts, from one scan of the UTF-8
+    /// (the old body split all ~12k characters into lines and re-joined
+    /// them on every pass, just to count and take a prefix).
+    private var scan: (lines: Int, foldEnd: String.Index?) {
+        var lines = 1
+        var foldEnd: String.Index?
+        let utf8 = text.utf8
+        var index = utf8.startIndex
+        while index != utf8.endIndex {
+            if utf8[index] == UInt8(ascii: "\n") {
+                if lines == foldAt { foldEnd = index }
+                lines += 1
+            }
+            index = utf8.index(after: index)
+        }
+        return (lines, foldEnd)
     }
 
     var body: some View {
-        let all = lines
-        let shown = showAll ? all : Array(all.prefix(foldAt))
+        let scan = scan
+        let folded = !showAll && scan.foldEnd != nil
+        let shownCount = folded ? foldAt : scan.lines
         VStack(alignment: .leading, spacing: 4) {
-            Text(shown.joined(separator: "\n"))
+            Text(folded ? String(text[..<scan.foldEnd!]) : text)
                 .font(.system(size: 12, design: .monospaced))
                 .foregroundStyle(isError ? Theme.textDanger : Theme.textSecondary)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if all.count > shown.count || (showAll && truncated) {
+            if scan.lines > shownCount || (showAll && truncated) {
                 Button {
                     withAnimation(.easeOut(duration: 0.15)) { showAll = true }
                 } label: {
                     Text(showAll
                         ? "Output truncated at \(ToolCall.outputCap / 1000)k characters"
-                        : "Show all \(all.count) lines")
+                        : "Show all \(scan.lines) lines")
                         .font(Theme.Fonts.secondaryMedium)
                         .foregroundStyle(showAll ? Theme.textSecondary : Theme.link)
                 }

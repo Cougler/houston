@@ -495,7 +495,11 @@ final class NotifyStore: ObservableObject {
         UNUserNotificationCenter.current().getNotificationSettings { settings in
             let status = settings.authorizationStatus
             Task { @MainActor in
-                NotifyStore.shared.authorization = status
+                // Runs on every app activation; an unchanged answer must
+                // not publish (the root window observes this store).
+                if NotifyStore.shared.authorization != status {
+                    NotifyStore.shared.authorization = status
+                }
                 completion?(status)
             }
         }
@@ -575,28 +579,24 @@ final class NotifyStore: ObservableObject {
 
     private func badgeChanged() { refreshBadge() }
 
-    /// The menubar's amber dot: any pane attention, or any PR the Inbox
-    /// policy says needs you.
+    /// The menubar's amber dot: any pane attention.
     func refreshBadge() {
-        (NSApp.delegate as? AppDelegate)?
-            .setNeedsAttentionBadge(!attention.isEmpty || InboxTriageStore.shared.needsYouCount > 0)
+        (NSApp.delegate as? AppDelegate)?.setNeedsAttentionBadge(!attention.isEmpty)
     }
 
-    /// A banner for a pull request the policy escalated. Keyed by PR so
-    /// a re-escalation (new head, new reasons) replaces its predecessor.
-    /// The click lands on the PR page (`AppDelegate.didReceive` passes
-    /// `inbox` through `.houstonOpenProject`).
-    func deliverInboxBanner(project: String, number: Int, title: String, body: String) {
+    /// A banner for a pull request whose checks finished. Keyed by PR so
+    /// a newer result replaces its predecessor; a click opens the project.
+    func deliverPullBanner(project: String, number: Int, title: String, body: String) {
         guard Self.canBanner, authorization != .denied else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.sound = .default
-        content.userInfo = ["path": project, "inbox": number]
+        content.userInfo = ["path": project]
         content.threadIdentifier = project
         UNUserNotificationCenter.current().add(
             UNNotificationRequest(
-                identifier: "inbox-" + String(number) + "-" + project,
+                identifier: "pull-" + String(number) + "-" + project,
                 content: content,
                 trigger: nil
             )

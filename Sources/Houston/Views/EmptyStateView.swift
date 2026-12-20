@@ -212,30 +212,155 @@ struct SolarSystem: View {
 }
 
 /// The activity indicator: the empty state's solar system at icon size —
-/// sun, four planets, quick orbits. Plain SwiftUI.
+/// sun, four planets, quick orbits. Drawn with Core Animation, NOT SwiftUI
+/// animation (2026-12-19): a `repeatForever` rotation is interpolated on
+/// the main thread, so the indicator drove a SwiftUI graph update of the
+/// whole chat window every display frame for the length of every turn.
+/// CA layers spin in the render server with no per-frame main-thread work.
 struct OrbitIndicator: View {
     var size: CGFloat = 30
 
-    private var planets: [SolarSystem.Planet] {
+    var body: some View {
+        OrbitIndicatorLayers(size: size)
+            .frame(width: size, height: size)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct OrbitIndicatorLayers: NSViewRepresentable {
+    let size: CGFloat
+
+    func makeNSView(context: Context) -> OrbitIndicatorView {
+        OrbitIndicatorView(size: size)
+    }
+
+    func updateNSView(_ view: OrbitIndicatorView, context: Context) {
+        view.setSize(size)
+    }
+}
+
+/// The indicator's layers: rings, sun, and per planet a full-size arm
+/// layer spinning about the center with its dot at the orbit radius
+/// (the same offset-then-rotate as the SwiftUI drawing).
+final class OrbitIndicatorView: NSView {
+    private struct Body {
+        let hex: UInt32
+        let dot: CGFloat
+        let orbit: CGFloat
+        let period: Double
+        let startAngle: Double
+    }
+
+    private static let bodies: [Body] = [
+        Body(hex: 0xA8A29E, dot: 0.07, orbit: 0.34, period: 1.6, startAngle: 40),
+        Body(hex: 0x3F86D9, dot: 0.09, orbit: 0.54, period: 2.7, startAngle: 190),
+        Body(hex: 0xD2613A, dot: 0.08, orbit: 0.74, period: 4.1, startAngle: 305),
+        Body(hex: 0xC98F4C, dot: 0.12, orbit: 0.93, period: 6.2, startAngle: 120),
+    ]
+
+    private var size: CGFloat
+    private var rings: [CAShapeLayer] = []
+
+    init(size: CGFloat) {
+        self.size = size
+        super.init(frame: NSRect(x: 0, y: 0, width: size, height: size))
+        wantsLayer = true
+        build()
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override var intrinsicContentSize: NSSize { NSSize(width: size, height: size) }
+
+    func setSize(_ new: CGFloat) {
+        guard new != size else { return }
+        size = new
+        invalidateIntrinsicContentSize()
+        build()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyRingColor()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        // Animations are dropped when a layer tree leaves a window on
+        // some paths; rebuilding on re-entry keeps the planets moving.
+        if window != nil { build() }
+    }
+
+    private func applyRingColor() {
+        var color: CGColor = NSColor.clear.cgColor
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            color = NSColor(Theme.orbitRing).cgColor
+        }
+        for ring in rings { ring.strokeColor = color }
+    }
+
+    private func build() {
+        guard let root = layer else { return }
+        root.sublayers?.forEach { $0.removeFromSuperlayer() }
+        rings = []
+        let bounds = CGRect(x: 0, y: 0, width: size, height: size)
+        let center = CGPoint(x: size / 2, y: size / 2)
         let r = size / 2
         // Dot sizes hold a readable floor at the smallest sizes.
         func dot(_ fraction: CGFloat) -> CGFloat { max(2, size * fraction) }
-        return [
-            .init(name: "Mercury", color: Color(hex: 0xA8A29E), size: dot(0.07),
-                  orbit: r * 0.34, period: 1.6, startAngle: 40),
-            .init(name: "Earth", color: Color(hex: 0x3F86D9), size: dot(0.09),
-                  orbit: r * 0.54, period: 2.7, startAngle: 190),
-            .init(name: "Mars", color: Color(hex: 0xD2613A), size: dot(0.08),
-                  orbit: r * 0.74, period: 4.1, startAngle: 305),
-            .init(name: "Jupiter", color: Color(hex: 0xC98F4C), size: dot(0.12),
-                  orbit: r * 0.93, period: 6.2, startAngle: 120),
-        ]
-    }
-
-    var body: some View {
-        OrbitSystem(planets: planets, sunSize: max(4, size * 0.17), ringWidth: 0.75, named: false)
-            .frame(width: size, height: size)
-            .accessibilityHidden(true)
+        for body in Self.bodies {
+            let radius = r * body.orbit
+            let ring = CAShapeLayer()
+            ring.frame = bounds
+            ring.path = CGPath(
+                ellipseIn: CGRect(
+                    x: center.x - radius, y: center.y - radius,
+                    width: radius * 2, height: radius * 2
+                ),
+                transform: nil
+            )
+            ring.fillColor = nil
+            ring.lineWidth = 0.75
+            root.addSublayer(ring)
+            rings.append(ring)
+        }
+        applyRingColor()
+        let sunSize = max(4, size * 0.17)
+        let sun = CALayer()
+        sun.frame = CGRect(
+            x: center.x - sunSize / 2, y: center.y - sunSize / 2,
+            width: sunSize, height: sunSize
+        )
+        sun.cornerRadius = sunSize / 2
+        sun.backgroundColor = NSColor(hex: 0xF5B546).cgColor
+        root.addSublayer(sun)
+        for body in Self.bodies {
+            let arm = CALayer()
+            arm.frame = bounds
+            let d = dot(body.dot)
+            let planet = CALayer()
+            planet.frame = CGRect(
+                x: center.x + r * body.orbit - d / 2, y: center.y - d / 2,
+                width: d, height: d
+            )
+            planet.cornerRadius = d / 2
+            planet.backgroundColor = NSColor(hex: body.hex).cgColor
+            arm.addSublayer(planet)
+            // SwiftUI's rotationEffect turns clockwise on screen; layer
+            // space here is y-up, where clockwise is a negative angle.
+            let start = -body.startAngle * .pi / 180
+            arm.transform = CATransform3DMakeRotation(start, 0, 0, 1)
+            let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+            spin.fromValue = start
+            spin.toValue = start - 2 * .pi
+            spin.duration = body.period
+            spin.repeatCount = .infinity
+            spin.timingFunction = CAMediaTimingFunction(name: .linear)
+            spin.isRemovedOnCompletion = false
+            arm.add(spin, forKey: "orbit")
+            root.addSublayer(arm)
+        }
     }
 }
 

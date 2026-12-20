@@ -220,10 +220,10 @@ final class BranchPullStore: ObservableObject {
         let name = (project as NSString).lastPathComponent
         let headline = "PR #\(pull.number) checks \(passed ? "passed" : "failed") · \(name)"
         EventFeed.shared.post(
-            .inboxNeedsYou, title: headline, detail: pull.title,
-            projectPath: project, inboxNumber: pull.number
+            .pullChecks, title: headline, detail: pull.title,
+            projectPath: project
         )
-        NotifyStore.shared.deliverInboxBanner(
+        NotifyStore.shared.deliverPullBanner(
             project: project, number: pull.number,
             title: headline, body: pull.title
         )

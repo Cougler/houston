@@ -59,17 +59,30 @@ final class LocalModelStore: ObservableObject {
 
     /// Re-scan installed engines and their models. Single-flight; runs
     /// `mlx-serve list` off the main thread (it shells out and waits).
+    ///
+    /// Throttled: every composer mount calls this, and a scan is a login
+    /// shell (binary lookup, uncached when MLX isn't installed) or a
+    /// Python start (`mlx-serve list`). A result younger than
+    /// `rescanInterval` is reused. Publishes only a changed state, so a
+    /// rescan doesn't re-render every mounted composer.
     func refresh() {
         guard !scanning else { return }
+        if let last = scannedAt, Date().timeIntervalSince(last) < Self.rescanInterval {
+            return
+        }
         scanning = true
         Task.detached(priority: .utility) {
             let state = Self.scanMLX()
             await MainActor.run {
-                self.mlxState = state
+                if state != self.mlxState { self.mlxState = state }
                 self.scanning = false
+                self.scannedAt = Date()
             }
         }
     }
+
+    private var scannedAt: Date?
+    private static let rescanInterval: TimeInterval = 120
 
     /// True once the MLX server answers on its port, starting
     /// `mlx-serve serve` first if nothing is listening. Models load on

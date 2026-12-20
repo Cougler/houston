@@ -13,6 +13,12 @@ struct MessageActions {
     var onEdit: (() -> Void)?
     /// Fork the chat so an alternative continues apart from this one.
     var onBranch: (() -> Void)?
+
+    /// Which buttons exist — what `MessageView ==` compares (closures
+    /// themselves can't be).
+    nonisolated var shape: Int {
+        (onRetry == nil ? 0 : 1) | (onEdit == nil ? 0 : 2) | (onBranch == nil ? 0 : 4)
+    }
 }
 
 /// The toolbar: copy, retry, edit, branch — icon buttons that fade in

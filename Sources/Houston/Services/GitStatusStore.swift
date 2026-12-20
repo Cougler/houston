@@ -23,6 +23,19 @@ final class GitStatusStore: ObservableObject {
     /// (then the fresh scan replaces it) instead of an empty panel.
     private var lastInfo: [String: GitInfo] = [:]
     private var rowScanInFlight = false
+    /// When each row was last scanned. Only the open project's row runs at
+    /// the 3s tick; every other watched row (pinned projects, terminals in
+    /// other projects) at `coldRowInterval`. With ten pinned projects the
+    /// flat 3s cadence was ~26 `git` spawns every tick.
+    private var rowScannedAt: [String: Date] = [:]
+    private let coldRowInterval: TimeInterval = 15
+    /// The full snapshot (5+ spawns) is skipped when nothing it reads can
+    /// have moved: same repo-file mtimes, same row status as last time,
+    /// and younger than `fullScanFallback` (which catches what the gate
+    /// can't see, e.g. a new untracked file or a push moving ahead/behind).
+    private var lastFingerprint: [String: GitDetect.Fingerprint] = [:]
+    private var lastFullScan: [String: Date] = [:]
+    private let fullScanFallback: TimeInterval = 15
 
     /// Begin the poll loop (idempotent).
     func start() {
@@ -49,18 +62,37 @@ final class GitStatusStore: ObservableObject {
     func watchRows(_ paths: Set<String>) {
         guard paths != rowPaths else { return }
         rowPaths = paths
-        rowStatuses = rowStatuses.filter { paths.contains($0.key) }
+        let kept = rowStatuses.filter { paths.contains($0.key) }
+        if kept != rowStatuses { rowStatuses = kept }
+        rowScannedAt = rowScannedAt.filter { paths.contains($0.key) }
         refreshRows()
     }
 
     func refresh() {
         guard let path, scanInFlight != path else { return }
         scanInFlight = path
+        let row = rowStatuses[path]
+        let previous = lastFingerprint[path]
+        let fresh = lastFullScan[path].map {
+            Date().timeIntervalSince($0) < fullScanFallback
+        } ?? false
+        // The gate leans on the row scan for working-tree edits, so a path
+        // with no row (not pinned, no terminal) always takes the full scan.
+        let gated = lastInfo[path] != nil && rowPaths.contains(path)
         Task.detached(priority: .utility) {
+            let mark = GitDetect.fingerprint(projectPath: path, row: row)
+            if gated, fresh, let previous, previous == mark {
+                await MainActor.run {
+                    if self.scanInFlight == path { self.scanInFlight = nil }
+                }
+                return
+            }
             let snapshot = GitDetect.snapshot(projectPath: path)
             await MainActor.run {
                 if self.scanInFlight == path { self.scanInFlight = nil }
                 self.lastInfo[path] = snapshot
+                self.lastFingerprint[path] = mark
+                self.lastFullScan[path] = Date()
                 // The selection may have moved while the scan ran.
                 guard self.path == path else { return }
                 if snapshot != self.info { self.info = snapshot }
@@ -107,18 +139,28 @@ final class GitStatusStore: ObservableObject {
 
     private func refreshRows() {
         guard !rowPaths.isEmpty, !rowScanInFlight else { return }
+        let now = Date()
+        let due = rowPaths.filter { p in
+            p == path || rowStatuses[p] == nil
+                || rowScannedAt[p].map { now.timeIntervalSince($0) >= coldRowInterval } ?? true
+        }
         rowScanInFlight = true
-        let paths = rowPaths
         let repos = worktreeRepos()
         Task.detached(priority: .utility) {
             var statuses: [String: GitRowStatus] = [:]
-            for p in paths {
+            for p in due {
                 statuses[p] = GitDetect.rowStatus(projectPath: p)
             }
-            let result = statuses
+            let scanned = statuses
             let lists = Self.scanWorktrees(repos)
             await MainActor.run {
                 self.rowScanInFlight = false
+                let at = Date()
+                var result = self.rowStatuses
+                for (p, status) in scanned where self.rowPaths.contains(p) {
+                    result[p] = status
+                    self.rowScannedAt[p] = at
+                }
                 if result != self.rowStatuses { self.rowStatuses = result }
                 if lists != self.worktrees { self.worktrees = lists }
             }

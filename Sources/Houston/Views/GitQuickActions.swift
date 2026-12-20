@@ -107,9 +107,32 @@ struct CommitFlowView: View {
     }
 }
 
-/// The chat's card after a turn that edited files: "Claude changed 3
-/// files. Commit everything now?" → the commit step → "Push to GitHub?"
-/// → done. Dismisses itself on Not now, on done, or on the next send.
+/// Remembers a dismissed commit offer per project until its tree goes
+/// clean, so the offer comes once per dirty streak, not after every
+/// editing turn. A dismissal checks back every 20s (one `git status`,
+/// off-main) and ends when the tree is clean.
+@MainActor
+enum ChangesCardGate {
+    private(set) static var dismissed: Set<String> = []
+
+    static func dismiss(_ path: String) {
+        guard dismissed.insert(path).inserted else { return }
+        Task {
+            while dismissed.contains(path) {
+                try? await Task.sleep(for: .seconds(20))
+                let clean = await Task.detached(priority: .utility) {
+                    GitActions.changedFiles(in: path).isEmpty
+                }.value
+                if clean { dismissed.remove(path) }
+            }
+        }
+    }
+}
+
+/// The chat's offer after a turn that edited files: one quiet line, "3
+/// files changed · Commit…" with a dismiss, then the commit step → "Push
+/// to the remote?" → done. Dismisses itself on ✕ (for the rest of the
+/// dirty streak, `ChangesCardGate`), on done, or on the next send.
 struct ChangesCard: View {
     let path: String
     let harness: String
@@ -122,25 +145,59 @@ struct ChangesCard: View {
     @State private var error: String?
 
     var body: some View {
+        if phase == .ask {
+            // Offered once per dirty streak: dismissed, it stays away
+            // until the tree goes clean (`ChangesCardGate`).
+            if !ChangesCardGate.dismissed.contains(path) { askLine }
+        } else {
+            flow
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                        .fill(Theme.sidebarFill.opacity(0.6))
+                )
+        }
+    }
+
+    /// The offer itself: one quiet line under the reply, not a card.
+    private var askLine: some View {
+        HStack(spacing: 6) {
+            LucideIcon("git-branch", size: 12)
+            Text("\(fileCount) file\(fileCount == 1 ? "" : "s") changed")
+            Text("\u{00B7}")
+            Button {
+                withAnimation(.easeOut(duration: 0.15)) { phase = .commit }
+            } label: {
+                Text("Commit…")
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.link)
+            }
+            .buttonStyle(.plain)
+            .help("Saves the changed files as one snapshot in the project's history. Nothing leaves your Mac until you push.")
+            Button {
+                ChangesCardGate.dismiss(path)
+                onDismiss()
+            } label: {
+                LucideIcon("x", size: 11)
+                    .frame(width: 18, height: 18)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Not now")
+            Spacer(minLength: 0)
+        }
+        .font(Theme.Fonts.secondary)
+        .foregroundStyle(Theme.textSecondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private var flow: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch phase {
             case .ask:
-                HStack(spacing: 8) {
-                    LucideIcon("git-branch", size: 13)
-                    Text("\(harness) changed \(fileCount) file\(fileCount == 1 ? "" : "s"). Commit everything now?")
-                        .font(.system(size: 12, weight: .semibold))
-                }
-                .foregroundStyle(Theme.text)
-                Text("Saves the changed files as one snapshot in the project's history. Nothing leaves your Mac until you push.")
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                HStack(spacing: 6) {
-                    ApprovalButton(label: "Commit…", primary: true) {
-                        withAnimation(.easeOut(duration: 0.15)) { phase = .commit }
-                    }
-                    HoustonButton(title: "Not now", variant: .ghost, action: onDismiss)
-                }
+                EmptyView()
             case .commit:
                 CommitFlowView(
                     path: path, hint: hint, compact: true,
@@ -212,12 +269,6 @@ struct ChangesCard: View {
                 }
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .fill(Theme.sidebarFill.opacity(0.6))
-        )
     }
 
     private func push() {

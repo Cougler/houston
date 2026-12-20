@@ -28,12 +28,13 @@ final class DocumentStore: ObservableObject {
 
     private var watched: String?
     private var timer: Timer?
+    private var pollInFlight = false
 
-    static func docsDir(for project: String) -> String {
+    nonisolated static func docsDir(for project: String) -> String {
         (project as NSString).appendingPathComponent("docs")
     }
 
-    static var globalDir: String {
+    nonisolated static var globalDir: String {
         let configured = HoustonSettings.read().globalDocsDir
         return configured.isEmpty
             ? "~/Documents/Houston".expandingTildePath
@@ -54,16 +55,44 @@ final class DocumentStore: ObservableObject {
 
     /// Follow the workspace: list this project's docs now and keep both
     /// lists fresh while it's open.
+    /// `watch(nil)` stops the poll: nothing lists docs outside a workspace.
     func watch(_ project: String?) {
         watched = project
-        refresh()
+        guard project != nil else {
+            timer?.invalidate()
+            timer = nil
+            return
+        }
+        poll()
         if timer == nil {
             timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
-                Task { @MainActor in self?.refresh() }
+                Task { @MainActor in self?.poll() }
             }
         }
     }
 
+    /// The timer's listing, off the main thread: the global folder sits
+    /// under ~/Documents, often iCloud-synced, where a directory read can
+    /// block on fileproviderd. Publishes only what changed.
+    private func poll() {
+        guard !pollInFlight else { return }
+        pollInFlight = true
+        let project = watched
+        Task.detached(priority: .utility) {
+            let docs = project.map { Self.list(Self.docsDir(for: $0)) }
+            let global = Self.list(Self.globalDir)
+            await MainActor.run {
+                self.pollInFlight = false
+                if let project, let docs, self.projectDocs[project] != docs {
+                    self.projectDocs[project] = docs
+                }
+                if self.globalDocs != global { self.globalDocs = global }
+            }
+        }
+    }
+
+    /// Synchronous, for the store's own edits (create / rename / trash),
+    /// whose callers read the list right after.
     func refresh() {
         if let project = watched {
             let docs = Self.list(Self.docsDir(for: project))
@@ -73,7 +102,7 @@ final class DocumentStore: ObservableObject {
         if globalDocs != global { globalDocs = global }
     }
 
-    private static func list(_ dir: String) -> [DocRef] {
+    nonisolated private static func list(_ dir: String) -> [DocRef] {
         let fm = FileManager.default
         guard let names = try? fm.contentsOfDirectory(atPath: dir) else { return [] }
         return names

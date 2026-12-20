@@ -132,7 +132,9 @@ final class CapsuleStore: ObservableObject {
     nonisolated private static func isNegligibleOnDisk(_ ref: ChatSessionRef) -> Bool {
         let attrs = try? FileManager.default.attributesOfItem(atPath: ref.filePath)
         if let size = attrs?[.size] as? Int, size > 262_144 { return false }
-        return ChatArchive.isNegligible(ChatArchive.transcript(ref))
+        // Uncached: the sweep reads each once, and caching every quiet
+        // husk evicted the warm entries a project click opens from.
+        return ChatArchive.isNegligible(ChatArchive.transcript(ref, cache: false))
     }
 
     /// Every quiet, unpinned session gets one substance check; the

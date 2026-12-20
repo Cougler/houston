@@ -455,96 +455,6 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   Hard breaks inside a paragraph are U+2028 (⇧⏎), serialised as a
   trailing `\`. Soft-wrapped source lines join on save — editing a
   hand-wrapped file re-flows its paragraphs; that's accepted.
-- **GitHub Inbox (2026-11-04): the repo's open issues and pull requests
-  as a workspace module.** `WorkspaceItem.inbox` — bar chip "Inbox · N"
-  / side-panel card "INBOX" — lists every open issue and PR of the
-  workspace's `origin` (`GitHubInboxStore`, `Services/GitHubInbox.swift`),
-  read through the user's own `gh` login (`gh api`, resolved and spawned
-  like the chat CLIs: `AgentTransport.resolveBinary` +
-  `spawnEnvironment`), so "signed in" means what the terminal means. ONE
-  request a minute per watched project (`issues?state=open` carries PRs
-  too, `pull_request` key; first 100 by updated), cached under
-  `Application Support/Houston/inbox/<munged>.json` so a relaunch lists
-  at once. A row opens the item as the workspace's fourth surface
-  (`inboxTarget`, exclusive with `docTarget`): `InboxItemView`
-  (`Views/InboxModule.swift`) — facts line, PR size/checks/reviews/merge
-  state (`pulls/N`, `pulls/N/reviews`, `commits/<sha>/check-runs`), the
-  body and comments as `MarkdownBlockView`, and the diff from `gh pr
-  diff` split per file by `FileDiff.parseUnified` into the chat's
-  `DiffView`. **Read-only by design** — the only outward actions are
-  links into GitHub (the "+" opens the new-issue form). The chip hides
-  when origin isn't github.com; a missing or signed-out `gh` shows the
-  reason in the rows. This is the first step of the ticket-processing
-  direction (review / policy / escalation come after it — see the
-  memory note); nothing automated yet. `HOUSTON_INBOX_SELFTEST=1
-  .build/debug/Houston` checks the remote parser, the diff splitter and
-  the item decoder; add `HOUSTON_INBOX_LIVE=owner/repo#pr` for a real
-  round trip through gh (verified 2026-11-04 on ghostty-org/ghostty).
-- **PR review (phase 2, 2026-11-04): one headless review by one Claude
-  model, in a throwaway worktree, verdict as structured output.**
-  `PullReviewStore` / `PullReviewRunner` (`Services/PullReview.swift`),
-  the REVIEW section on the PR page (`PullReviewSection` /
-  `ReviewVerdictCard` in `Views/InboxModule.swift`). The worker is
-  `claude -p` — one process, one PR, one JSON answer — NOT a chat
-  session: no conversation to keep warm, no permission UI. Read-only by
-  flag: `--permission-mode dontAsk` + `--allowedTools Read Grep Glob
-  Bash(git diff|log|show|status:*)` + `--disallowedTools Edit Write …`;
-  the prompt tells it so (read the tests, don't run them). Pipeline:
-  `git fetch origin +refs/pull/N/head:refs/houston/pr/N` → `git
-  worktree add --detach <project>-pr-N` (it shows under the project in
-  the sidebar while the review runs) → claude in that cwd with the
-  prompt + diff-vs-merge-base on STDIN (a variadic `--allowedTools`
-  swallows a trailing prompt argument — verified) → `--json-schema`
-  verdict lands in the `result` event's `structured_output` (verified
-  on 2.1.318; it arrives via a `StructuredOutput` tool turn, so never
-  cap `--max-turns` at 1) → worktree removed, ref deleted. Progress
-  reads the stream: `assistant` tool_use → activity words
-  (`ChatAgentSession.toolActivity`, now `nonisolated`) + the step list;
-  `system/thinking_tokens` → the count. Runs persist to
-  `Application Support/Houston/inbox/reviews/<slug>-<N>.json` (newest
-  first, 20 kept) with cost / duration / turns / head SHA — the seed of
-  the phase-5 ledger. **Nothing is posted to GitHub**; the card's only
-  outward action is Copy-as-markdown. Verified end to end 2026-11-04
-  with `HOUSTON_INBOX_SELFTEST=1 HOUSTON_REVIEW_LIVE=<clone>#<pr>[@model]`
-  on a local bare origin carrying `refs/pull/1/head` (haiku found both
-  planted bugs and chose `needs_human` for a money change, 11s, $0.01);
-  the sandbox classifier refuses to run it over a downloaded repo, so
-  keep the fixture local. A real GitHub PR round trip is unrun (no PR
-  on Cougler/houston).
-- **Policy + triage + escalation (phase 3, 2026-11-04).** `ReviewPolicy`
-  / `ReviewPolicyStore` / `TriageEngine` / `InboxTriageStore`
-  (`Services/ReviewPolicy.swift`); UI in `Views/InboxModule.swift`
-  (`InboxPolicyPanel` = the AUTOMATION right sheet, `RightPanel.
-  inboxPolicy`, opened from the INBOX module's last row
-  `InboxAutomationRow`; `InboxTriageLine` above the PR page's REVIEW;
-  triage glyphs on rows; amber dot on the Inbox chip). A per-project
-  policy (`Application Support/Houston/inbox/policy/<munged>.json`,
-  automation OFF by default): auto-review each open PR's head once,
-  optional SECOND model, skip drafts, and the needs-you lines —
-  max diff lines (over it the run is SKIPPED before the model spends
-  anything, `ReviewRun.skipped`), risk ≥ N, confidence < N, sensitive
-  path substrings, checks not green, conflicts, and model DISAGREEMENT
-  (approve/comment vs request_changes/needs_human). The rules are
-  pure (`TriageEngine.triage`) and measured on what the review SAW
-  (`git diff --numstat` from the worktree → `linesChanged` /
-  `changedPaths` on the run), never on GitHub's counters, so verdict
-  and rules describe one commit; the Inbox listing now carries
-  `headSHA`/`baseRef` from the `pulls` endpoint (second request per
-  poll) so runs key by head. `InboxTriageStore` debounces the three
-  stores' `objectWillChange`, keeps `triage[project][number]`, starts
-  ONE review at a time across all projects (a head that failed twice
-  is left alone), and escalates once per head+reasons (remembered in
-  `inbox/escalated.json`): `EventFeed` `.inboxNeedsYou` + a banner
-  (`NotifyStore.deliverInboxBanner`, userInfo `path` + `inbox` →
-  `AppDelegate.didReceive` → `.houstonOpenProject` with `inbox` →
-  `openInboxItem`) + the menubar dot (`NotifyStore.refreshBadge` ORs in
-  `needsYouCount`). "Work on it" (`.houstonWorkOnPull` →
-  `GitWorktrees.checkoutPull`): the PR as a KEPT worktree
-  `<repo>-pr-N` on branch `pr-N`, selected like any project — the
-  escalation lands you in a terminal/chat in the PR's tree. The rules
-  are covered by `HOUSTON_INBOX_SELFTEST`; the automation loop itself
-  (poll → schedule → escalate) is UNRUN live — it needs a GitHub repo
-  with open PRs, and Cougler/houston has none.
 - **Sidebar branch rows + PR status (2026-12-04).** Under each project,
   after its worktree rows: the repo's other local branches
   (`SidebarEntry.branch`, `BranchSidebarRow` in `Views/BranchRows.swift`).
@@ -645,23 +555,16 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   non-destructive *merge* into settings.json's `hooks` arrays — install
   appends Houston's entry, restore removes exactly it — but still gated on
   the same consent-dialog pattern (gear menu).
-- `TrackedStore` / `EventFeed` — Reminders and the bell's notification feed.
-  The bundled `/track` skill (ships like the mission skills) writes dated
-  obligations to `Application Support/Houston/tracked.json`; `TrackedStore`
-  polls it (mtime + day rollover) and its write-backs mutate the *raw* JSON
-  dictionaries so fields only the skill knows survive the round trip.
-  Reminders open from the titlebar's calendar-clock button (a flyout,
-  `RemindersMenuList` over a compact `TrackedPanel`) and the menubar
-  popover's Reminders page. `EventFeed` is the in-memory session feed (needs-you, finished turns, due
-  reminders, commits on the watched branch — HEAD moving on the *same*
-  branch, so a branch switch isn't a "commit"). Skills /
+- `EventFeed` — the in-memory session feed (needs-you, finished turns,
+  PR checks finishing, commits on the watched branch — HEAD moving on the
+  *same* branch, so a branch switch isn't a "commit"). Skills /
   Notifications (and the server page, `ServerPanel`) share one full-height
   right sheet in `MainWindowView`: the
   sheet is ONE always-mounted overlay view sliding by offset, and pinning
   just animates a width reservation in the root HStack — re-parenting it
   between overlay and layout is what made pin/unpin jump. There is NO
   click-away scrim (2026-08-25, deliberate): sheets are swappable — clicking
-  another opener (server row, Reminders) swaps content in place, and
+  another opener (a server row) swaps content in place, and
   sidebar project/shell rows select without dismissing. `closeFloatingSheet`
   fires from: header gaps, the empty-state sky, the sidebar's dead space
   (`onEmptyClick`, a click hitting no row), and clicks INTO the terminal
@@ -1254,6 +1157,13 @@ lines):
   and polled `~/.claude/sessions/` for 30s hoping to find what it spawned.
   Owning the pty replaced all of it; `/start-mission` is now a pty write.
 - Settings shrank to `projectsDir`; the Electron-era keys have no consumer.
+
+Removed 2026-12-19: **Reminders** (`TrackedStore`, the `/track` skill,
+the titlebar flyout, the menubar popover's Reminders page) and the
+**GitHub Inbox** (issue/PR module, headless PR review, policy/triage/
+escalation, "Work on it"). The app had grown bloated; both were cut to
+slim it down. The sidebar's branch rows still show PR status through the
+slim `Services/GitHub.swift`. The menubar popover is servers only.
 
 Removed 2026-12-15: **Tasks** — the workspace module, the titlebar Tasks
 flyout and All Tasks sheet, the menubar popover's Tasks page, ⌘S "Add

@@ -16,8 +16,11 @@ final class ClaudeAuthStore: ObservableObject {
 
     /// nil until the first check answers.
     @Published private(set) var loggedIn: Bool?
-    @Published private(set) var authMethod: String?
-    @Published private(set) var checking = false
+    /// Not published (no view reads them): each check used to publish
+    /// four times and re-render every composer and the status bar.
+    private(set) var authMethod: String?
+    private(set) var checking = false
+    private var checkedAt: Date?
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var started = false
@@ -33,7 +36,13 @@ final class ClaudeAuthStore: ObservableObject {
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            Task { @MainActor in self?.refresh() }
+            // Every Cmd-Tab back lands here; a node CLI boot per switch is
+            // waste when the last answer is under a minute old.
+            Task { @MainActor in
+                guard let self else { return }
+                if let at = self.checkedAt, Date().timeIntervalSince(at) < 60 { return }
+                self.refresh()
+            }
         })
         // Off the launch path's critical first seconds.
         DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self] in
@@ -80,9 +89,10 @@ final class ClaudeAuthStore: ObservableObject {
 
     private func apply(_ status: Status?) {
         checking = false
+        checkedAt = Date()
         guard let status else { return }  // couldn't run the CLI: keep the last answer
         let was = loggedIn
-        loggedIn = status.loggedIn
+        if loggedIn != status.loggedIn { loggedIn = status.loggedIn }
         authMethod = status.authMethod
         if was != status.loggedIn { schedule() }
     }

@@ -73,11 +73,15 @@ final class DevServerStore: ObservableObject {
                 // its own node listeners (MCP bridges etc.) in the dev port
                 // range — from a home shell those have no project and were
                 // cluttering the section.
+                // Every write is guarded: the root observes this store, and
+                // an unchanged scan must not re-run its body every 4s.
                 let previous = self.devServers
-                self.devServers = dev.filter { $0.project != nil }
+                let live = dev.filter { $0.project != nil }
+                if live != previous { self.devServers = live }
                 self.updateRecents(previous: previous)
                 let ids = Set(dev.map(\.id))
-                self.health = self.health.filter { ids.contains($0.key) }
+                let health = self.health.filter { ids.contains($0.key) }
+                if health != self.health { self.health = health }
                 self.probedAt = self.probedAt.filter { ids.contains($0.key) }
                 self.probeStale()
             }
@@ -97,7 +101,7 @@ final class DevServerStore: ObservableObject {
         Task {
             for server in stale {
                 let verdict = await Self.probe(port: server.port)
-                health[server.id] = verdict
+                if health[server.id] != verdict { health[server.id] = verdict }
                 probedAt[server.id] = Date()
             }
             probeInFlight = false

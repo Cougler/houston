@@ -35,13 +35,86 @@ final class AgentTransport: @unchecked Sendable {
     }
 
     /// Resolved through a login shell once — the CLIs are npm globals that
-    /// aren't on a GUI app's default PATH.
-    nonisolated(unsafe) private static var binaryCache: [String: String] = [:]
-    private static let cacheLock = NSLock()
+    /// aren't on a GUI app's default PATH. Misses are cached too: a CLI
+    /// that isn't installed used to re-run `zsh -ilc` (a full `.zshrc`)
+    /// on the MAIN thread on every send and chat open.
+    private struct Resolved {
+        let path: String?
+        let at: Date
+    }
+    nonisolated(unsafe) private static var binaryCache: [String: Resolved] = [:]
+    nonisolated(unsafe) private static var probing: Set<String> = []
+    nonisolated(unsafe) private static var shellPATHState: (done: Bool, value: String?) = (false, nil)
+    nonisolated(unsafe) private static var shellPATHProbing = false
+    /// Guards everything above; waiters join a probe already in flight
+    /// instead of spawning a second shell for the same answer.
+    private static let cacheLock = NSCondition()
+
+    /// Both caches already answered for `name` — a lookup is a dictionary
+    /// hit, safe on the main thread.
+    static func isResolved(_ name: String) -> Bool {
+        cacheLock.lock(); defer { cacheLock.unlock() }
+        return binaryCache[name] != nil && shellPATHState.done
+    }
+
+    /// Resolve the chat CLIs and the shell PATH off the main thread, so
+    /// the first chat open or send of a launch never waits on a shell.
+    static func warmCaches() {
+        let names = ["claude", "codex", "gemini", "grok", "pi-acp"]
+        DispatchQueue.concurrentPerform(iterations: names.count + 1) { index in
+            if index == names.count {
+                _ = userShellPATH()
+            } else {
+                _ = resolveBinary(names[index])
+            }
+        }
+    }
+
     static func resolveBinary(_ name: String) -> String? {
+        let onMain = Thread.isMainThread
         cacheLock.lock()
-        if let hit = binaryCache[name] { cacheLock.unlock(); return hit }
+        // Join a probe in flight. The main thread only waits when there's
+        // no answer at all yet; a cached miss is answered at once.
+        while probing.contains(name), binaryCache[name] == nil || !onMain {
+            cacheLock.wait()
+        }
+        if let hit = binaryCache[name] {
+            let age = Date().timeIntervalSince(hit.at)
+            if hit.path != nil || age < 2 {
+                cacheLock.unlock()
+                return hit.path
+            }
+            if onMain {
+                // A cached miss on main: answer it, and re-check in the
+                // background so a CLI installed since is found next time.
+                let revalidate = !probing.contains(name) && age > 20
+                if revalidate { probing.insert(name) }
+                cacheLock.unlock()
+                if revalidate {
+                    DispatchQueue.global(qos: .utility).async {
+                        _ = finishProbe(name)
+                    }
+                }
+                return nil
+            }
+            // Off main (the Connections probe): re-check a miss, as before.
+        }
+        probing.insert(name)
         cacheLock.unlock()
+        return finishProbe(name)
+    }
+
+    private static func finishProbe(_ name: String) -> String? {
+        let path = probeBinary(name)
+        cacheLock.lock()
+        binaryCache[name] = Resolved(path: path, at: Date())
+        probing.remove(name)
+        cacheLock.broadcast()
+        cacheLock.unlock()
+        return path
+    }
+
+    private static func probeBinary(_ name: String) -> String? {
         let probe = Process()
         probe.executableURL = URL(fileURLWithPath: "/bin/zsh")
         // INTERACTIVE login shell (`-i`): a plain `-lc` login shell does
@@ -64,9 +137,6 @@ final class AgentTransport: @unchecked Sendable {
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .last { $0.hasPrefix("/") && FileManager.default.isExecutableFile(atPath: $0) }
         guard let path, !path.isEmpty else { return nil }
-        cacheLock.lock()
-        binaryCache[name] = path
-        cacheLock.unlock()
         return path
     }
 
@@ -74,12 +144,28 @@ final class AgentTransport: @unchecked Sendable {
     /// login zsh. Spawns must use THIS, not the app's inherited PATH: a
     /// GUI (or nohup) launch carries a minimal PATH, and codex is a node
     /// shim — `env: node: No such file or directory` killed every spawn
-    /// when node lived behind `.zshrc` (nvm).
-    nonisolated(unsafe) private static var cachedShellPATH: String?
+    /// when node lived behind `.zshrc` (nvm). Resolved once per launch,
+    /// a failure included; concurrent callers share one probe.
     static func userShellPATH() -> String? {
         cacheLock.lock()
-        if let hit = cachedShellPATH { cacheLock.unlock(); return hit }
+        while shellPATHProbing { cacheLock.wait() }
+        if shellPATHState.done {
+            let hit = shellPATHState.value
+            cacheLock.unlock()
+            return hit
+        }
+        shellPATHProbing = true
         cacheLock.unlock()
+        let path = probeShellPATH()
+        cacheLock.lock()
+        shellPATHState = (true, path)
+        shellPATHProbing = false
+        cacheLock.broadcast()
+        cacheLock.unlock()
+        return path
+    }
+
+    private static func probeShellPATH() -> String? {
         let probe = Process()
         probe.executableURL = URL(fileURLWithPath: "/bin/zsh")
         probe.arguments = ["-ilc", "printf %s \"$PATH\""]
@@ -94,9 +180,6 @@ final class AgentTransport: @unchecked Sendable {
             .split(separator: "\n").map(String.init)
             .last { $0.contains("/") }
         guard let path, !path.isEmpty else { return nil }
-        cacheLock.lock()
-        cachedShellPATH = path
-        cacheLock.unlock()
         return path
     }
 
@@ -452,6 +535,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     /// TTL sweep reads it, so an untouched process is reclaimed while an
     /// active lane stays hot.
     private(set) var lastUsed = Date()
+    private var resolvingForWarm = false
 
     /// Boot the agent process (and resume its session) WITHOUT sending,
     /// so the first send costs a keystroke instead of a CLI cold start +
@@ -464,6 +548,26 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         // warm — opening a chat IS using it.
         lastUsed = Date()
         guard !running, transport?.isRunning != true else { return }
+        // A cold binary/PATH cache means a `zsh -ilc` probe — never on
+        // the main thread for a mere chat open. Resolve off-main, then
+        // warm; a send in the meantime spawns as before (and joins the
+        // probe in flight rather than starting another).
+        let cli = harness.cliBinary
+        guard AgentTransport.isResolved(cli) else {
+            guard !resolvingForWarm else { return }
+            resolvingForWarm = true
+            Task { [weak self] in
+                await Task.detached(priority: .userInitiated) {
+                    _ = AgentTransport.resolveBinary(cli)
+                    _ = AgentTransport.userShellPATH()
+                }.value
+                guard let self else { return }
+                self.resolvingForWarm = false
+                guard AgentTransport.isResolved(cli) else { return }
+                self.warmUp(model: model)
+            }
+            return
+        }
         switch harness {
         case .claude:
             ensureClaudeTransport(model: model)
@@ -511,9 +615,9 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         // a brand-new chat's file is created), so re-index shortly after
         // the CLI's first transcript flush, no view required.
         let project = projectPath
-        Task { @MainActor in
+        Task { @MainActor [weak self] in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
-            ChatIndexStore.shared.refresh(project, force: true)
+            self?.reindex(project)
         }
         switch harness {
         case .claude:
@@ -938,7 +1042,65 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         return true
     }
 
-    private func handleClaude(_ o: [String: Any]) {
+    /// Whether a Claude stdout line can change anything on the main
+    /// actor. Subagent stream events (every subagent token, with
+    /// --include-partial-messages) and the deltas nothing renders — a big
+    /// Write streams its whole file as `input_json_delta` — used to take
+    /// one main-queue hop each just to be dropped there. Block and
+    /// message STARTS still pass: they're what `resumeAutonomousTurn`
+    /// sees an unsent turn begin by.
+    nonisolated private static func claudeLineMatters(_ o: [String: Any]) -> Bool {
+        guard o["type"] as? String == "stream_event" else { return true }
+        if o["parent_tool_use_id"] as? String != nil { return false }
+        guard let event = o["event"] as? [String: Any] else { return false }
+        switch event["type"] as? String {
+        case "content_block_delta":
+            let kind = (event["delta"] as? [String: Any])?["type"] as? String
+            return kind == "text_delta" || kind == "thinking_delta"
+        case "content_block_stop", "message_delta", "message_stop":
+            return false
+        default:
+            return true
+        }
+    }
+
+    /// `ToolCall.fromClaude` for every call a line carries — an Edit's
+    /// LCS diff, a Write's whole file split into lines, the sorted-keys
+    /// input JSON — on the transport queue instead of the main thread.
+    nonisolated private static func precomputeClaudeCalls(
+        _ o: [String: Any]
+    ) -> [String: ToolCall] {
+        var out: [String: ToolCall] = [:]
+        switch o["type"] as? String {
+        case "assistant":
+            guard o["parent_tool_use_id"] as? String == nil,
+                  let message = o["message"] as? [String: Any],
+                  let content = message["content"] as? [[String: Any]] else { break }
+            for block in content where block["type"] as? String == "tool_use" {
+                guard let id = block["id"] as? String else { continue }
+                out[id] = ToolCall.fromClaude(
+                    id: id, name: block["name"] as? String ?? "tool",
+                    input: block["input"] as? [String: Any] ?? [:]
+                )
+            }
+        case "control_request":
+            guard let id = o["request_id"] as? String,
+                  let request = o["request"] as? [String: Any],
+                  let subtype = request["subtype"] as? String,
+                  subtype == "can_use_tool" || subtype == "permission"
+            else { break }
+            out["request:" + id] = ToolCall.fromClaude(
+                id: request["tool_use_id"] as? String ?? id,
+                name: request["tool_name"] as? String ?? "tool",
+                input: request["input"] as? [String: Any] ?? [:]
+            )
+        default:
+            break
+        }
+        return out
+    }
+
+    private func handleClaude(_ o: [String: Any], calls: [String: ToolCall] = [:]) {
         switch o["type"] as? String {
         case "system":
             switch o["subtype"] as? String {
@@ -956,7 +1118,9 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             case "thinking_tokens":
                 // The CLI's own running estimate for the open thinking
                 // block — the same number the terminal's spinner shows.
-                if let n = o["estimated_tokens"] as? Int { thinkingTokens = n }
+                // Batched like `streamText`: the estimate ticks per event
+                // for minutes on a long think.
+                if let n = o["estimated_tokens"] as? Int { noteThinkingTokens(n) }
             case "background_tasks_changed":
                 let tasks = (o["tasks"] as? [[String: Any]] ?? []).compactMap { task in
                     (task["task_id"] as? String).map {
@@ -967,7 +1131,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                     }
                 }
                 if tasks != backgroundTasks { backgroundTasks = tasks }
-                if !hasBackgroundAgent { backgroundActivity = nil }
+                if !hasBackgroundAgent, backgroundActivity != nil { backgroundActivity = nil }
                 // The sidebar's busy badge covers a working subagent too.
                 ChatSessionHub.shared.noteActivity()
             case "task_notification":
@@ -989,16 +1153,20 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             case "content_block_start":
                 // A thinking block opening shows "Thinking…" at once, before
                 // the first token estimate; any other block ends the phase.
+                // Every write guarded: a @Published set publishes even
+                // when the value is unchanged.
                 let block = event["content_block"] as? [String: Any]
                 let kind = block?["type"] as? String
-                thinkingTokens = kind == "thinking" ? (thinkingTokens ?? 0) : nil
+                pendingThinkingTokens = nil
+                let tokens = kind == "thinking" ? (thinkingTokens ?? 0) : nil
+                if thinkingTokens != tokens { thinkingTokens = tokens }
                 thinkingText = ""
-                thinkingLabel = nil
+                if thinkingLabel != nil { thinkingLabel = nil }
                 switch kind {
                 case "tool_use":
-                    activity = Self.toolActivity(block?["name"] as? String ?? "tool", nil)
+                    setActivity(Self.toolActivity(block?["name"] as? String ?? "tool", nil))
                 case "text":
-                    activity = "Writing"
+                    setActivity("Writing")
                 default:
                     break
                 }
@@ -1052,11 +1220,13 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 case "tool_use":
                     let name = block["name"] as? String ?? "tool"
                     let input = block["input"] as? [String: Any]
-                    liveBlocks.append(.tool(ToolCall.fromClaude(
-                        id: block["id"] as? String ?? UUID().uuidString,
-                        name: name, input: input ?? [:]
-                    )))
-                    activity = Self.toolActivity(name, input)
+                    let call = (block["id"] as? String).flatMap { calls[$0] }
+                        ?? ToolCall.fromClaude(
+                            id: block["id"] as? String ?? UUID().uuidString,
+                            name: name, input: input ?? [:]
+                        )
+                    liveBlocks.append(.tool(call))
+                    setActivity(Self.toolActivity(name, input))
                 case "thinking":
                     // A finished thinking block becomes a step in the
                     // run (same as the transcript parser), so the
@@ -1111,16 +1281,16 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             if subtype == "can_use_tool" || subtype == "permission" {
                 let tool = request["tool_name"] as? String ?? "tool"
                 let input = request["input"] as? [String: Any]
-                let inputJSON = input
-                    .flatMap { try? JSONSerialization.data(withJSONObject: $0) }
-                    .flatMap { String(data: $0, encoding: .utf8) }
                 // AskUserQuestion and ExitPlanMode reach the client as
                 // permission requests for those tools (the SDK's own
                 // route): the answer rides back as `updatedInput`, a
-                // rejected plan as a deny with the feedback.
-                let call = ToolCall.fromClaude(
+                // rejected plan as a deny with the feedback. The call
+                // (diff and all) was built off-main; its input JSON is the
+                // echo (key order is irrelevant — it's parsed back).
+                let call = calls["request:" + id] ?? ToolCall.fromClaude(
                     id: request["tool_use_id"] as? String ?? id, name: tool, input: input ?? [:]
                 )
+                let inputJSON = input == nil ? nil : call.inputJSON
                 let kind: ApprovalRequest.Kind = switch tool {
                 case "AskUserQuestion": .question
                 case "ExitPlanMode": .plan
@@ -1715,10 +1885,12 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         case "agent_message_chunk":
             if let text = acpChunkText(update["content"]) {
                 appendStream(text)
-                activity = "Writing"
+                // Per chunk — an unguarded set re-rendered the live turn
+                // at the token rate, defeating the stream batching.
+                setActivity("Writing")
             }
         case "agent_thought_chunk":
-            activity = "Thinking"
+            setActivity("Thinking")
         case "tool_call":
             // Flush any streamed text into a block first so tool chips land
             // in order.
@@ -1854,16 +2026,25 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     // MARK: Shared plumbing
 
     private func wire(_ transport: AgentTransport) {
+        let harness = self.harness
         transport.onLine = { [weak self] line in
             guard let self,
                   let o = (try? JSONSerialization.jsonObject(with: line))
                     as? [String: Any] else { return }
+            // Claude: drop what the main actor would only discard, and do
+            // the expensive tool-call conversion here. Both happen BEFORE
+            // the hop, so lines still cross one Task per line, in order.
+            var calls: [String: ToolCall] = [:]
+            if harness == .claude {
+                guard Self.claudeLineMatters(o) else { return }
+                calls = Self.precomputeClaudeCalls(o)
+            }
             // Cross to the main actor with the parsed payload boxed; the
             // transport queue owns nothing UI-visible.
-            let box = UncheckedBox(value: o)
+            let box = UncheckedBox(value: o, calls: calls)
             Task { @MainActor in
                 switch self.harness {
-                case .claude: self.handleClaude(box.value)
+                case .claude: self.handleClaude(box.value, calls: box.calls)
                 case .codex: self.handleCodex(box.value, raw: line)
                 case .gemini, .grok, .pi: self.handleACP(box.value)
                 }
@@ -1927,6 +2108,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         turnImminent = false
         interrupting = false
         approval = nil
+        pendingThinkingTokens = nil
         thinkingTokens = nil
         thinkingLabel = nil
         thinkingText = ""
@@ -1946,7 +2128,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         ChatSessionHub.shared.noteActivity()
         // The transcript now holds the finished exchange — put it in the
         // sidebar immediately, even when no chat view is mounted.
-        ChatIndexStore.shared.refresh(projectPath, force: true)
+        reindex(projectPath)
         // A finished OR stopped turn fires the next held message
         // (2026-09-21: Stop with a queue means "skip to what's waiting",
         // not "halt everything" — an empty queue still just halts). Only
@@ -1954,6 +2136,17 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         // failed state — or wipe the error the user hasn't seen yet.
         if error == nil {
             drainQueue()
+        }
+    }
+
+    /// This chat's file changed: a known file just moves its own row
+    /// (`touch`); a draft's (not keyed yet) needs the full re-index that
+    /// finds the new file.
+    private func reindex(_ project: String) {
+        if let file = modelMemoryKey {
+            ChatIndexStore.shared.touch(project: project, file: file)
+        } else {
+            ChatIndexStore.shared.refresh(project, force: true)
         }
     }
 
@@ -1975,6 +2168,32 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         running = false
         pendingUserText = nil
         lastError = message
+    }
+
+    /// `activity` only when it changes — it's read by the live turn's
+    /// whole view tree.
+    private func setActivity(_ value: String?) {
+        if activity != value { activity = value }
+    }
+
+    /// The CLI's thinking estimate, published at most every 50ms. A
+    /// pending value dies with its block (`content_block_start`) or the
+    /// turn (`endTurn`), so a late flush can't resurrect a finished think.
+    private var pendingThinkingTokens: Int?
+    private var thinkingFlushScheduled = false
+    private func noteThinkingTokens(_ n: Int) {
+        pendingThinkingTokens = n
+        guard !thinkingFlushScheduled else { return }
+        thinkingFlushScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 50_000_000)
+            guard let self else { return }
+            self.thinkingFlushScheduled = false
+            if let n = self.pendingThinkingTokens, self.thinkingTokens != n {
+                self.thinkingTokens = n
+            }
+            self.pendingThinkingTokens = nil
+        }
     }
 
     /// Buffer a streamed text delta; `flushStream` publishes the batch.
@@ -2051,7 +2270,13 @@ final class ChatAgentSession: ObservableObject, Identifiable {
 /// ownership transfers whole, never shared.
 private final class UncheckedBox: @unchecked Sendable {
     let value: [String: Any]
-    init(value: [String: Any]) { self.value = value }
+    /// Claude tool calls converted off-main, keyed by tool_use id (an
+    /// assistant line's blocks) or `request:<id>` (a permission request).
+    let calls: [String: ToolCall]
+    init(value: [String: Any], calls: [String: ToolCall] = [:]) {
+        self.value = value
+        self.calls = calls
+    }
 }
 
 // MARK: - Hub
@@ -2071,7 +2296,19 @@ final class ChatSessionHub: ObservableObject {
     /// the sidebar observes it so chat-row badges track working/idle
     /// without observing every session object individually.
     @Published private(set) var activityTick = 0
-    func noteActivity() { activityTick += 1 }
+    /// What the badges last saw: each session's phase. A bump only when
+    /// it changed — a redundant `background_tasks_changed`, or an absorb
+    /// of a turn already idle, re-rendered the root and every mounted
+    /// chat for nothing, right during the turn-end swap.
+    private var lastPhases: [String: ChatAgentSession.Phase] = [:]
+    func noteActivity() {
+        var phases: [String: ChatAgentSession.Phase] = [:]
+        for (file, session) in sessions { phases[file] = session.phase }
+        for (project, session) in drafts { phases["draft:" + project] = session.phase }
+        guard phases != lastPhases else { return }
+        lastPhases = phases
+        activityTick += 1
+    }
 
     /// How long an untouched warm process survives. Sessions used to die
     /// the moment the chat browser closed, which made every return visit
@@ -2085,6 +2322,11 @@ final class ChatSessionHub: ObservableObject {
     private static let maxIdleWarm = 4
 
     private init() {
+        // The first chat open or send must not be the one paying for a
+        // `zsh -ilc` probe on the main thread.
+        // GCD, not a Task: the probes block their threads for a shell
+        // startup each, which the cooperative pool must not absorb.
+        DispatchQueue.global(qos: .utility).async { AgentTransport.warmCaches() }
         NotificationCenter.default.addObserver(
             forName: NSApplication.willTerminateNotification,
             object: nil, queue: .main
@@ -2105,9 +2347,12 @@ final class ChatSessionHub: ObservableObject {
     /// is the trigger), then enforce the warm cap.
     func prewarm(_ ref: ChatSessionRef, project: String) {
         let session = session(for: ref, project: project)
-        session.warmUp(
-            model: session.lastModel ?? .fallback(for: ref.harness)
-        )
+        // The model the composer will SEND, effort included: a warm key
+        // of `opus||ask` never matched the send's `opus|high|ask`, so the
+        // first send killed the warm process and cold-started again.
+        session.warmUp(model: .resolvedForSend(
+            file: ref.filePath, session: session, harness: ref.harness
+        ))
         let idle = sessions
             .filter { $0.value.phase == .idle && $0.key != ref.filePath }
             .sorted { $0.value.lastUsed < $1.value.lastUsed }
@@ -2199,6 +2444,18 @@ final class ChatSessionHub: ObservableObject {
         return session
     }
 
+    /// Boot the new-chat draft's agent while the user is still typing, so
+    /// the first message of a new chat skips the CLI cold start. Pass the
+    /// model the composer will send (`ChatModelChoice.resolvedForSend`
+    /// shape — effort included) or the send respawns. Claude only: an
+    /// idle `claude -p` stream-json process writes no transcript until
+    /// its first message, so a warm draft leaves no husk behind; the
+    /// drafts TTL sweep reclaims one nobody used.
+    func prewarmDraft(in project: String, model: ChatModelChoice) {
+        guard model.harness == .claude else { return }
+        draft(in: project, harness: model.harness).warmUp(model: model)
+    }
+
     /// A resumable session created directly on a known id whose file
     /// exists (cross-harness transplants).
     func adopt(file: String, harness: ChatHarness, project: String, id: String) -> ChatAgentSession {
@@ -2239,6 +2496,27 @@ final class ChatSessionHub: ObservableObject {
     }
 }
 
+
+extension ChatModelChoice {
+    /// The model a chat's composer sends when the user hasn't picked one:
+    /// the remembered pick, else the session's last send, else the
+    /// harness default, with the effort resolved the way the composer's
+    /// chip resolves it. Prewarming with anything else spawns a process
+    /// the first send has to replace.
+    @MainActor
+    static func resolvedForSend(
+        file: String?, session: ChatAgentSession?, harness: ChatHarness
+    ) -> ChatModelChoice {
+        let model = file.flatMap { remembered(for: $0) }
+            ?? session?.lastModel
+            ?? .fallback(for: harness)
+        let levels = efforts(for: model.harness)
+        let effort = model.effort.flatMap { pick in
+            levels.contains { $0.arg == pick } ? pick : nil
+        } ?? defaultEffort(for: model.harness)
+        return model.applying(effort: effort, permission: model.permission)
+    }
+}
 
 /// One MCP server as a live Claude session sees it: the init event's
 /// `{name, status, source}`, or `mcp_status`'s richer entry (title,

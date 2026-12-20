@@ -110,6 +110,32 @@ enum GitDetect {
         return verdict
     }
 
+    /// Stat-only summary of what a full `snapshot` reads: the repo files
+    /// that move on commit / checkout / reset / fetch / stage, plus the
+    /// row status (working-tree edits). Equal fingerprints mean the
+    /// snapshot can't have changed, short of the store's slow fallback.
+    struct Fingerprint: Equatable, Sendable {
+        var mtimes: [Date?]
+        var row: GitRowStatus?
+    }
+
+    static func fingerprint(projectPath: String, row: GitRowStatus?) -> Fingerprint {
+        let fm = FileManager.default
+        func mtime(_ path: String) -> Date? {
+            (try? fm.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        }
+        guard let gitDir = GitWorktrees.gitDir(of: projectPath) else {
+            return Fingerprint(mtimes: [], row: row)
+        }
+        let common = GitWorktrees.mainRepo(ofWorktree: projectPath).map { $0 + "/.git" }
+            ?? gitDir
+        let files = [
+            gitDir + "/HEAD", gitDir + "/index", gitDir + "/logs/HEAD",
+            common + "/packed-refs", common + "/FETCH_HEAD", common + "/config",
+        ]
+        return Fingerprint(mtimes: files.map(mtime), row: row)
+    }
+
     /// Cheap per-row status for the sidebar dot.
     static func rowStatus(projectPath: String) -> GitRowStatus {
         guard isRepo(projectPath) else { return .none }

@@ -30,7 +30,7 @@ enum SidebarSelection: Hashable {
 
 /// What the right sheet can show — Skills, the notification feed, or a
 /// dev server (by `DevServer.id`). One sheet, so the panels are exclusive
-/// by construction. (Reminders open in the titlebar flyout.)
+/// by construction.
 enum RightPanel: Equatable {
     // No git (2026-09-29): git lives in the Branches workspace module.
     case skills
@@ -49,8 +49,6 @@ enum RightPanel: Equatable {
     /// target is self-contained (project, file, harness, anchor), so the
     /// panel works even if the chat behind it navigates away.
     case chatThread(ChatThreadTarget)
-    /// A project's Inbox automation policy (phase 3, 2026-11-04).
-    case inboxPolicy(project: String)
 }
 
 /// The project panel's segmented pages — Chat / Terminal / Server
@@ -130,10 +128,11 @@ struct MainWindowView: View {
     @ObservedObject private var updates = UpdateChecker.shared
     @ObservedObject private var installer = UpdateInstaller.shared
     @ObservedObject private var notify = NotifyStore.shared
-    // Re-renders chat-row badges on session phase changes (activityTick).
-    @ObservedObject private var chatHub = ChatSessionHub.shared
+    // Chat-row busy badges. NOT the whole ChatSessionHub: observing it
+    // re-ran this body on every activityTick and sessions/drafts change;
+    // ChatActivity publishes only when a busy set actually changes.
+    @ObservedObject private var chatActivity = ChatActivity.shared
     @ObservedObject private var providerAuth = ProviderAuthStore.shared
-    @StateObject private var tracked = TrackedStore()
     @ObservedObject private var feed = EventFeed.shared
     @State private var selection: SidebarSelection?
     /// What the right sheet shows. One sheet, four contents — Git, Skills,
@@ -165,9 +164,8 @@ struct MainWindowView: View {
     /// The top bar's switch shows one segment per terminal (pointer on it).
     @State private var terminalsExpanded = false
     @State private var terminalsHoverTask: Task<Void, Never>?
-    /// Sidebar popovers (2026-09-22): Reminders and Servers open beside
-    /// their openers instead of in the right sheet.
-    @State private var remindersPopoverShown = false
+    /// Sidebar popover (2026-09-22): Servers opens beside its opener
+    /// instead of in the right sheet.
     @State private var serversPopoverShown = false
     /// The server page pushed inside the servers popover (nil = list).
     @State private var popoverServerID: String? = nil
@@ -206,16 +204,6 @@ struct MainWindowView: View {
     /// the project clears it.
     @State private var docTarget: String?
     @StateObject private var documents = DocumentStore.shared
-    @StateObject private var inbox = GitHubInboxStore.shared
-    @ObservedObject private var triageStore = InboxTriageStore.shared
-    /// The GitHub issue / pull request open as the workspace surface
-    /// (2026-11-04) — the Inbox module's page, beside chat, terminal
-    /// and documents. Exclusive with `docTarget`.
-    struct InboxTarget: Hashable {
-        var path: String
-        var number: Int
-    }
-    @State private var inboxTarget: InboxTarget?
     /// Within a project's workspace (chatTarget set): whether the detail
     /// surface shows the selected TERMINAL instead of the chat. The top
     /// bar and side panel stay either way — chat and terminal are two
@@ -525,8 +513,6 @@ struct MainWindowView: View {
             branchPulls.watch(store.pinnedProjects)
             statusFeed.start()
             notify.start()
-            tracked.start()
-            triageStore.start()
             terminals.startAgentPolling()
             terminals.detectInstalledAgents()
             chatIndex.refreshAll(store.pinnedProjects)
@@ -538,7 +524,7 @@ struct MainWindowView: View {
                 Task { @MainActor in select(.project(path)) }
             }
         }
-        .onChange(of: ownedSessions.map(\.cwd)) { _, _ in pruneSelectionIfStale() }
+        .onChange(of: store.ownedCwds) { _, _ in pruneSelectionIfStale() }
         // Every dev-server tick re-feeds the share proxy's Host-header routes
         // and the set of `<project>.local` names advertised over Bonjour.
         .onChange(of: servers.devServers) { _, list in
@@ -576,7 +562,6 @@ struct MainWindowView: View {
             if let path = newValue?.projectPath, path != chatTarget?.path {
                 chatTarget = nil
                 docTarget = nil
-                inboxTarget = nil
             }
             if let path = newValue?.projectPath { chatIndex.refresh(path) }
             // Navigation does NOT dismiss the sheet (docked or floating) —
@@ -609,23 +594,12 @@ struct MainWindowView: View {
                 terminals.focusTerminal(path: path, tab: selection?.tabID)
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: .houstonWorkOnPull)) { note in
-            if let path = note.userInfo?["path"] as? String,
-               let number = note.userInfo?["number"] as? Int {
-                workOnPull(number: number, in: path)
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .houstonOpenProject)) { note in
             if let path = note.userInfo?["path"] as? String {
                 // An optional "tab" targets a specific nested shell (the
                 // chat login flow opens a fresh tab when the main pane is
                 // busy); without it the project's main terminal is fine.
-                // An "inbox" number lands on that PR's page instead (the
-                // policy's needs-you banner).
-                if let number = note.userInfo?["inbox"] as? Int {
-                    select(.project(path))
-                    openInboxItem(project: path, number: number)
-                } else if let raw = note.userInfo?["tab"] as? String,
+                if let raw = note.userInfo?["tab"] as? String,
                    let tab = UUID(uuidString: raw) {
                     select(.shell(path: path, tab: tab))
                 } else {
@@ -1051,8 +1025,7 @@ struct MainWindowView: View {
                     .foregroundStyle(Theme.textSecondary)
             }
             .modifier(railTipHover(.newTerminal))
-            // Reminders live in the titlebar strip in both states (no rail
-            // button — the expanded list has none either). Servers opens
+            // Servers opens
             // the SAME flyout card the expanded row does, anchored to this
             // button through the shared "servers" anchor (2026-10-18).
             RailButton(
@@ -1149,11 +1122,10 @@ struct MainWindowView: View {
                 help: sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar",
                 action: toggleSidebarCollapse
             )
-            // Settings and tasks ride the strip beside the toggle —
+            // Settings rides the strip beside the toggle —
             // bare glyphs, out of the sidebar's row stack. The bell was
             // removed 2026-09-23; EventFeed still drives the menubar dot.
             settingsMenu()
-            remindersStripButton
         }
         .padding(.leading, 78)
         // Centered on the traffic lights (12pt buttons, center y≈18),
@@ -1184,28 +1156,6 @@ struct MainWindowView: View {
         // The plate is sidebar chrome (2026-12-09; it used to wear the
         // content surface's color), so it and its glyphs follow the
         // app's appearance, never the terminal theme.
-    }
-
-    /// Reminders in the titlebar strip (Tasks until 2026-12-15): same
-    /// hover chrome as the collapse toggle, opening the reminders flyout
-    /// straight below the glyph.
-    private var remindersStripButton: some View {
-        FooterIconButton(
-            icon: "calendar-clock",
-            help: "Reminders",
-            action: { remindersPopoverShown.toggle() }
-        )
-        .overlay(alignment: .topTrailing) {
-            if tracked.attentionCount > 0 {
-                Circle()
-                    .fill(Theme.dotDegraded)
-                    .frame(width: 5, height: 5)
-                    .offset(x: -1, y: 2)
-            }
-        }
-        .anchorPreference(key: SidebarFlyoutAnchorKey.self, value: .bounds) {
-            ["reminders": $0]
-        }
     }
 
     /// Flyout open/close rides one animation so the card slides, not pops.
@@ -1431,7 +1381,7 @@ struct MainWindowView: View {
             }
         case let .chats(project):
             chatIndex.refresh(project, force: true)
-        case .servers, .server, .capsules, .chatThread, .inboxPolicy:
+        case .servers, .server, .capsules, .chatThread:
             break
         }
     }
@@ -1583,7 +1533,6 @@ struct MainWindowView: View {
             // section back to its first page.
             if old?.path != new?.path { chatsPagesRevealed = 0 }
             documents.watch(new?.path)
-            inbox.watch(new?.path)
         }
         // Once the close animation lands, drop the sheet's render
         // fallback — a closed sheet keeps building `lastRightPanel`'s
@@ -1760,7 +1709,6 @@ struct MainWindowView: View {
         case .capsules: "CAPSULES"
         case let .chats(project): name(of: project).uppercased()
         case .chatThread: "THREAD"
-        case .inboxPolicy: "AUTOMATION"
         case nil: ""
         }
     }
@@ -1834,9 +1782,6 @@ struct MainWindowView: View {
             .transition(Self.pageParent)
         case let .chatThread(target):
             ChatThreadPanel(target: target)
-                .transition(Self.pageChild)
-        case let .inboxPolicy(project):
-            InboxPolicyPanel(project: project)
                 .transition(Self.pageChild)
         case let .server(sid):
             // Resolve by live id first, then through the recent entry the id
@@ -2751,8 +2696,6 @@ struct MainWindowView: View {
                 help: "Open a terminal",
                 action: { runAction("new-terminal") }
             )
-            // Reminders live in the titlebar strip beside the bell —
-            // see `remindersStripButton`.
             TopListRow(
                 icon: "server",
                 label: "Servers",
@@ -2864,7 +2807,7 @@ struct MainWindowView: View {
         }
     }
 
-    // MARK: - Sidebar popovers (Reminders / Servers)
+    // MARK: - Sidebar popovers (Servers)
 
     /// The servers flyout (2026-09-22 mock): a CUSTOM card beside the
     /// sidebar's Servers row — no NSPopover, so no edge arrow. Page one
@@ -2880,9 +2823,6 @@ struct MainWindowView: View {
             ZStack(alignment: .topLeading) {
                 if serversPopoverShown, let anchor = anchors["servers"] {
                     serversFlyoutLayer(proxy[anchor])
-                }
-                if remindersPopoverShown, let anchor = anchors["reminders"] {
-                    remindersFlyoutLayer(proxy[anchor], in: proxy.size)
                 }
                 if let sid = subServerFlyoutID,
                    let anchor = anchors["subserver:" + sid]
@@ -3054,12 +2994,8 @@ struct MainWindowView: View {
             ForEach(listedChats(for: path)) { ref in
                 SubSidebarRow(
                     title: chatTitler.displayTitle(ref),
-                    busy: {
-                        guard let phase = ChatSessionHub.shared
-                            .sessions[ref.filePath]?.phase else { return false }
-                        return phase != .idle
-                    }(),
-                    selected: docTarget == nil && inboxTarget == nil && !terminalSurfaceShowing
+                    busy: chatActivity.busyFiles.contains(ref.filePath),
+                    selected: docTarget == nil && !terminalSurfaceShowing
                         && chatTarget?.sessionFile == ref.filePath
                 ) {
                     withAnimation(Theme.quick) { barDropdown = nil }
@@ -3070,8 +3006,6 @@ struct MainWindowView: View {
                 withAnimation(Theme.quick) { barDropdown = nil }
                 newChat(in: path)
             }
-        case .inbox:
-            inboxRows(path, dismiss: true)
         case .docs:
             docRows(path, dismiss: true)
         case .mcps:
@@ -3154,39 +3088,6 @@ struct MainWindowView: View {
             )
             .offset(x: x, y: y)
             .transition(.opacity.combined(with: .offset(x: -8)))
-        }
-    }
-
-    /// The reminders flyout: same card chrome and placement grammar as
-    /// the servers flyout. The card may run to ~80% of the window's
-    /// height before its list scrolls.
-    private func remindersFlyoutLayer(
-        _ rowFrame: CGRect, in bounds: CGSize
-    ) -> some View {
-        ZStack(alignment: .topLeading) {
-            Color.clear
-                .contentShape(Rectangle())
-                .onTapGesture { remindersPopoverShown = false }
-            remindersPopoverContent(maxHeight: bounds.height * 0.8)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .fill(Theme.menuFill)
-                        .shadow(
-                            color: Theme.floatShadowColor,
-                            radius: Theme.floatShadowRadius,
-                            x: 0, y: Theme.floatShadowY
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                )
-                // Straight below the strip glyph, left edges aligned.
-                .offset(
-                    x: max(8, rowFrame.minX - 4),
-                    y: rowFrame.maxY + 8
-                )
-                .transition(.opacity.combined(with: .offset(y: -8)))
         }
     }
 
@@ -3286,12 +3187,6 @@ struct MainWindowView: View {
                 }
             }
         }
-    }
-
-    /// The reminders popover: the tracked obligations, compact.
-    private func remindersPopoverContent(maxHeight: CGFloat) -> some View {
-        RemindersMenuList(tracked: tracked, maxHeight: maxHeight)
-            .frame(width: 300)
     }
 
     /// All that's left at the bottom: the update pill, when there is one.
@@ -3717,12 +3612,12 @@ struct MainWindowView: View {
     /// transcript) — i.e. a composer is mounted to receive a drop. The
     /// same test `detailContent` makes when it picks the terminal card.
     /// A drop for the active chat landed while something else filled
-    /// the detail (a terminal, a history page, an inbox item): bring the
+    /// the detail (a terminal, a history page): bring the
     /// chat back so its composer mounts and takes the staged file.
     private func revealChatForDrop() {
         guard let chatTarget else { return }
         if historyShowing { closeHistory() }
-        if !chatSurfaceShowing() || inboxTarget != nil {
+        if !chatSurfaceShowing() {
             showChatSurface(chatTarget.path)
         }
     }
@@ -3798,17 +3693,6 @@ struct MainWindowView: View {
                 ZStack(alignment: .top) {
                     terminalCard(path)
                     chatHeaderBar(chatTarget.path)
-                }
-            } else if let inboxTarget {
-                VStack(spacing: 0) {
-                    chatHeaderBar(chatTarget.path)
-                    InboxItemView(
-                        project: inboxTarget.path,
-                        number: inboxTarget.number,
-                        store: inbox,
-                        onClose: { closeInboxItem() }
-                    )
-                    .id(inboxTarget)
                 }
             } else {
                 VStack(spacing: 0) {
@@ -3906,13 +3790,6 @@ struct MainWindowView: View {
 
     // MARK: - Sidebar data
 
-    /// Only sessions Houston hosts. A session running in Ghostty, VS Code, or a
-    /// script is observable (its transcript is on disk) but not displayable —
-    /// Houston doesn't hold its pty.
-    private var ownedSessions: [ActiveSession] {
-        store.sessions.filter(\.isHoustonOwned)
-    }
-
     /// Every open terminal's project, alphabetical — one Terminals section.
     /// Whether a row is a bare shell or an agent session is told by its icon,
     /// so starting an agent swaps the icon in place instead of moving the row.
@@ -3976,7 +3853,7 @@ struct MainWindowView: View {
             }
         }
         // Servers moved out of the table (2026-09-12): they live in the
-        // top cluster now, beside Settings/Reminders/Notifications — live ones
+        // top cluster now, beside Settings/Notifications — live ones
         // always nested under the item, stopped ones on disclosure.
         // Projects are plain rows (2026-09-20): chats no longer nest
         // beneath them — clicking a project opens its chat list in the
@@ -4313,7 +4190,6 @@ struct MainWindowView: View {
         chatTarget = ChatTarget(path: project, sessionFile: file.isEmpty ? nil : file)
         detailShowsTerminal = false
         docTarget = nil
-        inboxTarget = nil
         // Click a chat → type immediately (a re-click on the open chat
         // changes no state, so the composer's onAppear can't cover it).
         NotificationCenter.default.post(name: .houstonFocusComposer, object: nil)
@@ -4332,7 +4208,6 @@ struct MainWindowView: View {
         let entering = chatTarget?.path != path
         if entering {
             docTarget = nil
-            inboxTarget = nil
             // Coming back to a project lands ON a chat, not the blank
             // chat home: the one mid-turn or waiting on the user first
             // (2026-09-26 — clicking away and back shows the work), else
@@ -4382,7 +4257,7 @@ struct MainWindowView: View {
             if s.phase == .settling { return 2 }
             return s.phase == .working ? 1 : 0
         }
-        return chatHub.sessions
+        return ChatSessionHub.shared.sessions
             .filter { $0.value.projectPath == path && rank($0.value) > 0 }
             .max { a, b in
                 (rank(a.value), a.value.lastUsed) < (rank(b.value), b.value.lastUsed)
@@ -4399,7 +4274,7 @@ struct MainWindowView: View {
     /// + project name, new chat / terminal / pin / close — over the
     /// project's server row(s), then the chat list. Project-scoped pages
     /// (a server's page) push INSIDE the panel with the sheet's push
-    /// grammar; the global drawers (Reminders, Servers) stay their own
+    /// grammar; the global drawer (Servers) stay their own
     /// sheets, opened from the sidebar's top list.
     /// The project panel (2026-09-22 mock): folder + NAME header with
     /// one circular chevron (collapse), server PILLS under it, the
@@ -4594,7 +4469,6 @@ struct MainWindowView: View {
         case .servers: startProjectDevServer(path)
         case .terminals: newTerminal(in: path)
         case .chats: newChat(in: path)
-        case .inbox: newIssue(in: path)
         case .docs: newDocument(in: DocumentStore.docsDir(for: path))
         case .mcps: mcpDialogPath = path
         }
@@ -4606,7 +4480,6 @@ struct MainWindowView: View {
         case .servers: "Start the dev server"
         case .terminals: "Open a terminal in this project"
         case .chats: "Start a new chat"
-        case .inbox: "New issue on GitHub"
         case .docs: "New document"
         case .mcps: "Manage MCPs"
         }
@@ -4737,7 +4610,7 @@ struct MainWindowView: View {
     /// The stack is sized to CONTENT (capped at the window) and scrolls
     /// past the cap.
     private func workspaceCard(_ path: String, maxHeight: CGFloat) -> some View {
-        let order: [WorkspaceItem] = [.branches, .servers, .chats, .inbox, .docs]
+        let order: [WorkspaceItem] = [.branches, .servers, .chats, .docs]
         let shown = order.filter { shownPanelItems.contains($0) }
         return ScrollView {
             VStack(alignment: .leading, spacing: 36) {
@@ -4747,7 +4620,6 @@ struct MainWindowView: View {
                         case .branches: subBranchesSection(path)
                         case .servers: subServersSection(path)
                         case .chats: subChatsSection(path)
-                        case .inbox: subInboxSection(path)
                         case .docs: subDocsSection(path)
                         case .mcps: subMCPSection(path)
                         case .terminals: EmptyView()
@@ -4807,11 +4679,11 @@ struct MainWindowView: View {
         // overflowing fixed-size child pushed the WHOLE window layout
         // wider (2026-10-01), but an always-on scroll view made the
         // chips flaky to click (a click with any travel read as a pan).
-        let items = barItems(path)
+        let (items, folded) = barItems(path)
         let overhang = barOverhang
         return ViewThatFits(in: .horizontal) {
             // Everything, centered over the surface, when it fits there.
-            chatHeaderPill(path, items: items, shown: items.count)
+            chatHeaderPill(path, items: items, folded: folded, shown: items.count)
             // Otherwise the lane widens across the module cards' column
             // (they start below the bar), and only then do chips fold.
             GeometryReader { geo in
@@ -4820,14 +4692,15 @@ struct MainWindowView: View {
                     // with the rest folded into the "…" menu.
                     ForEach(Array(stride(from: items.count, through: 0, by: -1)), id: \.self) { shown in
                         // A lone leftover would only trade its chip for
-                        // a "…" button of the same size.
-                        if items.count - shown != 1 {
-                            chatHeaderPill(path, items: items, shown: shown)
+                        // a "…" button of the same size (unless "…" is
+                        // there anyway for the folded items).
+                        if items.count - shown != 1 || !folded.isEmpty {
+                            chatHeaderPill(path, items: items, folded: folded, shown: shown)
                         }
                     }
                     // Many terminals expanded can still outrun it: scroll.
                     ScrollView(.horizontal, showsIndicators: false) {
-                        chatHeaderPill(path, items: items, shown: 0)
+                        chatHeaderPill(path, items: items, folded: folded, shown: 0)
                     }
                 }
                 .frame(width: geo.size.width + overhang, height: 40)
@@ -4841,15 +4714,15 @@ struct MainWindowView: View {
     }
 
     private func chatHeaderPill(
-        _ path: String, items: [WorkspaceItem], shown: Int
+        _ path: String, items: [WorkspaceItem], folded: [WorkspaceItem], shown: Int
     ) -> some View {
         HStack(spacing: 6) {
             projectSwitcher(path)
             surfaceSwitch(path)
             HStack(spacing: 4) {
                 ForEach(items.prefix(shown), id: \.self) { barChip($0, path: path) }
-                if shown < items.count {
-                    moreChip(Array(items.dropFirst(shown)), path: path)
+                if shown < items.count || !folded.isEmpty {
+                    moreChip(Array(items.dropFirst(shown)) + folded, path: path)
                 }
                 if simulatorShowing || (SimulatorStore.shared.xcodeInstalled
                     && SimulatorStore.shared.isAppleProject(path))
@@ -4991,7 +4864,6 @@ struct MainWindowView: View {
     private func showChatSurface(_ path: String) {
         closeBarDropdown()
         detailShowsTerminal = false
-        inboxTarget = nil
         NotificationCenter.default.post(name: .houstonFocusComposer, object: nil)
     }
 
@@ -5009,18 +4881,29 @@ struct MainWindowView: View {
     }
 
     /// The workspace items that ride the bar, in display order.
-    private func barItems(_ path: String) -> [WorkspaceItem] {
+    /// The bar's chips, and the items that only live in its "…" menu.
+    private func barItems(_ path: String) -> (chips: [WorkspaceItem], folded: [WorkspaceItem]) {
         // Servers only earns a chip while something is actually
         // listening in this project — an idle "Servers" item was dead
         // weight in the bar (the side panel's section still offers
-        // Start server).
+        // Start server). Same rule for Branches (only in a git repo) and
+        // Docs (only once a document exists); those two stay reachable
+        // from "…" so a first document can still be made from the bar.
         let liveServers = servers.devServers.contains { $0.cwd == path }
-        return WorkspaceItem.allCases.filter {
+        let items = WorkspaceItem.allCases.filter {
             $0 != .terminals
                 && !shownPanelItems.contains($0) && ($0 != .servers || liveServers)
-                // Inbox only once the repo is known to be on GitHub.
-                && ($0 != .inbox || inbox.status(for: path) != .notGitHub)
         }
+        let hasBranch = BranchPeek.branch(path) != nil
+        let hasDocs = !documents.docs(for: path).isEmpty || !documents.globalDocs.isEmpty
+        func relevant(_ item: WorkspaceItem) -> Bool {
+            switch item {
+            case .branches: hasBranch
+            case .docs: hasDocs
+            default: true
+            }
+        }
+        return (items.filter(relevant), items.filter { !relevant($0) })
     }
 
     /// The "…" button: the chips that didn't fit. Picking one opens the same
@@ -5055,8 +4938,6 @@ struct MainWindowView: View {
         case .servers: "Servers"
         case .terminals: "Terminals"
         case .chats: "Chats"
-        case .inbox:
-            inbox.items(for: path).isEmpty ? "Inbox" : "Inbox · \(inbox.items(for: path).count)"
         case .docs: "Docs"
         case .mcps: "MCPs"
         }
@@ -5099,22 +4980,12 @@ struct MainWindowView: View {
                 EmptyView()
             case .chats:
                 let busy = (chatIndex.chats[path] ?? []).contains {
-                    guard let phase = ChatSessionHub.shared
-                        .sessions[$0.filePath]?.phase else { return false }
-                    return phase != .idle
+                    chatActivity.busyFiles.contains($0.filePath)
                 }
                 headerChip(
                     icon: "message-square-text",
                     label: "Chats",
                     dotColor: busy ? Theme.dotActive : Theme.dotIdle
-                ) { toggleBarDropdown(item) }
-            case .inbox:
-                let open = inbox.items(for: path).count
-                let needsYou = triageStore.needsYou(project: path)
-                headerChip(
-                    icon: "inbox",
-                    label: open > 0 ? "Inbox · \(open)" : "Inbox",
-                    dotColor: needsYou > 0 ? Theme.dotDegraded : nil
                 ) { toggleBarDropdown(item) }
             case .docs:
                 headerChip(icon: "file-text", label: "Docs") { toggleBarDropdown(item) }
@@ -5142,7 +5013,6 @@ struct MainWindowView: View {
         chatTarget = ChatTarget(path: path, sessionFile: nil)
         detailShowsTerminal = false
         docTarget = nil
-        inboxTarget = nil
         chatIndex.refresh(path, force: true)
     }
 
@@ -5564,9 +5434,8 @@ struct MainWindowView: View {
             ForEach(all.prefix(shown)) { ref in
                 SubSidebarRow(
                     title: chatTitler.displayTitle(ref),
-                    busy: ChatSessionHub.shared.sessions[ref.filePath]
-                        .map { $0.phase != .idle } ?? false,
-                    selected: docTarget == nil && inboxTarget == nil && chatTarget?.sessionFile == ref.filePath
+                    busy: chatActivity.busyFiles.contains(ref.filePath),
+                    selected: docTarget == nil && chatTarget?.sessionFile == ref.filePath
                 ) { openChat(project: path, file: ref.filePath) }
                 // Same menu as the chat page's rows — one definition.
                 .contextMenu { chatContextMenu(project: path, ref: ref) }
@@ -5632,84 +5501,13 @@ struct MainWindowView: View {
     /// The rows both homes share. The open chat's live Claude process
     /// when there is one; otherwise the project's list.
     private func mcpRows(_ path: String, dismiss: Bool) -> some View {
-        let file = chatTarget?.path == path && docTarget == nil && inboxTarget == nil
+        let file = chatTarget?.path == path && docTarget == nil
             && !terminalSurfaceShowing ? chatTarget?.sessionFile : nil
-        return MCPModuleRows(
-            session: file.flatMap { chatHub.sessions[$0] },
-            store: mcp, path: path
-        ) {
+        return HubMCPRows(file: file, store: mcp, path: path) {
             if dismiss { withAnimation(Theme.quick) { barDropdown = nil } }
             mcpDialogPath = path
         }
         .task(id: path) { mcp.refreshIfStale(path: path) }
-    }
-
-    /// The repo's open pull requests and issues as a module card.
-    @ViewBuilder
-    private func subInboxSection(_ path: String) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            SubSectionHeader(
-                title: "INBOX", addHelp: "New issue on GitHub",
-                onAdd: { newIssue(in: path) },
-                onMoveToBar: { moveToBar(.inbox) }
-            )
-            inboxRows(path, dismiss: false)
-        }
-    }
-
-    /// The rows both homes share (side-panel card, bar dropdown).
-    @ViewBuilder
-    private func inboxRows(_ path: String, dismiss: Bool) -> some View {
-        InboxModuleRows(
-            project: path, store: inbox,
-            selectedNumber: inboxTarget?.path == path ? inboxTarget?.number : nil
-        ) { item in
-            if dismiss { withAnimation(Theme.quick) { barDropdown = nil } }
-            openInboxItem(project: path, number: item.number)
-        }
-        if inbox.repos[path] != nil {
-            InboxAutomationRow(project: path) {
-                if dismiss { withAnimation(Theme.quick) { barDropdown = nil } }
-                toggleRightPanel(.inboxPolicy(project: path))
-            }
-        }
-    }
-
-    /// "Work on it": the PR as a kept worktree, selected like any project.
-    private func workOnPull(number: Int, in path: String) {
-        Task {
-            let result = await Task.detached {
-                GitWorktrees.checkoutPull(number: number, from: path)
-            }.value
-            switch result {
-            case let .success(dest):
-                git.refreshWorktrees()
-                select(.project(dest))
-            case let .failure(failure):
-                showGitError("Couldn't check out the pull request", failure.message)
-            }
-        }
-    }
-
-    /// Open an issue / PR as the workspace surface.
-    private func openInboxItem(project: String, number: Int) {
-        if chatTarget?.path != project {
-            chatTarget = ChatTarget(path: project, sessionFile: nil)
-        }
-        detailShowsTerminal = false
-        docTarget = nil
-        inboxTarget = InboxTarget(path: project, number: number)
-    }
-
-    private func closeInboxItem() {
-        inboxTarget = nil
-    }
-
-    /// GitHub's own new-issue form — Houston never writes to GitHub.
-    private func newIssue(in path: String) {
-        guard let repo = inbox.repos[path],
-              let url = URL(string: repo.url + "/issues/new") else { return }
-        NSWorkspace.shared.open(url)
     }
 
     private func docRow(_ ref: DocRef, dismiss: Bool) -> some View {
@@ -5734,8 +5532,8 @@ struct MainWindowView: View {
         let project = DocumentStore.project(of: path)
             ?? chatTarget?.path ?? selection?.projectPath
         guard project != nil else { return }
-        // A dialog over whatever is showing — the chat, terminal or
-        // inbox page underneath stays exactly as it was.
+        // A dialog over whatever is showing — the chat or terminal
+        // underneath stays exactly as it was.
         withAnimation(.easeOut(duration: 0.15)) { docTarget = path }
     }
 
@@ -5877,8 +5675,7 @@ struct MainWindowView: View {
     private func chatPanelRow(project: String, ref: ChatSessionRef) -> some View {
         let file = ref.filePath
         let open = chatTarget?.path == project && chatTarget?.sessionFile == file
-        let phase = ChatSessionHub.shared.sessions[file]?.phase
-        let busy = phase != nil && phase != .idle
+        let busy = chatActivity.busyFiles.contains(file)
         return PanelRow(
             selected: open,
             action: { openChat(project: project, file: file) }
@@ -6224,9 +6021,7 @@ struct MainWindowView: View {
             // in the project surfaces as the trailing accent dot.
             let chatOpen = chatTarget?.path == path && !terminalSurfaceShowing
                 && branchHistory == nil
-            let busy = chatHub.sessions.values.contains {
-                $0.projectPath == path && $0.phase != .idle
-            }
+            let busy = chatActivity.busyProjects.contains(path)
             let nested = isNestedWorktree(path)
             let pulls = nested ? worktreePulls(path) : []
             HStack(spacing: 9) {
@@ -6366,9 +6161,7 @@ struct MainWindowView: View {
         case let .folder(path, folderName):
             let chatOpen = chatTarget?.path == path && !terminalSurfaceShowing
                 && branchHistory == nil
-            let busy = chatHub.sessions.values.contains {
-                $0.projectPath == path && $0.phase != .idle
-            }
+            let busy = chatActivity.busyProjects.contains(path)
             return "f:\(folderName)|\(busy ? "w" : "-")|\(isNestedWorktree(path) ? "n" : "-")"
                 + (settings.collapsedProjects.contains(path) ? "|c" : "")
                 + (hasChildRows(path) ? "|k" : "")
@@ -6892,10 +6685,10 @@ struct MainWindowView: View {
     /// dropped back to Projects.
     private func pruneSelectionIfStale() {
         guard let path = selection?.projectPath else { return }
-        // Don't act on a partial picture — `ownedSessions` is empty before the
+        // Don't act on a partial picture — `ownedCwds` is empty before the
         // first poll completes, and pruning against that bounced the selection
         // to an unrelated project on launch.
-        guard !ownedSessions.isEmpty else { return }
+        guard !store.ownedCwds.isEmpty else { return }
         guard !selectablePaths.contains(path) else { return }
         selection = selectablePaths.first.map { SidebarSelection.project($0) }
     }
@@ -8019,7 +7812,7 @@ private struct AttentionRing: View {
 /// (as a labeled chip) or the side panel (as a section). Order here is
 /// the display order in both.
 enum WorkspaceItem: String, CaseIterable {
-    case branches, servers, terminals, chats, inbox, docs, mcps
+    case branches, servers, terminals, chats, docs, mcps
 }
 
 /// A module card's header (2026-09-23 mock): caps title on the left,
@@ -9773,6 +9566,25 @@ private struct TerminalThemePicker: View {
                 }
             }
         }
+    }
+}
+
+/// The MCPs module rows, resolving the open chat's live session HERE so
+/// only this leaf observes `ChatSessionHub` (a prewarm creating the
+/// session must still swap the project list for the live one), not the
+/// root body.
+private struct HubMCPRows: View {
+    @ObservedObject private var hub = ChatSessionHub.shared
+    let file: String?
+    let store: MCPStatusStore
+    let path: String
+    let onManage: () -> Void
+
+    var body: some View {
+        MCPModuleRows(
+            session: file.flatMap { hub.sessions[$0] },
+            store: store, path: path, onManage: onManage
+        )
     }
 }
 

@@ -31,18 +31,17 @@ enum ProcessDetect {
             guard let cwd = sessionFile?.cwd ?? ProcScan.cwd(ofPid: p.pid) else { continue }
             let startMs = p.lstart.flatMap(ProcScan.startMs(fromLstart:))
             let jsonl = findJsonl(sessionFile: sessionFile, cwd: cwd, startMs: startMs)
-            let summary = jsonl.map { readUsage(jsonlPath: $0) } ?? UsageSummary()
-            let contextSize = summary.input + summary.cacheRead + summary.cacheCreate
-                + summary.output
-
+            // No usage read here: nothing consumes this pipeline's context
+            // size any more (the status bar uses the statusline feed, chats
+            // their own stream), and tail-reading up to 256KB of every
+            // transcript every 2s was pure waste. Activity = the file's mtime.
             sessions.append(
                 ActiveSession(
                     id: p.pid,
                     cwd: cwd,
-                    contextSize: contextSize,
-                    contextWindow: contextWindow(for: summary.model),
-                    lastActivityMs: summary.timestampMs
-                        ?? jsonl.flatMap { fileMtimeMs(path: $0) },
+                    contextSize: 0,
+                    contextWindow: defaultContextWindow,
+                    lastActivityMs: jsonl.flatMap { fileMtimeMs(path: $0) },
                     isHoustonOwned: ProcScan.isDescendant(
                         p.pid, of: ProcessInfo.processInfo.processIdentifier, in: procs
                     ),

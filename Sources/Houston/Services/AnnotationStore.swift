@@ -29,7 +29,7 @@ struct Annotation: Identifiable, Equatable {
 
 /// Per-project comment list behind the preview window's annotations panel.
 ///
-/// Follows `TrackedStore`'s shape: mtime-polled JSON under Application
+/// Mtime-polled JSON under Application
 /// Support, hand-parsed so one malformed entry skips itself, write-backs
 /// through the raw dictionaries so fields this build doesn't know survive
 /// the round trip. Keyed by project path (not port/pid), so the list

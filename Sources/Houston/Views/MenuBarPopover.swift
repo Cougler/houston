@@ -120,100 +120,31 @@ private final class KeyablePanel: NSPanel {
     override var canBecomeKey: Bool { true }
 }
 
-/// Root of the popover (2026-09-27): a Reminders / Servers switcher on
-/// top, the chosen page under it. Reminders is the window's own
-/// `RemindersMenuList` on a popover-local `TrackedStore` (it was a Tasks
-/// page until Tasks was removed, 2026-12-15); Servers is the list + pages
-/// below.
-/// The chosen page sticks for the app's run.
+/// Root of the popover: the servers list and its pages, inside the
+/// popover chrome.
 struct MenuBarPopoverView: View {
-    enum Page: String, CaseIterable {
-        case reminders = "Reminders", servers = "Servers"
-    }
-    /// Last page shown — reopening lands where the user left off.
-    @MainActor private static var lastPage: Page = .reminders
-
     var onDismiss: () -> Void = {}
     var onHeightChange: (CGFloat) -> Void = { _ in }
 
-    @State private var page: Page = MenuBarPopoverView.lastPage
-    @StateObject private var tracked = TrackedStore()
     /// The servers page's own clamped height, reported up from its
     /// content measurement.
     @State private var serversHeight: CGFloat = MenuBarServersView.initialHeight
 
-    private static let switcherHeight: CGFloat = 46
-    private static let remindersHeight: CGFloat = 440
-
     var body: some View {
-        VStack(spacing: 0) {
-            switcher
-                .padding(.horizontal, 14)
-                .frame(height: Self.switcherHeight)
-            switch page {
-            case .reminders:
-                RemindersMenuList(tracked: tracked, maxHeight: Self.remindersHeight)
-                    .frame(width: MenuBarServersView.size.width)
-                    .padding(.bottom, 8)
-            case .servers:
-                MenuBarServersView(
-                    onDismiss: onDismiss,
-                    onHeightChange: { serversHeight = $0 }
-                )
-            }
-        }
+        MenuBarServersView(
+            onDismiss: onDismiss,
+            onHeightChange: { serversHeight = $0 }
+        )
         .frame(width: MenuBarServersView.size.width)
-        .frame(height: totalHeight, alignment: .top)
+        .frame(height: serversHeight, alignment: .top)
         .background(Theme.background)
         .clipShape(RoundedRectangle(cornerRadius: Theme.radiusFloat, style: .continuous))
         .overlay(
             RoundedRectangle(cornerRadius: Theme.radiusFloat, style: .continuous)
                 .stroke(Theme.buttonStroke, lineWidth: 1)
         )
-        .onAppear {
-            tracked.start()
-            onHeightChange(totalHeight)
-        }
-        .onChange(of: page) { _, new in
-            Self.lastPage = new
-            onHeightChange(totalHeight)
-        }
-        .onChange(of: serversHeight) { _, _ in onHeightChange(totalHeight) }
-    }
-
-    private var totalHeight: CGFloat {
-        switch page {
-        case .reminders: Self.switcherHeight + Self.remindersHeight + 8
-        case .servers: Self.switcherHeight + serversHeight
-        }
-    }
-
-    /// A two-segment pill: the selected page wears the raised fill.
-    private var switcher: some View {
-        HStack(spacing: 2) {
-            ForEach(Page.allCases, id: \.self) { candidate in
-                Button {
-                    withAnimation(Theme.quick) { page = candidate }
-                } label: {
-                    Text(candidate.rawValue)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(page == candidate ? Theme.text : Theme.textSecondary)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 24)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                .fill(page == candidate ? Theme.buttonFill : .clear)
-                        )
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .padding(3)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .fill(Theme.gitPanelFill)
-        )
+        .onAppear { onHeightChange(serversHeight) }
+        .onChange(of: serversHeight) { _, new in onHeightChange(new) }
     }
 }
 

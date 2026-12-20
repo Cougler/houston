@@ -154,16 +154,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
     ) {
         let info = response.notification.request.content.userInfo
         let path = info["path"] as? String
-        let inbox = info["inbox"] as? Int
         Task { @MainActor in
             MainWindowController.present()
             if let path {
-                var userInfo: [String: Any] = ["path": path]
-                if let inbox { userInfo["inbox"] = inbox }
                 NotificationCenter.default.post(
                     name: .houstonOpenProject,
                     object: nil,
-                    userInfo: userInfo
+                    userInfo: ["path": path]
                 )
             }
         }

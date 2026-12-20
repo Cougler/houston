@@ -325,7 +325,8 @@ struct ChatBrowserView: View {
     /// home here before the first send.
     var projects: [String] = []
 
-    @ObservedObject private var titler = ChatTitler.shared
+    // ChatTitler is NOT observed: the body never reads a title, and each
+    // title it produced (for any chat) re-rendered every mounted transcript.
     @ObservedObject private var hub = ChatSessionHub.shared
     @ObservedObject private var meta = ChatMetaStore.shared
     @Environment(\.chatIsActive) private var isActive
@@ -355,15 +356,21 @@ struct ChatBrowserView: View {
     /// Scroll-wheel monitor: a scroll UP over the transcript ends the
     /// tail-follow (see `installContextMonitor`).
     @State private var scrollMonitor: Any?
-    /// The transcript's frame in global coords, gating the interceptor.
-    @State private var transcriptFrame: CGRect = .zero
     /// Live scroll metrics OUTSIDE SwiftUI state: read by growth handlers,
     /// written every scroll frame — an @State here would re-render the
     /// transcript per frame for a number only closures consult.
     final class ScrollMetrics {
         var bottomDistance: CGFloat = 0
+        /// The transcript's frame in global coords, gating the event
+        /// monitors. Here, not @State: it changes every frame of a window
+        /// resize or sidebar/sheet animation, and only closures read it.
+        var transcriptFrame: CGRect = .zero
     }
     @State private var scrollMetrics = ScrollMetrics()
+    /// Everything derived from `messages` alone (thread stripping, chips,
+    /// jump-dot sources), computed when `messages` is assigned
+    /// (`setMessages`) instead of on every body pass.
+    @State private var derived = TranscriptDerived.empty
     /// Whether the transcript follows the stream. Latching with hysteresis
     /// (not a bare "is the sentinel visible" recompute): a chunky append
     /// briefly shoves the sentinel far below the fold, and the old
@@ -441,9 +448,9 @@ struct ChatBrowserView: View {
             // reopen); the real read still runs and lands only if the
             // file changed. Trimmed the same way as `reload` so a chat
             // reopened mid-turn doesn't double-show the running exchange.
-            messages = selected.flatMap { ref in
+            setMessages(selected.flatMap { ref in
                 ChatArchive.cachedTranscript(ref).map { committed($0, ref) }
-            }
+            })
             guard let selected else { return }
             if let session = hub.sessions[selected.filePath],
                session.phase == .settling {
@@ -481,9 +488,17 @@ struct ChatBrowserView: View {
         }
     }
 
+    /// The one way `messages` is written: the derived data (thread
+    /// stripping, chips, jump-dot sources) is recomputed here, once per
+    /// change, never per body pass.
+    private func setMessages(_ new: [ChatMessage]?) {
+        messages = new
+        derived = new.map(TranscriptDerived.init) ?? .empty
+    }
+
     private func open(_ ref: ChatSessionRef) {
         selected = ref
-        messages = ChatArchive.cachedTranscript(ref)
+        setMessages(ChatArchive.cachedTranscript(ref))
         historyShown = 40
         chainEarliest = nil
         stickToBottom = true
@@ -500,7 +515,7 @@ struct ChatBrowserView: View {
                 ChatArchive.transcript(ref)
             }.value
             if token == loadToken {
-                messages = committed(parsed, ref)
+                setMessages(committed(parsed, ref))
                 // A plain reload can supersede an in-flight absorb (its
                 // token check makes it stand down) — if the session is
                 // still holding a finished turn, absorb it now instead of
@@ -611,14 +626,13 @@ struct ChatBrowserView: View {
                 // as the handoff prefix-collapse); their reply counts
                 // surface as chips on whichever paragraph CONTAINS each
                 // quote (anchors can be any selected run of text).
-                let flow = ChatThread.strippingExchanges(messages)
-                let blockThreads = ChatThread.blockThreads(
-                    counts: ChatThread.counts(in: messages), in: flow
-                )
+                // All of it precomputed per `messages` change (`derived`).
+                let flow = derived.flow
                 // Tool-only messages stay: the steps are the content
                 // (2026-10-21, desktop parity — tool work shows in the
                 // finished transcript too, collapsed).
                 let visible = Array(flow.suffix(historyShown))
+                let firstVisible = flow.count - visible.count
                 GeometryReader { geo in
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -660,14 +674,21 @@ struct ChatBrowserView: View {
                                 if tailStart > 0 {
                                     LazyVStack(alignment: .leading, spacing: 28) {
                                         ForEach(rows[..<tailStart], id: \.element.id) { index, _ in
-                                            messageRow(ref, visible, index, blockThreads)
+                                            messageRow(ref, visible, index)
                                         }
                                     }
                                 }
                                 ForEach(rows[tailStart...], id: \.element.id) { index, _ in
-                                    messageRow(ref, visible, index, blockThreads)
+                                    messageRow(ref, visible, index)
                                 }
-                                if let session = hub.sessions[ref.filePath] {
+                                // Only the chat ON SCREEN renders its live
+                                // stream: a kept (hidden) chat left running
+                                // re-parsed and re-laid out every flush at
+                                // opacity 0. Absorption stays level-
+                                // triggered: coming back, onChange(isActive)
+                                // absorbs a settled turn and this view's
+                                // `.task(id:)` runs on mount.
+                                if isActive, let session = hub.sessions[ref.filePath] {
                                     LiveTurnView(
                                         session: session, harness: ref.harness,
                                         continuesReply: visible.last?.role == .assistant,
@@ -742,8 +763,12 @@ struct ChatBrowserView: View {
                                     )
                                 })
                         }
-                        .onPreferenceChange(ComposerHeightKey.self) {
-                            composerHeight = $0
+                        .onPreferenceChange(ComposerHeightKey.self) { height in
+                            // Guarded: it only feeds the short-chat floor,
+                            // and every write re-runs this whole body.
+                            if abs(height - composerHeight) > 0.5 {
+                                composerHeight = height
+                            }
                         }
                         // Codex-style jump rail, in circles: one dot per
                         // user turn, hover grows the cascade, click jumps
@@ -754,7 +779,7 @@ struct ChatBrowserView: View {
                         // above the composer.
                         .overlay(alignment: .leading) {
                             ChatScrollDots(
-                                targets: Self.dotTargets(visible)
+                                targets: derived.dots(from: firstVisible)
                             ) { id in
                                 // Jumping into history is leaving the
                                 // stream — don't yank back on growth.
@@ -815,11 +840,11 @@ struct ChatBrowserView: View {
                         }
                     }
                     .onAppear {
-                        transcriptFrame = geo.frame(in: .global)
+                        scrollMetrics.transcriptFrame = geo.frame(in: .global)
                         if isActive { installContextMonitor() }
                     }
                     .onChange(of: geo.size) { _, _ in
-                        transcriptFrame = geo.frame(in: .global)
+                        scrollMetrics.transcriptFrame = geo.frame(in: .global)
                     }
                     .onDisappear { removeContextMonitor() }
                 }
@@ -859,22 +884,28 @@ struct ChatBrowserView: View {
     /// history.
     private static let eagerTail = 8
 
+    /// One transcript row. `.equatable()`: a parent pass that changed
+    /// nothing about this message (a hub or meta publish, composer growth,
+    /// a scroll-state flip) skips its body entirely, instead of re-running
+    /// every paragraph's parse lookups, anchors and layout.
     private func messageRow(
-        _ ref: ChatSessionRef, _ visible: [ChatMessage], _ index: Int,
-        _ blockThreads: [String: [(anchor: String, count: Int)]]
+        _ ref: ChatSessionRef, _ visible: [ChatMessage], _ index: Int
     ) -> some View {
         let message = visible[index]
         return MessageView(
             message: message, harness: ref.harness,
-            blockThreads: blockThreads,
+            blockThreads: derived.threadsByMessage[message.id] ?? [:],
             onThread: { anchor in
                 openThread(ref: ref, anchor: anchor)
             },
             actions: messageActions(
                 ref, message: message,
                 previous: index > 0 ? visible[index - 1] : nil
-            )
+            ),
+            foldsWork: true,
+            actionsKey: ref.filePath + "|" + activeProject
         )
+        .equatable()
         .id(message.id)
     }
 
@@ -1070,7 +1101,7 @@ struct ChatBrowserView: View {
             let global = CGPoint(
                 x: location.x, y: content.bounds.height - location.y
             )
-            if transcriptFrame.contains(global) { stickToBottom = false }
+            if scrollMetrics.transcriptFrame.contains(global) { stickToBottom = false }
             return event
         }
         contextMonitor = NSEvent.addLocalMonitorForEvents(
@@ -1083,7 +1114,7 @@ struct ChatBrowserView: View {
             let global = CGPoint(
                 x: location.x, y: content.bounds.height - location.y
             )
-            guard transcriptFrame.contains(global),
+            guard scrollMetrics.transcriptFrame.contains(global),
                   let selection = ChatThread.capturedSelection(),
                   let messages,
                   ChatThread.blockKey(
@@ -1145,22 +1176,31 @@ struct ChatBrowserView: View {
     private func messageActions(
         _ ref: ChatSessionRef, message: ChatMessage, previous: ChatMessage?
     ) -> MessageActions {
-        let prompt: String? = message.role == .user
-            ? ChatArchive.flatten(message)
-            : previous.flatMap { $0.role == .user ? ChatArchive.flatten($0) : nil }
-        let busy = hub.sessions[ref.filePath]?.running == true
+        // Built on every body pass for every row, so only CHEAP checks
+        // here; the prompt is flattened, and the model and busy state
+        // read, at click time.
+        let source: ChatMessage? = message.role == .user
+            ? message
+            : previous.flatMap { $0.role == .user ? $0 : nil }
         var actions = MessageActions()
-        if let prompt, !prompt.isEmpty, !busy,
-           !prompt.hasPrefix(ChatArchive.handoffNote) {
-            let model = ChatModelChoice.remembered(for: ref.filePath)
-                ?? hub.sessions[ref.filePath]?.lastModel
-                ?? .fallback(for: ref.harness)
-            actions.onRetry = { handleSend(ref, text: prompt, model: model) }
+        if let source, Self.isRetryable(source) {
+            actions.onRetry = {
+                // Mid-turn, a retry would interleave with the running
+                // turn; the toolbar used to hide it then.
+                guard hub.sessions[ref.filePath]?.running != true else {
+                    NSSound.beep()
+                    return
+                }
+                let model = ChatModelChoice.remembered(for: ref.filePath)
+                    ?? hub.sessions[ref.filePath]?.lastModel
+                    ?? .fallback(for: ref.harness)
+                handleSend(ref, text: ChatArchive.flatten(source), model: model)
+            }
             if message.role == .user {
                 actions.onEdit = {
                     NotificationCenter.default.post(
                         name: .houstonComposerSetDraft, object: nil,
-                        userInfo: ["key": ref.filePath, "text": prompt]
+                        userInfo: ["key": ref.filePath, "text": ChatArchive.flatten(source)]
                     )
                 }
             }
@@ -1171,6 +1211,19 @@ struct ChatBrowserView: View {
             }
         }
         return actions
+    }
+
+    /// `flatten(message)` would be non-empty and not a rollover handoff
+    /// brief, without flattening it (flatten leads with the first block).
+    private static func isRetryable(_ message: ChatMessage) -> Bool {
+        guard let first = message.blocks.first else { return false }
+        if case let .text(text) = first, text.hasPrefix(ChatArchive.handoffNote) {
+            return false
+        }
+        return message.blocks.contains { block in
+            if case let .text(text) = block { return !text.isEmpty }
+            return true
+        }
     }
 
     private func handleSend(_ ref: ChatSessionRef, text: String, model: ChatModelChoice) {
@@ -1235,7 +1288,7 @@ struct ChatBrowserView: View {
             }
             let newRef = ChatSessionRef(
                 harness: target, filePath: file,
-                title: titler.displayTitle(ref), modified: Date()
+                title: ChatTitler.shared.displayTitle(ref), modified: Date()
             )
             selected = newRef
             reload(newRef)
@@ -1296,7 +1349,7 @@ struct ChatBrowserView: View {
             // A superseded absorb leaves the live section intact; whoever
             // owns the newer token re-absorbs (reload re-arms it).
             if token == loadToken {
-                messages = committed(parsed, ref)
+                setMessages(committed(parsed, ref))
                 session.dropCarried(absorbedBy: parsed)
                 session.clearTurn()
                 rolloverIfNeeded(ref, session)
@@ -1331,7 +1384,7 @@ struct ChatBrowserView: View {
                   let key = Self.seamKey(last), headKeys.contains(key) {
                 parent.removeLast()
             }
-            messages = parent + shown
+            setMessages(parent + shown)
             historyShown += parent.count + 1
             chainEarliest = parentFile
         }
@@ -1390,8 +1443,8 @@ struct ChatBrowserView: View {
             // chat's identity (title, pin ride along in
             // markContinuation), the old segment hides as superseded,
             // reachable via "Show earlier conversation".
-            let title = titler.displayTitle(ref)
-            titler.setCustomTitle(title, for: file)
+            let title = ChatTitler.shared.displayTitle(ref)
+            ChatTitler.shared.setCustomTitle(title, for: file)
             ChatMetaStore.shared.markContinuation(file, of: ref.filePath)
             hub.forget(file: ref.filePath)
             let newRef = ChatSessionRef(
@@ -1483,21 +1536,89 @@ struct ChatBrowserView: View {
             .joined(separator: " ")
     }
 
-    /// Jump-dot targets: each user turn's id, paired with the exchange
-    /// text (question + the reply's head) the hover preview reads.
-    private static func dotTargets(
-        _ visible: [ChatMessage]
-    ) -> [(id: String, source: String)] {
-        var out: [(id: String, source: String)] = []
-        for (index, message) in visible.enumerated() where message.role == .user {
-            var source = "User: " + String(ChatArchive.flatten(message).prefix(300))
-            if index + 1 < visible.count, visible[index + 1].role == .assistant {
-                source += "\nAssistant: "
-                    + String(ChatArchive.flatten(visible[index + 1]).prefix(200))
+}
+
+/// What the transcript derives from `messages` alone, built once per
+/// change (`ChatBrowserView.setMessages`). It used to run on every body
+/// pass of every mounted chat: thread stripping and counting over the
+/// whole transcript, paragraph matching per anchor, and a full flatten of
+/// every user turn and its reply for the jump dots.
+struct TranscriptDerived {
+    /// The main flow: thread exchanges stripped (they live in the panel).
+    let flow: [ChatMessage]
+    /// Per message id: its paragraphs' reply chips (block key → threads).
+    /// Messages without threads are absent, so their rows compare cheap.
+    let threadsByMessage: [String: [String: [(anchor: String, count: Int)]]]
+    /// Jump-dot targets over `flow`: each user turn's flow index and id,
+    /// plus the exchange head (question + reply) the hover preview reads.
+    let dotTargets: [(index: Int, id: String, source: String)]
+
+    static let empty = TranscriptDerived(flow: [], threadsByMessage: [:], dotTargets: [])
+
+    private init(
+        flow: [ChatMessage],
+        threadsByMessage: [String: [String: [(anchor: String, count: Int)]]],
+        dotTargets: [(index: Int, id: String, source: String)]
+    ) {
+        self.flow = flow
+        self.threadsByMessage = threadsByMessage
+        self.dotTargets = dotTargets
+    }
+
+    init(_ messages: [ChatMessage]) {
+        let flow = ChatThread.strippingExchanges(messages)
+        self.flow = flow
+        // Reply chips hang off whichever paragraph CONTAINS each quote
+        // (anchors can be any selected run of text).
+        let blockThreads = ChatThread.blockThreads(
+            counts: ChatThread.counts(in: messages), in: flow
+        )
+        var byMessage: [String: [String: [(anchor: String, count: Int)]]] = [:]
+        if !blockThreads.isEmpty {
+            for message in flow where message.role == .assistant {
+                for block in message.blocks {
+                    guard case let .text(text) = block else { continue }
+                    let key = ChatThread.anchorKey(for: text)
+                    if let threads = blockThreads[key] {
+                        byMessage[message.id, default: [:]][key] = threads
+                    }
+                }
             }
-            out.append((message.id, source))
         }
-        return out
+        threadsByMessage = byMessage
+        var dots: [(index: Int, id: String, source: String)] = []
+        for (index, message) in flow.enumerated() where message.role == .user {
+            var source = "User: " + Self.head(message, 300)
+            if index + 1 < flow.count, flow[index + 1].role == .assistant {
+                source += "\nAssistant: " + Self.head(flow[index + 1], 200)
+            }
+            dots.append((index, message.id, source))
+        }
+        dotTargets = dots
+    }
+
+    /// The dots for the rows on screen (flow index >= `first`).
+    func dots(from first: Int) -> [(id: String, source: String)] {
+        dotTargets.filter { $0.index >= first }.map { (id: $0.id, source: $0.source) }
+    }
+
+    /// A message's prose head, `limit` characters: text and code blocks
+    /// joined like `flatten`, stopping once enough is collected instead
+    /// of flattening the whole (often huge) message.
+    private static func head(_ message: ChatMessage, _ limit: Int) -> String {
+        var out = ""
+        for block in message.blocks {
+            let piece: String
+            switch block {
+            case let .text(text): piece = text
+            case let .code(code, _): piece = code
+            default: continue
+            }
+            if !out.isEmpty { out += "\n\n" }
+            out += piece.prefix(limit - min(out.count, limit))
+            if out.count >= limit { break }
+        }
+        return String(out.prefix(limit))
     }
 }
 
@@ -1734,14 +1855,17 @@ private struct LiveTurnView: View {
             .map { ChatThread.anchor(ofUserText: $0) != nil } ?? false
     }
 
+    /// Per-view memo of the parser-shape work, so a stream flush re-splits
+    /// only the growing tail, not every finished block of the turn.
+    @State private var shapes = LiveShapeCache()
+
     /// The live reply in the transcript parser's block shape, so the
     /// turn-end swap to the parsed copy changes nothing on screen.
+    /// Identical to `ChatArchive.parsedShape(liveBlocks + [.text(stream)])`
+    /// (parsedShape is per block), with finished blocks memoized.
     private var liveReplyBlocks: [ChatMessage.Block] {
-        ChatArchive.parsedShape(
-            session.streamText.isEmpty
-                ? session.liveBlocks
-                : session.liveBlocks + [.text(session.streamText)]
-        )
+        shapes.shape(session.liveBlocks)
+            + (session.streamText.isEmpty ? [] : ChatArchive.splitMarkdown(session.streamText))
     }
 
     /// The activity row is up: a turn running, a subagent working on, or
@@ -1771,11 +1895,12 @@ private struct LiveTurnView: View {
     /// Carried exchanges are FINISHED turns waiting on the re-read, so
     /// they render the way it will show them: parsed block shape.
     private var carried: [ChatMessage] {
-        ChatThread.strippingExchanges(session.carriedTurns).map { message in
+        guard !session.carriedTurns.isEmpty else { return [] }
+        return ChatThread.strippingExchanges(session.carriedTurns).map { message in
             guard message.role == .assistant else { return message }
             return ChatMessage(
                 id: message.id, role: .assistant,
-                blocks: ChatArchive.parsedShape(message.blocks)
+                blocks: shapes.carriedShape(message.blocks)
             )
         }
     }
@@ -1796,17 +1921,22 @@ private struct LiveTurnView: View {
             // caught up — without these, the earlier message vanished.
             // Thread exchanges stay out of the main flow here too.
             ForEach(carried) { message in
-                MessageView(message: message, harness: harness)
+                MessageView(message: message, harness: harness, foldsWork: true)
+                    .equatable()
             }
             if let pending = session.pendingUserText, !threadTurn {
                 // Through userBlocks so an attached capsule shows as its
                 // chip while the turn streams, same as it will on disk.
+                // Memoized: a pasted 20KB log went through the image-path
+                // regex and the fence split on every stream flush.
                 MessageView(
                     message: ChatMessage(
-                        role: .user, blocks: ChatArchive.userBlocks(pending)
+                        id: "live-user", role: .user,
+                        blocks: shapes.userBlocks(pending)
                     ),
                     harness: harness
                 )
+                .equatable()
             }
             // ONE message for the whole live reply: finished blocks plus
             // the text still streaming as its tail. Two views (blocks, then
@@ -1818,11 +1948,19 @@ private struct LiveTurnView: View {
             let split = splitReply
             let replyBlocks = split.blocks
             if !threadTurn, !replyBlocks.isEmpty {
+                // Equatable over the blocks (stable id): a flush that
+                // changed the text re-renders it, an activity-only
+                // publish (thinking tokens, the running step's words)
+                // doesn't. The work folds exactly when the activity row
+                // goes away — the transcript's rule, so the swap is still.
                 MessageView(
-                    message: ChatMessage(role: .assistant, blocks: replyBlocks),
+                    message: ChatMessage(id: "live-reply", role: .assistant, blocks: replyBlocks),
                     harness: harness,
-                    showsHeader: !extendsReply
+                    showsHeader: !extendsReply,
+                    foldsWork: !activityShowing,
+                    streamingTail: !session.streamText.isEmpty
                 )
+                .equatable()
                 // Message spacing (28) down to block spacing (12).
                 .padding(.top, extendsReply ? -16 : 0)
             }
@@ -1873,54 +2011,7 @@ private struct LiveTurnView: View {
             }
             if let error = session.lastError {
                 if session.needsLogin {
-                    // A signed-out CLI, not a failed turn: offer the login
-                    // flow instead of a dead end. The button opens the
-                    // project's terminal and starts the provider's own
-                    // sign-in (claude /login or codex login).
-                    VStack(alignment: .leading, spacing: Theme.Space.xs) {
-                        InlineNotice(
-                            kind: .error,
-                            title: "\(session.harness.rawValue) isn't signed in",
-                            message: error
-                        )
-                        HStack(spacing: Theme.Space.s) {
-                            Button {
-                                if session.harness == .claude {
-                                    ClaudeAuthStore.shared.signIn(project: session.projectPath)
-                                } else {
-                                    PromptDelivery.login(
-                                        session.harness,
-                                        project: session.projectPath
-                                    )
-                                }
-                            } label: {
-                                Text("Sign in again")
-                                    .font(Theme.Fonts.secondaryMedium)
-                                    .foregroundStyle(Theme.text)
-                                    .padding(.horizontal, Theme.Space.s)
-                                    .padding(.vertical, 5)
-                                    .background(
-                                        RoundedRectangle(
-                                            cornerRadius: Theme.radiusControl
-                                        )
-                                        .fill(Theme.buttonFill)
-                                    )
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                            .help("Opens the project's terminal and runs the "
-                                + "provider's sign-in; retry once you're in")
-                            Button("Retry") { session.retryLast() }
-                                .buttonStyle(.plain)
-                                .font(Theme.Fonts.body)
-                                .foregroundStyle(Theme.link)
-                                .help("Send the last message again")
-                            Button("Dismiss") { session.dismissError() }
-                                .buttonStyle(.plain)
-                                .font(Theme.Fonts.body)
-                                .foregroundStyle(Theme.link)
-                        }
-                    }
+                    LoginFailureNotice(session: session, error: error)
                 } else {
                     HStack(spacing: 10) {
                         Text(error)
@@ -1955,6 +2046,125 @@ private struct LiveTurnView: View {
     }
 }
 
+/// Memo for `LiveTurnView`'s parser-shape work. `parsedShape` maps each
+/// text block through `splitMarkdown` independently, so a finished
+/// block's split is reused while its text is unchanged (same storage, a
+/// pointer-fast compare); only the streaming tail is split per flush.
+@MainActor
+final class LiveShapeCache {
+    private var live: [Int: (text: String, blocks: [ChatMessage.Block])] = [:]
+    private var carried: [String: [ChatMessage.Block]] = [:]
+    private var user: (text: String, blocks: [ChatMessage.Block])?
+
+    func shape(_ blocks: [ChatMessage.Block]) -> [ChatMessage.Block] {
+        var out: [ChatMessage.Block] = []
+        out.reserveCapacity(blocks.count)
+        for (index, block) in blocks.enumerated() {
+            guard case let .text(text) = block else {
+                out.append(block)
+                continue
+            }
+            if let hit = live[index], hit.text == text {
+                out += hit.blocks
+            } else {
+                let split = ChatArchive.splitMarkdown(text)
+                live[index] = (text, split)
+                out += split
+            }
+        }
+        if live.count > blocks.count {
+            live = live.filter { $0.key < blocks.count }
+        }
+        return out
+    }
+
+    func carriedShape(_ blocks: [ChatMessage.Block]) -> [ChatMessage.Block] {
+        if carried.count > 64 { carried.removeAll() }
+        return blocks.flatMap { block -> [ChatMessage.Block] in
+            guard case let .text(text) = block else { return [block] }
+            if let hit = carried[text] { return hit }
+            let split = ChatArchive.splitMarkdown(text)
+            carried[text] = split
+            return split
+        }
+    }
+
+    func userBlocks(_ text: String) -> [ChatMessage.Block] {
+        if let user, user.text == text { return user.blocks }
+        let blocks = ChatArchive.userBlocks(text)
+        user = (text, blocks)
+        return blocks
+    }
+}
+
+/// A turn that failed because the CLI is signed out. For Claude, when the
+/// composer's own signed-out row is already up, that row owns sign-in and
+/// this shows only Retry / Dismiss: two stacked warnings with two "Sign
+/// in again" buttons read as a broken chat. Other harnesses keep the full
+/// notice, their only way back in.
+private struct LoginFailureNotice: View {
+    @ObservedObject var session: ChatAgentSession
+    let error: String
+    @ObservedObject private var claudeAuth = ClaudeAuthStore.shared
+
+    private var composerOwnsSignIn: Bool {
+        session.harness == .claude && claudeAuth.loggedIn == false
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Theme.Space.xs) {
+            if !composerOwnsSignIn {
+                // A signed-out CLI, not a failed turn: offer the login
+                // flow instead of a dead end. The button opens the
+                // project's terminal and starts the provider's own
+                // sign-in (claude /login or codex login).
+                InlineNotice(
+                    kind: .error,
+                    title: "\(session.harness.rawValue) isn't signed in",
+                    message: error
+                )
+            }
+            HStack(spacing: Theme.Space.s) {
+                if !composerOwnsSignIn {
+                    Button {
+                        if session.harness == .claude {
+                            ClaudeAuthStore.shared.signIn(project: session.projectPath)
+                        } else {
+                            PromptDelivery.login(
+                                session.harness,
+                                project: session.projectPath
+                            )
+                        }
+                    } label: {
+                        Text("Sign in again")
+                            .font(Theme.Fonts.secondaryMedium)
+                            .foregroundStyle(Theme.text)
+                            .padding(.horizontal, Theme.Space.s)
+                            .padding(.vertical, 5)
+                            .background(
+                                RoundedRectangle(cornerRadius: Theme.radiusControl)
+                                    .fill(Theme.buttonFill)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Opens the project's terminal and runs the "
+                        + "provider's sign-in; retry once you're in")
+                }
+                Button("Retry") { session.retryLast() }
+                    .buttonStyle(.plain)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.link)
+                    .help("Send the last message again")
+                Button("Dismiss") { session.dismissError() }
+                    .buttonStyle(.plain)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.link)
+            }
+        }
+    }
+}
+
 /// The live turn's activity row: the orbiting solar system (THE activity
 /// indicator — no spinner anywhere in a turn) plus what the agent is
 /// doing in plain words. ONE implementation for the main transcript and
@@ -1967,7 +2177,9 @@ private struct LiveTurnView: View {
 /// bare transcript there read as "done" (2026-10-01).
 struct TurnActivityRow: View {
     @ObservedObject var session: ChatAgentSession
-    var indicatorSize: CGFloat = 30
+    /// Sized to the line it labels (30 was twice the text's height and
+    /// the heaviest moving thing on screen mid-reply).
+    var indicatorSize: CGFloat = 18
     /// The reply's trailing tool calls: an "N steps" dropdown at the end
     /// of the line, opening the steps below it.
     var steps: [ToolCall] = []
@@ -2149,8 +2361,13 @@ private struct ChatScrollDots: View {
         // other row stays the resting gray, even while it swells.
         let active = nearestIndex == index && mouseY != nil
         return HStack(spacing: 8) {
+            // Invisible at rest (2026-12-19): a permanent column of gray
+            // dots beside the text was decoration. The fixed hit strip
+            // still takes the hover (only the fill fades), and the rail
+            // fades in while the pointer is in it.
             Capsule()
-                .fill(Theme.text.opacity(active ? 0.92 : 0.32))
+                .fill(Theme.text.opacity(active ? 0.92 : (mouseY == nil ? 0 : 0.32)))
+                .animation(.easeOut(duration: 0.15), value: mouseY == nil)
                 .frame(width: dotSize + 15 * f, height: dotSize + 2 * f)
                 // The row band is fixed; the pill grows out of its
                 // left edge.
@@ -2320,9 +2537,13 @@ private struct IBeamCursor: ViewModifier {
 /// same bar + color ramp as the terminal status strip.
 private struct ContextMeter: View {
     @ObservedObject var session: ChatAgentSession
+    /// Below this the meter stays hidden (the composer shows it from 50%:
+    /// rollover at 80% is automatic, so an early meter is only noise).
+    var minFraction: Double = 0
 
     var body: some View {
-        if let tokens = session.contextTokens, session.contextWindow > 0 {
+        if let tokens = session.contextTokens, session.contextWindow > 0,
+           Double(tokens) / Double(session.contextWindow) >= minFraction {
             let fraction = min(1, Double(tokens) / Double(session.contextWindow))
             HStack(spacing: 6) {
                 ContextBar(
@@ -2725,11 +2946,14 @@ private struct ChatComposer: View {
     var rememberKey: String? = nil
     let onSend: (String, ChatModelChoice) -> Void
 
-    @ObservedObject private var localModels = LocalModelStore.shared
-    @ObservedObject private var providerAuth = ProviderAuthStore.shared
-    /// Observed so a refreshed model list rebuilds the menu in place.
-    @ObservedObject private var modelCatalog = ModelCatalog.shared
-    @State private var draft = ""
+    /// The draft, by REFERENCE: `@State` holding an ObservableObject
+    /// doesn't subscribe, so typing re-renders only the views that
+    /// observe it (the field, send button, completion list), never this
+    /// body with its chips and menus. Nothing in `body` may read
+    /// `draft.text`; actions read and write it freely. Likewise this view
+    /// observes no store: the menus and notices that read stores are
+    /// their own small views.
+    @State private var draft = ComposerDraftModel()
     @State private var picked: ChatModelChoice?
     /// Explicitly chosen effort level (flag value); nil = no pick yet, in
     /// which case `activeEffort` falls back to the session's last-used
@@ -2738,14 +2962,6 @@ private struct ChatComposer: View {
     /// nil = follow the initial model's mode (the session's last send).
     @State private var permission: ChatPermissionMode?
     @State private var dropTargeted = false
-    /// Slash / @ completions for the token being typed (see
-    /// `ComposerCompletions`); empty = no list.
-    @State private var completions: [ComposerCompletion] = []
-    @State private var completionIndex = 0
-    @ObservedObject private var fileIndex = ProjectFileIndex.shared
-    @ObservedObject private var claudeAuth = ClaudeAuthStore.shared
-    @ObservedObject private var connections = ConnectionStore.shared
-    @ObservedObject private var providerKeys = ProviderAuthStore.shared
     /// Images (or files) staged for the next send — shown as thumbnails,
     /// sent as quoted paths appended to the message text.
     @State private var attachments: [URL] = []
@@ -2794,8 +3010,6 @@ private struct ChatComposer: View {
     /// ⌘V with a picture (or files) on the pasteboard stages it like a
     /// drop; plain text pastes as usual.
     @State private var pasteMonitor: Any?
-    /// The docked bar's measured width, for its wide / narrow layout.
-    @State private var barWidth: CGFloat = 0
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -2818,61 +3032,15 @@ private struct ChatComposer: View {
                 .modifier(AboveInputRow(attached: attached))
                 .transition(.opacity)
             }
-            // The picked model's service (OpenAI, Grok, Gemini…) isn't
-            // signed in: say so before the send, with the way in.
-            if let service = connections.blocked(for: model),
-               service != .claude || connections.isInstalled(service) == false {
-                HStack(spacing: 10) {
-                    LucideIcon("key", size: 13)
-                        .foregroundStyle(Theme.textWarning)
-                    Text(connections.isInstalled(service) == false
-                        ? "\(service.name) isn\u{2019}t installed."
-                        : "\(service.name) isn\u{2019}t connected.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.text)
-                    Spacer(minLength: 8)
-                    HoustonButton(title: "Set up \(service.name)") {
-                        ConnectionStore.present(project: effectiveProject, service: service)
-                    }
-                }
-                .padding(.leading, 14)
-                .padding(.trailing, 8)
-                .padding(.vertical, 8)
-                .background(RoundedRectangle(cornerRadius: 12).fill(Theme.inputFill.opacity(0.5)))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.inputBorder, lineWidth: 1))
-                .modifier(AboveInputRow(attached: attached))
-                .transition(.opacity)
-            }
-            // Signed out of Claude (the CLI's own `auth status` says so):
-            // say it before the send fails, with the way back in.
-            if model.harness == .claude, claudeAuth.loggedIn == false {
-                HStack(spacing: 8) {
-                    LucideIcon("key", size: 12)
-                    Text("Claude is signed out.")
-                        .font(Theme.Fonts.secondary)
-                    Button {
-                        claudeAuth.signIn(project: projectPath ?? NSHomeDirectory())
-                    } label: {
-                        Text("Sign in again")
-                            .font(Theme.Fonts.secondaryMedium)
-                            .foregroundStyle(Theme.link)
-                    }
-                    .buttonStyle(.plain)
-                    .help("Opens the project's terminal and runs claude /login")
-                }
-                .foregroundStyle(Theme.textWarning)
-                .modifier(AboveInputRow(attached: attached))
-                .transition(.opacity)
-            }
-            if !completions.isEmpty {
-                CompletionListView(
-                    items: completions,
-                    selected: min(completionIndex, completions.count - 1),
-                    onPick: accept
-                )
-                .padding(.bottom, 2)
-                .modifier(AboveInputRow(attached: attached))
-            }
+            // Not connected / signed out: its own view, so the stores it
+            // reads don't re-render the composer. The completion list is
+            // NOT a row here: it floats over the transcript as an overlay
+            // on the input card (`completionOverlay`), so the measured
+            // composer height never changes while an @ query is open.
+            ComposerNotices(
+                model: model, attached: attached,
+                project: effectiveProject, projectPath: projectPath
+            )
             if attached {
                 dockedBar
             } else {
@@ -2894,14 +3062,15 @@ private struct ChatComposer: View {
                                 .strokeBorder(Theme.link, lineWidth: 1.5)
                         }
                     }
+                    .overlay(alignment: .topLeading) { completionOverlay }
 
                 // The bar under the card, CENTERED: the attach "+" as its
                 // own frosted square, then the picker pill (project +
-                // model + harness + effort + meter) beside it.
+                // model, effort riding in the model chip) beside it.
                 HStack(alignment: .center, spacing: 6) {
                     attachButton
                         .background(pickerFill)
-                    HStack(alignment: .center, spacing: 6) { pickerChips }
+                    HStack(alignment: .center, spacing: 6) { pickers }
                         .padding(.horizontal, 9)
                         .frame(height: 30)
                         .background(pickerFill)
@@ -2923,18 +3092,16 @@ private struct ChatComposer: View {
         .onDrop(of: [.image, .fileURL, .plainText], delegate: ComposerTextDropDelegate(
             targeted: $dropTargeted, perform: handleDrop
         ))
-        // Draft persistence: restore on mount, mirror every edit into the
-        // in-memory store. Send clears `draft`, and the mirror removes
-        // the entry with it — so only genuinely unsent text survives.
+        // Draft persistence: restore on mount; the field mirrors every
+        // edit into the in-memory store. Send clears the draft, and the
+        // mirror removes the entry with it — so only genuinely unsent
+        // text survives.
         .onAppear {
-            if draft.isEmpty, let key = draftKey,
+            if draft.text.isEmpty, let key = draftKey,
                let saved = ComposerDraftStore.texts[key] {
-                draft = saved
+                draft.text = saved
             }
-        }
-        .onChange(of: draft) { _, text in
-            guard let key = draftKey else { return }
-            ComposerDraftStore.texts[key] = text.isEmpty ? nil : text
+            if model.harness == .claude { CommandCatalog.prefetch(project: projectPath) }
         }
         .onChange(of: picked) { rememberPick() }
         // The approval card's "Auto" switched this chat's mode — follow it.
@@ -2989,7 +3156,7 @@ private struct ChatComposer: View {
         ) { note in
             guard let key = note.userInfo?["key"] as? String, key == draftKey,
                   let text = note.userInfo?["text"] as? String else { return }
-            draft = text
+            draft.text = text
             focusInput()
         }
         // Capsule-view insert buttons route here; drags land via onDrop
@@ -3034,41 +3201,29 @@ private struct ChatComposer: View {
         .frame(maxWidth: .infinity)
         .padding(.bottom, attached ? 0 : 16)
         .padding(.top, 8)
-        .onAppear { localModels.refresh() }
+        .onAppear { LocalModelStore.shared.refresh() }
     }
 
-    /// Side inset for the rows riding above a docked bar (staged chips,
-    /// notices, completions), which no longer has an outer gutter.
-    private var noticeInset: CGFloat { attached ? 12 : 0 }
-
-    /// At or past this width the docked bar is one row.
-    private static let wideBar: CGFloat = 1000
-
-    /// A transcript's composer (2026-12-14 mock): one rounded input card
-    /// floating over the page, "+" at its left and send at its right,
-    /// and the model / effort / harness controls below it as quiet text,
-    /// right-aligned. No bar edge, no tab: the card is the only chrome.
+    /// A transcript's composer (2026-12-19): ONE rounded input card
+    /// floating over the page, "+" at its left, then the field, then the
+    /// model chip (effort inside it), the context meter once it matters,
+    /// and send. No second row under the card, like Claude desktop and
+    /// ChatGPT.
     private var dockedBar: some View {
         let card = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return VStack(alignment: .trailing, spacing: 6) {
-            HStack(spacing: 0) {
-                attachButton
-                    .padding(.leading, 10)
-                inputArea
-            }
-            .background(card.fill(Theme.inputFill))
-            .overlay(card.strokeBorder(Theme.inputBorder, lineWidth: 1))
-            .overlay {
-                if dropTargeted {
-                    card.strokeBorder(Theme.link, lineWidth: 1.5)
-                }
-            }
-            HStack(alignment: .center, spacing: 14) {
-                pickerChips
-            }
-            .padding(.trailing, 6)
-            .frame(minHeight: 28)
+        return HStack(spacing: 0) {
+            attachButton
+                .padding(.leading, 10)
+            inputArea
         }
+        .background(card.fill(Theme.inputFill))
+        .overlay(card.strokeBorder(Theme.inputBorder, lineWidth: 1))
+        .overlay {
+            if dropTargeted {
+                card.strokeBorder(Theme.link, lineWidth: 1.5)
+            }
+        }
+        .overlay(alignment: .topLeading) { completionOverlay }
         // The transcript's column width (800), centered under it.
         .frame(maxWidth: 800)
         .padding(.horizontal, 14)
@@ -3077,25 +3232,40 @@ private struct ChatComposer: View {
         .frame(maxWidth: .infinity)
     }
 
+    /// The `/` and `@` list, floating ABOVE the input card (its bottom on
+    /// the card's top) over the transcript, so it never changes the
+    /// composer's measured height.
+    private var completionOverlay: some View {
+        CompletionOverlay(draft: draft) { item in
+            draft.accept(item)
+            inputFocused = true
+        }
+        .alignmentGuide(.top) { $0[.bottom] + 6 }
+        .zIndex(1)
+    }
+
     private var attachButton: some View {
         ComposerAddButton(action: attachImage)
     }
 
-    /// Project + model + harness + effort + meter.
-    @ViewBuilder
-    private var pickerChips: some View {
-        if projectChoices != nil { projectMenu }
-        modelMenu
-        harnessMenu
-        // Hidden for local models (the local server decides) and ACP
-        // harnesses (no effort flag, so the menu would be empty).
-        if model.provider == nil,
-           !ChatModelChoice.efforts(for: model.harness).isEmpty {
-            effortMenu
-        }
-        if let runningSession {
-            ContextMeter(session: runningSession)
-        }
+    /// Project (new chat only) + the harness chip when it isn't the
+    /// model's own CLI + the model chip. Its own equatable view, so a
+    /// composer re-render rebuilds the menus only when a pick changed.
+    private var pickers: some View {
+        ComposerPickers(
+            model: model,
+            permission: activePermission,
+            effort: activeEffort?.arg,
+            effortLabel: activeEffort?.label,
+            projectChoices: projectChoices,
+            effectiveProject: effectiveProject,
+            projectPath: projectPath,
+            onSelectProject: onSelectProject,
+            onPick: { picked = $0 },
+            onEffort: { effort = $0 },
+            onPermission: { permission = $0 }
+        )
+        .equatable()
     }
 
     /// Frosted glass + the sidebarFill wash that keeps text at full
@@ -3107,16 +3277,16 @@ private struct ChatComposer: View {
         }
     }
 
-    /// The text field with send riding inside: vertically centered on a
-    /// transcript's one-line bar (growing with the draft), bottom-right
-    /// on the taller new-chat card.
+    /// The text field with the controls riding inside: vertically
+    /// centered on a transcript's bar (growing with the draft), send
+    /// alone at the bottom-right on the taller new-chat card (its chips
+    /// sit in the pill under the card).
     private var inputArea: some View {
-        ZStack(alignment: attached ? .trailing : .bottomTrailing) {
+        HStack(alignment: attached ? .center : .bottom, spacing: 0) {
             inputField
-                .padding(.horizontal, 16)
+                .padding(.leading, 16)
+                .padding(.trailing, attached ? 4 : 16)
                 .padding(.vertical, 12)
-                // Clears the send button.
-                .padding(.trailing, 36)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: attached ? 42 : 64)
                 // The WHOLE padded area is the input: a click anywhere
@@ -3133,17 +3303,45 @@ private struct ChatComposer: View {
                 // set() just flickered. pointerStyle is the
                 // system-managed way.
                 .modifier(IBeamCursor())
-            Group {
-                if let runningSession {
-                    SendStopButton(
-                        session: runningSession, sendDisabled: draftEmpty,
-                        onSendTap: send
-                    )
-                } else {
-                    SendGlyphButton(disabled: draftEmpty, action: send)
+            HStack(spacing: 10) {
+                if attached {
+                    pickers
+                    // Only once it matters: rollover at 80% is automatic.
+                    if let runningSession {
+                        ContextMeter(session: runningSession, minFraction: 0.5)
+                    }
                 }
+                SendSlot(
+                    blank: draft.blank,
+                    hasStaged: !attachments.isEmpty || !stagedCapsules.isEmpty
+                        || !stagedFragments.isEmpty,
+                    runningSession: runningSession,
+                    onSend: send
+                )
             }
             .padding(attached ? 9 : 10)
+        }
+    }
+
+    /// Send while idle, Stop while the session's turn runs. Observes only
+    /// the draft's blank flag, which flips on the first and last
+    /// character, not on every keystroke.
+    private struct SendSlot: View {
+        @ObservedObject var blank: ComposerFlag
+        let hasStaged: Bool
+        let runningSession: ChatAgentSession?
+        let onSend: () -> Void
+
+        var body: some View {
+            let disabled = blank.value && !hasStaged
+            if let runningSession {
+                SendStopButton(
+                    session: runningSession, sendDisabled: disabled,
+                    onSendTap: onSend
+                )
+            } else {
+                SendGlyphButton(disabled: disabled, action: onSend)
+            }
         }
     }
 
@@ -3151,255 +3349,8 @@ private struct ChatComposer: View {
     /// (Figma 778:1713), 16 on the taller new-chat card.
     private var cardRadius: CGFloat { attached ? 12 : 16 }
 
-    // MARK: Control chips
-
-    /// Where the chat runs — the leading chip on a new chat. Home stands
-    /// in for "no project".
-    private var projectMenu: some View {
-        Menu {
-            Toggle("No project", isOn: Binding(
-                get: { effectiveProject == NSHomeDirectory() },
-                set: { _ in onSelectProject?(NSHomeDirectory()) }
-            ))
-            Divider()
-            ForEach(projectChoices ?? [], id: \.self) { path in
-                Toggle((path as NSString).lastPathComponent, isOn: Binding(
-                    get: { effectiveProject == path },
-                    set: { _ in onSelectProject?(path) }
-                ))
-            }
-        } label: {
-            chip(effectiveProject == NSHomeDirectory()
-                ? "No project"
-                : (effectiveProject as NSString).lastPathComponent)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Project this chat runs in")
-    }
-
     private var effectiveProject: String {
         selectedProject ?? NSHomeDirectory()
-    }
-
-    /// The top-level choice: every model across both harnesses (picking
-    /// one selects its harness), with the permission modes riding along.
-    private var modelMenu: some View {
-        Menu {
-            // One submenu per provider, each carrying its own sign-in
-            // path at the bottom.
-            Menu("Claude") {
-                ForEach(ChatModelChoice.claude, id: \.self) { choice in
-                    modelItem(choice)
-                }
-                Divider()
-                Button("Sign in to Claude…") { providerAuth.signInClaude() }
-            }
-            Menu("OpenAI") {
-                ForEach(ChatModelChoice.openAI, id: \.self) { choice in
-                    modelItem(choice)
-                }
-                Divider()
-                if providerAuth.codexSignedIn {
-                    Button("Sign out of OpenAI…") { providerAuth.signOutOpenAI() }
-                } else {
-                    Button("Sign in to OpenAI…") { providerAuth.signInOpenAI() }
-                }
-            }
-            ForEach(ChatProvider.cloud) { provider in
-                cloudProviderMenu(provider)
-            }
-            Button("Connections…") {
-                ConnectionStore.present(project: effectiveProject)
-            }
-            Section("Local") {
-                if localModels.mlxModels.isEmpty {
-                    Button(localModels.mlxPlaceholder) {}.disabled(true)
-                } else {
-                    Menu("MLX Core") {
-                        ForEach(localModels.mlxModels, id: \.self) { name in
-                            modelItem(.mlx(name))
-                        }
-                    }
-                }
-                Button("Ollama — Coming soon") {}.disabled(true)
-                Button("LM Studio — Coming soon") {}.disabled(true)
-            }
-            Section("Permissions") {
-                ForEach(ChatPermissionMode.allCases, id: \.self) { mode in
-                    Toggle(isOn: Binding(
-                        get: { activePermission == mode },
-                        set: { _ in permission = mode }
-                    )) {
-                        Text(mode.label)
-                        Text(mode.detail)
-                    }
-                }
-            }
-            if let projectPath {
-                Divider()
-                // The picked model becomes what NEW chats in this project
-                // open on. Unchecking clears it (back to the harness
-                // default). Reads settings on each menu build — cheap,
-                // and it's the one source of truth.
-                Toggle(isOn: Binding(
-                    get: {
-                        ChatModelChoice.projectDefault(for: projectPath)
-                            .map { $0.matchesDefault(model) } ?? false
-                    },
-                    set: { on in
-                        ChatModelChoice.setProjectDefault(on ? model : nil, for: projectPath)
-                    }
-                )) {
-                    Text("Default for \((projectPath as NSString).lastPathComponent)")
-                    Text("New chats here start on \(model.label)")
-                }
-            }
-            Divider()
-            // Pulls models.json from the repo and overlays the Claude /
-            // OpenAI lists — how a new model arrives without an app
-            // update.
-            Button(modelCatalog.refreshing
-                ? "Refreshing model list…" : "Refresh Model List") {
-                modelCatalog.refresh()
-            }
-            .disabled(modelCatalog.refreshing)
-        } label: {
-            chip(model.label,
-                 tint: activePermission == .full ? Theme.textWarning : nil)
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Model for this message, and what it may do without asking")
-    }
-
-    /// A cloud provider's submenu: its models (usable once signed in and
-    /// the provider's API speaks the Responses wire codex needs), with
-    /// sign-in / sign-out at the bottom. Sign-in opens the provider's
-    /// console in the browser; the key pastes back into Houston.
-    private func cloudProviderMenu(_ provider: ChatProvider) -> some View {
-        Menu(provider.name) {
-            ForEach(provider.models, id: \.arg) { m in
-                modelItem(ChatModelChoice(
-                    label: m.label, harness: provider.harness, arg: m.arg,
-                    provider: provider.id
-                ))
-                // Signed out is NOT a reason to disable: picking it opens
-                // the Connections dialog instead of dead-ending.
-                .disabled(!provider.compatible)
-            }
-            if !provider.compatible {
-                Button("Models coming soon — the \(provider.name) harness "
-                    + "is in progress") {}
-                    .disabled(true)
-            }
-            Divider()
-            if providerAuth.signedIn(provider.id) {
-                Button("Sign out of \(provider.name)") {
-                    providerAuth.clearKey(for: provider.id)
-                }
-            } else if provider.harness == .gemini {
-                // Gemini: real browser OAuth through its CLI's ACP surface;
-                // the key console stays as the fallback.
-                Button("Sign in with Google…") { providerAuth.signInGemini() }
-                Button("Use an API Key…") { providerAuth.beginSignIn(provider) }
-            } else if provider.harness == .grok {
-                // Grok Build owns its own browser OAuth (`grok login`).
-                Button("Sign in to Grok…") {
-                    PromptDelivery.login(.grok, project: effectiveProject)
-                }
-            } else {
-                Button("Sign in to \(provider.name)…") {
-                    providerAuth.beginSignIn(provider)
-                }
-            }
-        }
-    }
-
-    /// Which CLI runs the send. Native CLIs are still 1:1 with their
-    /// models, but Pi is provider-agnostic: any model in its catalog can
-    /// hop to Pi and back, so those options enable instead of graying out.
-    private var harnessMenu: some View {
-        Menu {
-            harnessItem("Claude Code", .claude)
-            harnessItem("Codex", .codex)
-            harnessItem("Gemini CLI", .gemini)
-            harnessItem("Grok Build", .grok)
-            harnessItem("Pi", .pi)
-            Divider()
-            // Pi's auth is its own TUI (API keys or provider OAuth,
-            // stored in ~/.pi) — the setup runs in a terminal pane.
-            Button("Set up Pi…") {
-                PromptDelivery.login(.pi, project: effectiveProject)
-            }
-        } label: {
-            chip(harnessLabel(model.harness))
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Which CLI runs this chat (follows the model; Pi runs any model it carries)")
-    }
-
-    private func harnessItem(_ label: String, _ harness: ChatHarness) -> some View {
-        let converted = convert(model, to: harness)
-        return Toggle(label, isOn: Binding(
-            get: { model.harness == harness },
-            set: { _ in if let converted { picked = converted } }
-        ))
-        .disabled(converted == nil)
-    }
-
-    /// The same model on another harness, when it can make the hop: a
-    /// mapped model → Pi, and a Pi chat back to the model's native CLI.
-    private func convert(
-        _ model: ChatModelChoice, to harness: ChatHarness
-    ) -> ChatModelChoice? {
-        if model.harness == harness { return model }
-        if harness == .pi { return model.piEquivalent }
-        if model.harness == .pi, let native = model.nativeEquivalent,
-           native.harness == harness {
-            return native
-        }
-        return nil
-    }
-
-    private func harnessLabel(_ harness: ChatHarness) -> String {
-        switch harness {
-        case .claude: "Claude Code"
-        case .codex: "Codex"
-        case .gemini: "Gemini CLI"
-        case .grok: "Grok Build"
-        case .pi: "Pi"
-        }
-    }
-
-    /// Reasoning effort, its own chip — hidden for local models (the
-    /// local server decides).
-    private var effortMenu: some View {
-        Menu {
-            // No "Default" entry — the chip always names a real level
-            // (activeEffort resolves the CLI's default), so an opaque
-            // "whatever the CLI decides" option would only hide it.
-            ForEach(ChatModelChoice.efforts(for: model.harness), id: \.arg) { level in
-                Toggle(level.label, isOn: Binding(
-                    get: { activeEffort?.arg == level.arg },
-                    set: { _ in effort = level.arg }
-                ))
-            }
-        } label: {
-            chip(activeEffort?.label ?? "Effort")
-        }
-        .menuStyle(.button)
-        .buttonStyle(.plain)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .help("Reasoning effort for this message")
     }
 
     /// Send while idle, Stop while the session's turn runs — one slot,
@@ -3450,88 +3401,13 @@ private struct ChatComposer: View {
         }
     }
 
-    private func chip(_ text: String, tint: Color? = nil) -> some View {
-        HStack(spacing: 3) {
-            Text(text)
-                .font(.system(size: 13))
-            LucideIcon("chevrons-up-down", size: 10)
-        }
-        .foregroundStyle(tint ?? Theme.text)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 5)
-        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
-    }
-
     private var inputField: some View {
-        ZStack(alignment: .topLeading) {
-            TextField(placeholder, text: $draft, axis: .vertical)
-                .textFieldStyle(.plain)
-                .font(.system(size: 16))
-                .lineLimit(1...10)
-                .focused($inputFocused)
-                .onSubmit(send)
-                // Shift+Enter breaks the line; plain Enter still submits
-                // via onSubmit.
-                .onKeyPress(keys: [.return], phases: .down) { press in
-                    if press.modifiers.contains(.command),
-                       let session = runningSession, let held = session.queued.last {
-                        session.sendQueuedNow(held.id)
-                        return .handled
-                    }
-                    if !completions.isEmpty, !press.modifiers.contains(.shift) {
-                        accept(completions[min(completionIndex, completions.count - 1)])
-                        return .handled
-                    }
-                    guard press.modifiers.contains(.shift) else { return .ignored }
-                    if ComposerLists.continueList() { return .handled }
-                    // At the caret, not the end: text after it moves to
-                    // the new line.
-                    if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
-                        editor.insertNewlineIgnoringFieldEditor(nil)
-                    } else {
-                        draft += "\n"
-                    }
-                    return .handled
-                }
-                .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")], phases: .down) { press in
-                    let back = press.key == KeyEquivalent("\u{19}") || press.modifiers.contains(.shift)
-                    if !back, !completions.isEmpty {
-                        accept(completions[min(completionIndex, completions.count - 1)])
-                        return .handled
-                    }
-                    return ComposerLists.indent(outdent: back) ? .handled : .ignored
-                }
-                .onKeyPress(.upArrow) {
-                    guard !completions.isEmpty else { return .ignored }
-                    completionIndex = (completionIndex - 1 + completions.count) % completions.count
-                    return .handled
-                }
-                .onKeyPress(.downArrow) {
-                    guard !completions.isEmpty else { return .ignored }
-                    completionIndex = (completionIndex + 1) % completions.count
-                    return .handled
-                }
-                .onKeyPress(.escape) {
-                    if !completions.isEmpty {
-                        completions = []
-                        return .handled
-                    }
-                    if let session = runningSession, let held = session.queued.last {
-                        session.cancelQueued(held.id)
-                        return .handled
-                    }
-                    return .ignored
-                }
-                .onChange(of: draft) { _, text in
-                    if inputFocused { ComposerLists.promoteBullet() }
-                    promoteDroppedImagePaths(text)
-                    refreshCompletions(text)
-                }
-                // The file index lands async; re-run the @ query when it does.
-                .onChange(of: fileIndex.files(for: projectPath ?? "").count) { _, _ in
-                    refreshCompletions(draft)
-                }
-        }
+        ComposerInputField(
+            draft: draft, placeholder: placeholder, focus: $inputFocused,
+            harness: model.harness, projectPath: projectPath,
+            draftKey: draftKey, runningSession: runningSession,
+            onSubmit: send, onStage: stage
+        )
         // Transcript bar: a single centered line (the card's 42px
         // minHeight sets the resting height); more lines grow it, to 10.
         // New-chat card: a text AREA — the line sits at the top of the
@@ -3542,34 +3418,6 @@ private struct ChatComposer: View {
         .padding(.bottom, attached ? 0 : 8)
         .padding(.horizontal, 2)
         .frame(minHeight: attached ? nil : 58, alignment: .topLeading)
-    }
-
-    /// Re-derive the completion list for the token at the end of the
-    /// draft. Slash commands are the harness's; files are the project's.
-    private func refreshCompletions(_ text: String) {
-        guard let context = CompletionContext.detect(in: text) else {
-            if !completions.isEmpty { completions = [] }
-            return
-        }
-        let items = ComposerCompletions.items(
-            for: context, harness: model.harness, project: projectPath
-        )
-        if items != completions {
-            completions = items
-            completionIndex = 0
-        }
-    }
-
-    /// Replace the typed token with the pick (+ a space) and close the list.
-    private func accept(_ item: ComposerCompletion) {
-        guard let context = CompletionContext.detect(in: draft) else {
-            completions = []
-            return
-        }
-        let trigger = item.kind == .command ? "/" : "@"
-        draft.replaceSubrange(context.range, with: trigger + item.insert + " ")
-        completions = []
-        inputFocused = true
     }
 
     /// Focus the field, and keep trying: right after a click on a sidebar
@@ -3587,28 +3435,8 @@ private struct ChatComposer: View {
         }
     }
 
-    /// A menu row that carries the native checkmark on the current pick.
-    private func modelItem(_ choice: ChatModelChoice) -> some View {
-        Toggle(choice.label, isOn: Binding(
-            get: { model == choice },
-            set: { _ in
-                picked = choice
-                // A model whose service is signed out opens the way in.
-                if let service = connections.blocked(for: choice) {
-                    ConnectionStore.present(project: effectiveProject, service: service)
-                }
-            }
-        ))
-    }
-
-    private var draftEmpty: Bool {
-        draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && attachments.isEmpty && stagedCapsules.isEmpty
-            && stagedFragments.isEmpty
-    }
-
     private func send() {
-        let base = ComposerLists.outgoing(draft).trimmingCharacters(in: .whitespacesAndNewlines)
+        let base = ComposerLists.outgoing(draft.text).trimmingCharacters(in: .whitespacesAndNewlines)
         // Attachments travel as file paths in the message text — both
         // CLIs read images straight off disk, same as the terminal.
         // Capsules lead as their marker lines, fragments as their marker
@@ -3624,11 +3452,11 @@ private struct ChatComposer: View {
         guard !text.isEmpty else { return }
         // Signed out of the model's service: keep the draft, open the way
         // in. The send would only fail.
-        if let service = connections.blocked(for: model) {
+        if let service = ConnectionStore.shared.blocked(for: model) {
             ConnectionStore.present(project: effectiveProject, service: service)
             return
         }
-        draft = ""
+        draft.text = ""
         // Clear the persisted copy HERE, not via the onChange mirror: on a
         // new chat, `onSend` swaps this composer out synchronously (sky →
         // draft view), so the mirror never runs and the next composer —
@@ -3677,11 +3505,16 @@ private struct ChatComposer: View {
     /// onDrop: AppKit's field editor accepts the drag and inserts the raw
     /// path as text. Sweep the draft for lines that are existing image
     /// files and promote them to attachment thumbnails, so a drop reads
-    /// the same no matter where on the composer it lands.
-    private func promoteDroppedImagePaths(_ text: String) {
-        guard text.contains("/") else { return }
+    /// the same no matter where on the composer it lands. Only called for
+    /// an edit that inserted several characters at once (a drop or a
+    /// paste): a typed keystroke can't complete an existing path, so
+    /// typing never pays for the sweep. nil = nothing to promote.
+    fileprivate static func droppedImagePaths(
+        in text: String
+    ) -> (images: [URL], kept: String)? {
+        guard text.contains("/") else { return nil }
         var kept: [String] = []
-        var promoted = false
+        var images: [URL] = []
         for line in text.components(separatedBy: .newlines) {
             var path = line.trimmingCharacters(in: .whitespaces)
             if path.hasPrefix("file://"), let url = URL(string: path) {
@@ -3689,19 +3522,17 @@ private struct ChatComposer: View {
             }
             path = (path as NSString).expandingTildeInPath
             if path.hasPrefix("/"),
-               Self.imageExtensions.contains(
+               imageExtensions.contains(
                    (path as NSString).pathExtension.lowercased()),
                FileManager.default.fileExists(atPath: path) {
-                stage(URL(fileURLWithPath: path))
-                promoted = true
+                images.append(URL(fileURLWithPath: path))
             } else {
                 kept.append(line)
             }
         }
-        if promoted {
-            draft = kept.joined(separator: "\n")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-        }
+        guard !images.isEmpty else { return nil }
+        return (images, kept.joined(separator: "\n")
+            .trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Staged capsule/fragment chips and file thumbnails, each removable
@@ -3767,8 +3598,8 @@ private struct ChatComposer: View {
     }
 
     private func appendToDraft(_ text: String) {
-        let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft = trimmed.isEmpty ? text : trimmed + "\n\n" + text
+        let trimmed = draft.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        draft.text = trimmed.isEmpty ? text : trimmed + "\n\n" + text
         inputFocused = true
     }
 
@@ -3879,6 +3710,573 @@ private struct ChatComposer: View {
         }
     }
 
+}
+
+// MARK: - Composer pieces (each reads only what it draws)
+
+/// A Bool other views can observe without observing what drives it.
+@MainActor
+final class ComposerFlag: ObservableObject {
+    @Published var value: Bool
+    init(_ value: Bool) { self.value = value }
+}
+
+/// The composer's draft and its completion list. Held by reference so
+/// typing invalidates only the views observing it: the field, the
+/// completion overlay and (through `blank`, which flips on the first and
+/// last character only) the send button.
+@MainActor
+final class ComposerDraftModel: ObservableObject {
+    @Published var text = "" {
+        didSet {
+            // Early exit: one character in for a draft that starts with
+            // text, instead of trimming the whole draft per keystroke.
+            let isBlank = !text.contains { !$0.isWhitespace }
+            if blank.value != isBlank { blank.value = isBlank }
+        }
+    }
+    /// Slash / @ completions for the token being typed (see
+    /// `ComposerCompletions`); empty = no list.
+    @Published var completions: [ComposerCompletion] = []
+    @Published var completionIndex = 0
+    let blank = ComposerFlag(true)
+    /// The draft's UTF-16 length before the last edit: a jump of more
+    /// than one character is a drop or a paste. Not published.
+    var lastLength = 0
+
+    /// Re-derive the completion list for the token at the end of the
+    /// draft. Slash commands are the harness's; files are the project's.
+    func refreshCompletions(harness: ChatHarness, project: String?) {
+        guard let context = CompletionContext.detect(in: text) else {
+            if !completions.isEmpty { completions = [] }
+            return
+        }
+        let items = ComposerCompletions.items(
+            for: context, harness: harness, project: project
+        )
+        if items != completions {
+            completions = items
+            completionIndex = 0
+        }
+    }
+
+    /// Replace the typed token with the pick (+ a space) and close the list.
+    func accept(_ item: ComposerCompletion) {
+        guard let context = CompletionContext.detect(in: text) else {
+            completions = []
+            return
+        }
+        let trigger = item.kind == .command ? "/" : "@"
+        text.replaceSubrange(context.range, with: trigger + item.insert + " ")
+        completions = []
+    }
+
+    var selectedCompletion: ComposerCompletion? {
+        completions.isEmpty ? nil : completions[min(completionIndex, completions.count - 1)]
+    }
+}
+
+/// The composer's text field and its keys. The ONLY view that re-renders
+/// per keystroke (with the completion overlay); everything per edit is
+/// bounded by the current token, except the drop sweep, which runs only
+/// for a multi-character insert.
+private struct ComposerInputField: View {
+    @ObservedObject var draft: ComposerDraftModel
+    let placeholder: String
+    var focus: FocusState<Bool>.Binding
+    let harness: ChatHarness
+    let projectPath: String?
+    let draftKey: String?
+    let runningSession: ChatAgentSession?
+    let onSubmit: () -> Void
+    let onStage: (URL) -> Void
+
+    var body: some View {
+        TextField(placeholder, text: $draft.text, axis: .vertical)
+            .textFieldStyle(.plain)
+            .font(.system(size: 16))
+            .lineLimit(1...10)
+            .focused(focus)
+            .onSubmit(onSubmit)
+            // Shift+Enter breaks the line; plain Enter still submits
+            // via onSubmit.
+            .onKeyPress(keys: [.return], phases: .down) { press in
+                if press.modifiers.contains(.command),
+                   let session = runningSession, let held = session.queued.last {
+                    session.sendQueuedNow(held.id)
+                    return .handled
+                }
+                if let item = draft.selectedCompletion, !press.modifiers.contains(.shift) {
+                    accept(item)
+                    return .handled
+                }
+                guard press.modifiers.contains(.shift) else { return .ignored }
+                if ComposerLists.continueList() { return .handled }
+                // At the caret, not the end: text after it moves to
+                // the new line.
+                if let editor = NSApp.keyWindow?.firstResponder as? NSTextView {
+                    editor.insertNewlineIgnoringFieldEditor(nil)
+                } else {
+                    draft.text += "\n"
+                }
+                return .handled
+            }
+            .onKeyPress(keys: [.tab, KeyEquivalent("\u{19}")], phases: .down) { press in
+                let back = press.key == KeyEquivalent("\u{19}") || press.modifiers.contains(.shift)
+                if !back, let item = draft.selectedCompletion {
+                    accept(item)
+                    return .handled
+                }
+                return ComposerLists.indent(outdent: back) ? .handled : .ignored
+            }
+            .onKeyPress(.upArrow) {
+                let count = draft.completions.count
+                guard count > 0 else { return .ignored }
+                draft.completionIndex = (draft.completionIndex - 1 + count) % count
+                return .handled
+            }
+            .onKeyPress(.downArrow) {
+                let count = draft.completions.count
+                guard count > 0 else { return .ignored }
+                draft.completionIndex = (draft.completionIndex + 1) % count
+                return .handled
+            }
+            .onKeyPress(.escape) {
+                if !draft.completions.isEmpty {
+                    draft.completions = []
+                    return .handled
+                }
+                if let session = runningSession, let held = session.queued.last {
+                    session.cancelQueued(held.id)
+                    return .handled
+                }
+                return .ignored
+            }
+            .onChange(of: draft.text) { _, text in edited(text) }
+            // A file or command list landed off-main: re-run an open query.
+            .onReceive(ComposerCompletions.updated) { key in
+                guard key == (projectPath ?? ""),
+                      CompletionContext.detect(in: draft.text) != nil else { return }
+                draft.refreshCompletions(harness: harness, project: projectPath)
+            }
+    }
+
+    private func accept(_ item: ComposerCompletion) {
+        draft.accept(item)
+        focus.wrappedValue = true
+    }
+
+    private func edited(_ text: String) {
+        let length = text.utf16.count
+        let inserted = length - draft.lastLength
+        draft.lastLength = length
+        if inserted == 1, focus.wrappedValue { ComposerLists.promoteBullet() }
+        if inserted > 1, let found = ChatComposer.droppedImagePaths(in: text) {
+            for url in found.images { onStage(url) }
+            // Re-enters here with a shorter draft (no sweep), which
+            // mirrors and refreshes.
+            draft.text = found.kept
+            return
+        }
+        if let key = draftKey {
+            ComposerDraftStore.texts[key] = text.isEmpty ? nil : text
+        }
+        draft.refreshCompletions(harness: harness, project: projectPath)
+    }
+}
+
+/// The `/` / `@` list over the input card.
+private struct CompletionOverlay: View {
+    @ObservedObject var draft: ComposerDraftModel
+    let onPick: (ComposerCompletion) -> Void
+
+    var body: some View {
+        if !draft.completions.isEmpty {
+            CompletionListView(
+                items: draft.completions,
+                selected: min(draft.completionIndex, draft.completions.count - 1),
+                onPick: onPick
+            )
+        }
+    }
+}
+
+/// "OpenAI isn't connected" / "Claude is signed out" above the input.
+/// Its own view so the auth stores it reads re-render only this.
+private struct ComposerNotices: View {
+    let model: ChatModelChoice
+    let attached: Bool
+    let project: String
+    let projectPath: String?
+    @ObservedObject private var connections = ConnectionStore.shared
+    @ObservedObject private var claudeAuth = ClaudeAuthStore.shared
+
+    var body: some View {
+        // The picked model's service (OpenAI, Grok, Gemini…) isn't
+        // signed in: say so before the send, with the way in.
+        if let service = connections.blocked(for: model),
+           service != .claude || connections.isInstalled(service) == false {
+            HStack(spacing: 10) {
+                LucideIcon("key", size: 13)
+                    .foregroundStyle(Theme.textWarning)
+                Text(connections.isInstalled(service) == false
+                    ? "\(service.name) isn\u{2019}t installed."
+                    : "\(service.name) isn\u{2019}t connected.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Theme.text)
+                Spacer(minLength: 8)
+                HoustonButton(title: "Set up \(service.name)") {
+                    ConnectionStore.present(project: project, service: service)
+                }
+            }
+            .padding(.leading, 14)
+            .padding(.trailing, 8)
+            .padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.inputFill.opacity(0.5)))
+            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.inputBorder, lineWidth: 1))
+            .modifier(AboveInputRow(attached: attached))
+            .transition(.opacity)
+        }
+        // Signed out of Claude (the CLI's own `auth status` says so):
+        // say it before the send fails, with the way back in.
+        if model.harness == .claude, claudeAuth.loggedIn == false {
+            HStack(spacing: 8) {
+                LucideIcon("key", size: 12)
+                Text("Claude is signed out.")
+                    .font(Theme.Fonts.secondary)
+                Button {
+                    claudeAuth.signIn(project: projectPath ?? NSHomeDirectory())
+                } label: {
+                    Text("Sign in again")
+                        .font(Theme.Fonts.secondaryMedium)
+                        .foregroundStyle(Theme.link)
+                }
+                .buttonStyle(.plain)
+                .help("Opens the project's terminal and runs claude /login")
+            }
+            .foregroundStyle(Theme.textWarning)
+            .modifier(AboveInputRow(attached: attached))
+            .transition(.opacity)
+        }
+    }
+}
+
+/// The composer's pickers: the project chip (new chat only), a harness
+/// chip ONLY when the model runs on a CLI that isn't its own (Pi), and
+/// ONE model chip ("Opus 5.5 · High") whose menu carries the providers,
+/// effort, which CLI runs it, permissions and the project default.
+/// Equatable on the picks, so a composer re-render skips it; only a
+/// changed pick or a store it reads rebuilds the menus.
+private struct ComposerPickers: View, Equatable {
+    let model: ChatModelChoice
+    let permission: ChatPermissionMode
+    let effort: String?
+    let effortLabel: String?
+    let projectChoices: [String]?
+    let effectiveProject: String
+    let projectPath: String?
+    let onSelectProject: ((String) -> Void)?
+    let onPick: (ChatModelChoice) -> Void
+    let onEffort: (String) -> Void
+    let onPermission: (ChatPermissionMode) -> Void
+
+    @ObservedObject private var localModels = LocalModelStore.shared
+    @ObservedObject private var providerAuth = ProviderAuthStore.shared
+    /// Observed so a refreshed model list rebuilds the menu in place.
+    @ObservedObject private var modelCatalog = ModelCatalog.shared
+
+    nonisolated static func == (a: Self, b: Self) -> Bool {
+        a.model == b.model && a.permission == b.permission
+            && a.effort == b.effort && a.effortLabel == b.effortLabel
+            && a.projectChoices == b.projectChoices
+            && a.effectiveProject == b.effectiveProject
+            && a.projectPath == b.projectPath
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if let projectChoices { projectMenu(projectChoices) }
+            if model.harness == .pi { harnessMenu }
+            modelMenu
+        }
+    }
+
+    /// Effort rides the model chip, except for local models (the local
+    /// server decides) and ACP harnesses (no effort flag).
+    private var effortLevels: [(label: String, arg: String)] {
+        model.provider == nil ? ChatModelChoice.efforts(for: model.harness) : []
+    }
+
+    private static func chip(_ text: String, tint: Color? = nil) -> some View {
+        HStack(spacing: 3) {
+            Text(text)
+                .font(.system(size: 13))
+                .lineLimit(1)
+            LucideIcon("chevrons-up-down", size: 10)
+        }
+        .foregroundStyle(tint ?? Theme.text)
+        .padding(.horizontal, 4)
+        .padding(.vertical, 5)
+        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
+    }
+
+    /// Where the chat runs — the leading chip on a new chat. Home stands
+    /// in for "no project".
+    private func projectMenu(_ choices: [String]) -> some View {
+        Menu {
+            Toggle("No project", isOn: Binding(
+                get: { effectiveProject == NSHomeDirectory() },
+                set: { _ in onSelectProject?(NSHomeDirectory()) }
+            ))
+            Divider()
+            ForEach(choices, id: \.self) { path in
+                Toggle((path as NSString).lastPathComponent, isOn: Binding(
+                    get: { effectiveProject == path },
+                    set: { _ in onSelectProject?(path) }
+                ))
+            }
+        } label: {
+            Self.chip(effectiveProject == NSHomeDirectory()
+                ? "No project"
+                : (effectiveProject as NSString).lastPathComponent)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Project this chat runs in")
+    }
+
+    /// The one chip: every model across the harnesses (picking one
+    /// selects its harness), with effort, the CLI choice, the permission
+    /// modes and the project default riding along.
+    private var modelMenu: some View {
+        let levels = effortLevels
+        let label = levels.isEmpty || effortLabel == nil
+            ? model.label : "\(model.label) \u{00B7} \(effortLabel!)"
+        return Menu {
+            // One submenu per provider, each carrying its own sign-in
+            // path at the bottom.
+            Menu("Claude") {
+                ForEach(ChatModelChoice.claude, id: \.self) { choice in
+                    modelItem(choice)
+                }
+                Divider()
+                Button("Sign in to Claude…") { providerAuth.signInClaude() }
+            }
+            Menu("OpenAI") {
+                ForEach(ChatModelChoice.openAI, id: \.self) { choice in
+                    modelItem(choice)
+                }
+                Divider()
+                if providerAuth.codexSignedIn {
+                    Button("Sign out of OpenAI…") { providerAuth.signOutOpenAI() }
+                } else {
+                    Button("Sign in to OpenAI…") { providerAuth.signInOpenAI() }
+                }
+            }
+            ForEach(ChatProvider.cloud) { provider in
+                cloudProviderMenu(provider)
+            }
+            // Only with models to pick: a disabled "not installed" row
+            // is a dead end.
+            if !localModels.mlxModels.isEmpty {
+                Menu("MLX Core") {
+                    ForEach(localModels.mlxModels, id: \.self) { name in
+                        modelItem(.mlx(name))
+                    }
+                }
+            }
+            if !levels.isEmpty {
+                // No "Default" entry — the chip always names a real level
+                // (activeEffort resolves the CLI's default), so an opaque
+                // "whatever the CLI decides" option would only hide it.
+                Section("Effort") {
+                    ForEach(levels, id: \.arg) { level in
+                        Toggle(level.label, isOn: Binding(
+                            get: { effort == level.arg },
+                            set: { _ in onEffort(level.arg) }
+                        ))
+                    }
+                }
+            }
+            // Only when the model CAN hop (to Pi, or from Pi back home);
+            // a model with one possible CLI has nothing to choose here.
+            if harnessOptions.count > 1, model.harness != .pi {
+                Section("Run with") { harnessItems }
+            }
+            Section("Permissions") {
+                ForEach(ChatPermissionMode.allCases, id: \.self) { mode in
+                    Toggle(isOn: Binding(
+                        get: { permission == mode },
+                        set: { _ in onPermission(mode) }
+                    )) {
+                        Text(mode.label)
+                        Text(mode.detail)
+                    }
+                }
+            }
+            if let projectPath {
+                Divider()
+                // The picked model becomes what NEW chats in this project
+                // open on. Unchecking clears it (back to the harness
+                // default). Reads settings on each menu build, which is
+                // only when a pick changes (this view is equatable).
+                Toggle(isOn: Binding(
+                    get: {
+                        ChatModelChoice.projectDefault(for: projectPath)
+                            .map { $0.matchesDefault(model) } ?? false
+                    },
+                    set: { on in
+                        ChatModelChoice.setProjectDefault(on ? model : nil, for: projectPath)
+                    }
+                )) {
+                    Text("Default for \((projectPath as NSString).lastPathComponent)")
+                    Text("New chats here start on \(model.label)")
+                }
+            }
+            Divider()
+            Menu("Manage") {
+                Button("Connections…") {
+                    ConnectionStore.present(project: effectiveProject)
+                }
+                // Pulls models.json from the repo and overlays the Claude /
+                // OpenAI lists — how a new model arrives without an app
+                // update.
+                Button(modelCatalog.refreshing
+                    ? "Refreshing model list…" : "Refresh Model List") {
+                    modelCatalog.refresh()
+                }
+                .disabled(modelCatalog.refreshing)
+            }
+        } label: {
+            Self.chip(label, tint: permission == .full ? Theme.textWarning : nil)
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Model, effort, and what it may do without asking")
+    }
+
+    /// A cloud provider's submenu: its usable models (the provider's API
+    /// speaks the Responses wire codex needs), with sign-in / sign-out at
+    /// the bottom. Sign-in opens the provider's console in the browser;
+    /// the key pastes back into Houston.
+    private func cloudProviderMenu(_ provider: ChatProvider) -> some View {
+        Menu(provider.name) {
+            ForEach(provider.models, id: \.arg) { m in
+                modelItem(ChatModelChoice(
+                    label: m.label, harness: provider.harness, arg: m.arg,
+                    provider: provider.id
+                ))
+                // Signed out is NOT a reason to disable: picking it opens
+                // the Connections dialog instead of dead-ending.
+                .disabled(!provider.compatible)
+            }
+            Divider()
+            if providerAuth.signedIn(provider.id) {
+                Button("Sign out of \(provider.name)") {
+                    providerAuth.clearKey(for: provider.id)
+                }
+            } else if provider.harness == .gemini {
+                // Gemini: real browser OAuth through its CLI's ACP surface;
+                // the key console stays as the fallback.
+                Button("Sign in with Google…") { providerAuth.signInGemini() }
+                Button("Use an API Key…") { providerAuth.beginSignIn(provider) }
+            } else if provider.harness == .grok {
+                // Grok Build owns its own browser OAuth (`grok login`).
+                Button("Sign in to Grok…") {
+                    PromptDelivery.login(.grok, project: effectiveProject)
+                }
+            } else {
+                Button("Sign in to \(provider.name)…") {
+                    providerAuth.beginSignIn(provider)
+                }
+            }
+        }
+    }
+
+    /// A menu row that carries the native checkmark on the current pick.
+    private func modelItem(_ choice: ChatModelChoice) -> some View {
+        Toggle(choice.label, isOn: Binding(
+            get: { model == choice },
+            set: { _ in
+                onPick(choice)
+                // A model whose service is signed out opens the way in.
+                if let service = ConnectionStore.shared.blocked(for: choice) {
+                    ConnectionStore.present(project: effectiveProject, service: service)
+                }
+            }
+        ))
+    }
+
+    /// The chip shown only while the model runs on Pi: back to its own
+    /// CLI, or Pi's setup.
+    private var harnessMenu: some View {
+        Menu {
+            harnessItems
+        } label: {
+            Self.chip(Self.harnessLabel(model.harness))
+        }
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Which CLI runs this chat (Pi runs any model it carries)")
+    }
+
+    /// The CLIs this model can run on right now: its own, and Pi when Pi
+    /// carries it (or its native CLI when it's on Pi).
+    private var harnessOptions: [(harness: ChatHarness, model: ChatModelChoice)] {
+        ChatHarness.allCasesInMenuOrder.compactMap { harness in
+            Self.convert(model, to: harness).map { (harness, $0) }
+        }
+    }
+
+    @ViewBuilder
+    private var harnessItems: some View {
+        ForEach(harnessOptions, id: \.harness) { option in
+            Toggle(Self.harnessLabel(option.harness), isOn: Binding(
+                get: { model.harness == option.harness },
+                set: { _ in onPick(option.model) }
+            ))
+        }
+        Divider()
+        // Pi's auth is its own TUI (API keys or provider OAuth,
+        // stored in ~/.pi) — the setup runs in a terminal pane.
+        Button("Set up Pi…") {
+            PromptDelivery.login(.pi, project: effectiveProject)
+        }
+    }
+
+    /// The same model on another harness, when it can make the hop: a
+    /// mapped model → Pi, and a Pi chat back to the model's native CLI.
+    private static func convert(
+        _ model: ChatModelChoice, to harness: ChatHarness
+    ) -> ChatModelChoice? {
+        if model.harness == harness { return model }
+        if harness == .pi { return model.piEquivalent }
+        if model.harness == .pi, let native = model.nativeEquivalent,
+           native.harness == harness {
+            return native
+        }
+        return nil
+    }
+
+    private static func harnessLabel(_ harness: ChatHarness) -> String {
+        switch harness {
+        case .claude: "Claude Code"
+        case .codex: "Codex"
+        case .gemini: "Gemini CLI"
+        case .grok: "Grok Build"
+        case .pi: "Pi"
+        }
+    }
+}
+
+private extension ChatHarness {
+    static let allCasesInMenuOrder: [ChatHarness] = [.claude, .codex, .gemini, .grok, .pi]
 }
 
 // MARK: - Drop loading (deliberately OUTSIDE any MainActor type)
@@ -4092,6 +4490,18 @@ struct MessageView: View {
     /// Present = a finished message with the toolbar (copy / retry / edit
     /// / branch) under it on hover. nil for live and carried turns.
     var actions: MessageActions? = nil
+    /// A FINISHED reply: everything up to its last tool call (narration
+    /// and steps alike) folds into one "Worked · N steps" disclosure and
+    /// only the answer after it shows at full size. The transcript and
+    /// carried turns pass true; the live reply passes true the moment its
+    /// activity row goes away, so the turn-end swap moves nothing.
+    var foldsWork = false
+    /// The last block is the live stream's growing tail: rendered, but
+    /// kept out of the app-lifetime render cache.
+    var streamingTail = false
+    /// Identity of what the (uncompared) closures act on: the chat file
+    /// and project. Part of `==`, so a row is never reused across chats.
+    var actionsKey = ""
 
     /// Hover lives in a reference the body never reads, so the pointer
     /// crossing a message (which scrolling does constantly) re-renders
@@ -4151,18 +4561,23 @@ struct MessageView: View {
         }
     }
 
-    private func isNarration(_ index: Int) -> Bool {
-        guard message.role == .assistant, let lastToolIndex else { return false }
-        return index < lastToolIndex
+    /// Where narration ends: blocks before this index are working prose.
+    /// Computed ONCE per body pass (it used to be re-derived per block,
+    /// O(blocks²) on every render of a long agent turn).
+    private var narrationEnd: Int? {
+        message.role == .assistant ? lastToolIndex : nil
     }
 
     /// Blocks with consecutive tool chips folded into a single run — a
     /// long stretch of Bash/Read/Edit rows buried the prose between them
     /// (2026-09-17), so a run of 2+ renders as a collapsed "N steps"
     /// disclosure the user can expand; a lone tool stays a plain chip.
+    /// `.work` is a finished reply's whole working prefix (`foldsWork`).
     private enum Piece: Identifiable {
         case block(Int, ChatMessage.Block)
         case toolRun(Int, [ToolCall])
+        /// Blocks 0...end (narration and steps), folded behind one header.
+        case work(end: Int, calls: [ToolCall])
 
         var id: String {
             switch self {
@@ -4176,11 +4591,14 @@ struct MessageView: View {
             // down and rebuilt it on every new step of a live turn; the
             // body re-renders with the new count without it.
             case let .toolRun(start, _): "run:\(start)"
+            // One per message, at the head; positional like the rest.
+            case .work: "work:0"
             }
         }
     }
 
-    private var pieces: [Piece] {
+    /// Block and tool-run pieces over `range` of the message's blocks.
+    private func plainPieces(_ range: Range<Int>) -> [Piece] {
         var out: [Piece] = []
         var run: [ToolCall] = []
         var runStart = 0
@@ -4189,7 +4607,8 @@ struct MessageView: View {
             out.append(.toolRun(runStart, run))
             run = []
         }
-        for (index, block) in message.blocks.enumerated() {
+        for index in range {
+            let block = message.blocks[index]
             if case let .tool(call) = block {
                 guard showTools else { continue }
                 if run.isEmpty { runStart = index }
@@ -4203,29 +4622,59 @@ struct MessageView: View {
         return out
     }
 
+    private func pieces(narrationEnd end: Int?) -> [Piece] {
+        let all = 0..<message.blocks.count
+        // Same rule for the live reply and the transcript (both see the
+        // parser's block shape), so the fold never moves at the swap.
+        guard foldsWork, showTools, let end else { return plainPieces(all) }
+        let calls = message.blocks[...end].compactMap { block -> ToolCall? in
+            if case let .tool(call) = block { return call }
+            return nil
+        }
+        return [.work(end: end, calls: calls)] + plainPieces((end + 1)..<all.upperBound)
+    }
+
     @State private var expandedRuns: Set<Int> = []
+    @State private var workOpen = false
 
     @ViewBuilder
     private var blocksView: some View {
-        ForEach(pieces) { piece in
+        let end = narrationEnd
+        ForEach(pieces(narrationEnd: end)) { piece in
             switch piece {
-            case let .block(index, block):
-                blockView(index: index, block: block)
-            case let .toolRun(start, run):
-                toolRunView(start: start, run: run)
+            case let .work(workEnd, calls):
+                WorkFoldView(calls: calls, expanded: $workOpen) {
+                    ForEach(plainPieces(0..<(workEnd + 1))) { inner in
+                        plainPieceView(inner, narrationEnd: end)
+                    }
+                }
+            default:
+                plainPieceView(piece, narrationEnd: end)
             }
         }
     }
 
     @ViewBuilder
-    private func toolRunView(start: Int, run: [ToolCall]) -> some View {
+    private func plainPieceView(_ piece: Piece, narrationEnd end: Int?) -> some View {
+        switch piece {
+        case let .block(index, block):
+            blockView(index: index, block: block, narration: end.map { index < $0 } ?? false)
+        case let .toolRun(start, run):
+            toolRunView(start: start, run: run, narration: end.map { start < $0 } ?? false)
+        case .work:
+            EmptyView()
+        }
+    }
+
+    @ViewBuilder
+    private func toolRunView(start: Int, run: [ToolCall], narration: Bool) -> some View {
         ToolRunView(
             calls: run,
             expanded: Binding(
                 get: { expandedRuns.contains(start) },
                 set: { if $0 { expandedRuns.insert(start) } else { expandedRuns.remove(start) } }
             ),
-            dimmed: isNarration(start)
+            dimmed: narration
         )
     }
 
@@ -4248,67 +4697,70 @@ struct MessageView: View {
     }
 
     @ViewBuilder
-    private func blockView(index: Int, block: ChatMessage.Block) -> some View {
+    private func blockView(index: Int, block: ChatMessage.Block, narration: Bool) -> some View {
         switch block {
         case let .text(text):
+            let proseColor = narration ? Theme.textSecondary : Theme.chatProse
             let prose = MarkdownBlockView(
                 text: text,
-                color: message.role == .user
-                    ? Theme.text
-                    : (isNarration(index) ? Theme.textSecondary : Theme.chatProse),
-                accent: message.role == .user
+                color: message.role == .user ? Theme.text : proseColor,
+                accent: message.role == .user,
+                cacheable: !(streamingTail && index == message.blocks.count - 1)
             )
             if message.role == .assistant, let onThread {
-                let anchor = ChatThread.anchorKey(for: text)
-                // Selection threads split the paragraph around their
-                // quote so the chip sits under the quoted words; whole-
-                // paragraph threads (and quotes that can't be located)
-                // keep the chip under the paragraph.
-                let split = ThreadSplit.segments(
-                    text: text, blockAnchor: anchor,
-                    threads: blockThreads[anchor] ?? []
-                )
-                ThreadableBlock(
-                    anchor: anchor,
-                    threads: split.trailing,
-                    onOpen: onThread
-                ) {
-                    if split.segments.isEmpty {
+                Group {
+                    if blockThreads.isEmpty {
+                        // No threads in this chat: no anchor work per
+                        // paragraph per render — the menu computes it on
+                        // click.
                         prose
                     } else {
-                        VStack(alignment: .leading, spacing: 6) {
-                            ForEach(split.segments) { segment in
-                                switch segment {
-                                case let .prose(_, body):
-                                    MarkdownBlockView(
-                                        text: body,
-                                        color: isNarration(index)
-                                            ? Theme.textSecondary : Theme.chatProse
-                                    )
-                                case let .quoted(_, body, anchor, count):
-                                    QuotedThreadSegment(
-                                        text: body, anchor: anchor, count: count,
-                                        color: isNarration(index)
-                                            ? Theme.textSecondary : Theme.chatProse,
-                                        onOpen: onThread
-                                    )
+                        // Selection threads split the paragraph around
+                        // their quote so the chip sits under the quoted
+                        // words; whole-paragraph threads (and quotes that
+                        // can't be located) keep the chip under it.
+                        let anchor = ChatThread.anchorKey(for: text)
+                        let split = ThreadSplit.segments(
+                            text: text, blockAnchor: anchor,
+                            threads: blockThreads[anchor] ?? []
+                        )
+                        ThreadableBlock(threads: split.trailing, onOpen: onThread) {
+                            if split.segments.isEmpty {
+                                prose
+                            } else {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ForEach(split.segments) { segment in
+                                        switch segment {
+                                        case let .prose(_, body):
+                                            MarkdownBlockView(text: body, color: proseColor)
+                                        case let .quoted(_, body, anchor, count):
+                                            QuotedThreadSegment(
+                                                text: body, anchor: anchor, count: count,
+                                                color: proseColor, onOpen: onThread
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
                     }
                 }
-                // Right-click is the reliable route to selection threads:
-                // the selection survives into the menu action, where the
-                // responder-chain capture reads it. (A custom menu does
-                // replace the system text menu, so Copy rides along.)
+                // Right-click is the route to threads (the per-paragraph
+                // hover button is gone): the selection survives into the
+                // menu action, where the responder-chain capture reads it.
+                // (A custom menu does replace the system text menu, so
+                // Copy rides along.)
                 .contextMenu {
                     Button("Ask About Selected Text") {
                         askAboutSelection(
-                            blockText: text, blockAnchor: anchor,
+                            blockText: text,
+                            blockAnchor: ChatThread.anchorKey(for: text),
                             onThread: onThread
                         )
                     }
-                    Button("Ask About This Paragraph") { onThread(anchor) }
+                    Button("Ask About This Paragraph") {
+                        onThread(ChatThread.anchorKey(for: text))
+                    }
                     Divider()
                     Button("Copy") {
                         let copied = ChatThread.capturedSelection() ?? text
@@ -4321,7 +4773,7 @@ struct MessageView: View {
             }
         case let .code(code, lang):
             CodeCard(code: code, lang: lang)
-                .opacity(isNarration(index) ? 0.7 : 1)
+                .opacity(narration ? 0.7 : 1)
         case .tool:
             // Folded into a run above; never reaches here.
             EmptyView()
@@ -4339,6 +4791,69 @@ struct MessageView: View {
         }
     }
 
+}
+
+/// Equal = same rendered output, so `.equatable()` rows skip their body
+/// on a parent pass that changed nothing about them (hub / meta publishes,
+/// composer growth, scroll-state flips). Closures are left out: they act
+/// on `actionsKey` (chat file + project), which IS compared, and read
+/// everything else at click time. The blocks themselves are compared, not
+/// just the id: a reload extends the last reply in place.
+extension MessageView: @MainActor Equatable {
+    static func == (a: MessageView, b: MessageView) -> Bool {
+        a.harness == b.harness
+            && a.showTools == b.showTools
+            && a.showsHeader == b.showsHeader
+            && a.foldsWork == b.foldsWork
+            && a.streamingTail == b.streamingTail
+            && a.actionsKey == b.actionsKey
+            && (a.onThread == nil) == (b.onThread == nil)
+            && a.actions?.shape == b.actions?.shape
+            && ChatRenderEquality.same(a.message, b.message)
+            && ChatRenderEquality.same(a.blockThreads, b.blockThreads)
+    }
+}
+
+/// View-layer equality for the chat model (ChatMessage itself is not
+/// Equatable). String compares of unchanged storage are pointer-fast.
+enum ChatRenderEquality {
+    nonisolated static func same(_ a: ChatMessage, _ b: ChatMessage) -> Bool {
+        a.id == b.id && a.role == b.role && same(a.blocks, b.blocks)
+    }
+
+    nonisolated static func same(_ a: [ChatMessage.Block], _ b: [ChatMessage.Block]) -> Bool {
+        guard a.count == b.count else { return false }
+        for index in a.indices where !same(a[index], b[index]) { return false }
+        return true
+    }
+
+    nonisolated static func same(_ a: ChatMessage.Block, _ b: ChatMessage.Block) -> Bool {
+        switch (a, b) {
+        case let (.text(x), .text(y)): x == y
+        case let (.code(x, xl), .code(y, yl)): x == y && xl == yl
+        case let (.tool(x), .tool(y)): x == y
+        case let (.capsule(xt, xf), .capsule(yt, yf)): xt == yt && xf == yf
+        case let (.fragment(xt, xs), .fragment(yt, ys)): xt == yt && xs == ys
+        case let (.image(x), .image(y)): x == y
+        case let (.imageData(x, xm), .imageData(y, ym)): xm == ym && x == y
+        default: false
+        }
+    }
+
+    nonisolated static func same(
+        _ a: [String: [(anchor: String, count: Int)]],
+        _ b: [String: [(anchor: String, count: Int)]]
+    ) -> Bool {
+        guard a.count == b.count else { return false }
+        for (key, x) in a {
+            guard let y = b[key], x.count == y.count else { return false }
+            for index in x.indices
+            where x[index].anchor != y[index].anchor || x[index].count != y[index].count {
+                return false
+            }
+        }
+        return true
+    }
 }
 
 /// A paragraph split around its selection-thread quotes (2026-09-25):
@@ -4477,51 +4992,18 @@ private struct ThreadReplyChip: View {
     }
 }
 
-/// One threadable reply paragraph: hover shows the "ask about this"
-/// affordance; a paragraph that already has a thread wears its
-/// reply-count chip instead (click opens the panel either way).
-/// Per-block hover state — a message-level flag re-diffed every block.
+/// A reply paragraph that has threads: its reply-count chips under it
+/// (click opens the panel). Threads are STARTED from the paragraph's
+/// right-click menu or Edit ▸ Ask About Selection; the per-paragraph
+/// hover button was removed (2026-12-19) as clutter.
 private struct ThreadableBlock<Content: View>: View {
-    /// The whole-paragraph anchor the hover button asks about; selection
-    /// anchors arrive through `threads` (chips) instead.
-    let anchor: String
     let threads: [(anchor: String, count: Int)]
     let onOpen: (String) -> Void
     @ViewBuilder let content: () -> Content
 
-    /// Not observed here: only the overlay re-renders on hover.
-    @State private var hover = HoverFlag()
-
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             content()
-                .overlay(alignment: .topTrailing) {
-                    HoverGate(hover: hover) {
-                        Button {
-                            onOpen(anchor)
-                        } label: {
-                            LucideIcon("reply", size: 12)
-                                .foregroundStyle(Theme.textSecondary)
-                                .frame(width: 22, height: 22)
-                                .background(
-                                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                        .fill(Theme.buttonFill)
-                                )
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                        .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .help("Ask about this paragraph in a thread — or "
-                            + "select any text and right-click to ask "
-                            + "about just that part")
-                        // Floats off the text's edge instead of covering
-                        // the last words of the line.
-                        .offset(x: 4, y: -4)
-                    }
-                }
             if !threads.isEmpty {
                 HStack(spacing: 8) {
                     ForEach(threads, id: \.anchor) { thread in
@@ -4530,7 +5012,6 @@ private struct ThreadableBlock<Content: View>: View {
                 }
             }
         }
-        .onHover { hover.set($0) }
     }
 
     /// One thread's chip. A lone thread reads as its reply count; when
@@ -4557,11 +5038,16 @@ private struct ChatImageBlock: View {
     }
     let source: Source
 
-    /// Decoded thumbnails, keyed by path or block id — transcripts
-    /// re-render often and screenshots are megabytes; decode each at
-    /// most once. Bounded: a long chat of pastes would otherwise pin
-    /// every one in memory for the app's lifetime.
-    @MainActor private static var cache: [String: NSImage] = [:]
+    /// Small thumbnails (`ChatImageThumbnails`, <=640px), keyed by path
+    /// or block id — never the full-size bitmap, which is decoded only
+    /// for the lightbox. Bounded.
+    @MainActor private static var thumbs: [String: NSImage] = [:]
+    /// Display size from the image header (nil = ImageIO can't read it),
+    /// so the row is laid out at its final height before the thumbnail
+    /// lands and nothing shifts under the scroll anchor.
+    @MainActor private static var sizes: [String: CGSize?] = [:]
+
+    @State private var thumb: NSImage?
 
     private var key: String {
         switch source {
@@ -4570,16 +5056,37 @@ private struct ChatImageBlock: View {
         }
     }
 
-    private var image: NSImage? {
-        if let hit = Self.cache[key] { return hit }
-        let loaded: NSImage? = switch source {
+    private var filePath: String? {
+        if case let .file(path) = source { return path }
+        return nil
+    }
+
+    private var bytes: Data? {
+        if case let .data(data, _) = source { return data }
+        return nil
+    }
+
+    /// Header-only read, once per image.
+    private var headerSize: CGSize? {
+        if let hit = Self.sizes[key] { return hit }
+        let size = ChatImageThumbnails.headerSize(file: filePath, data: bytes)
+        if Self.sizes.count > 512 { Self.sizes.removeAll() }
+        Self.sizes[key] = size
+        return size
+    }
+
+    /// The full picture, decoded on demand (the lightbox, and formats
+    /// ImageIO can't read, like SVG, which NSImage draws itself).
+    private func fullImage() -> NSImage? {
+        switch source {
         case let .file(path): NSImage(contentsOfFile: path)
         case let .data(data, _): NSImage(data: data)
         }
-        guard let loaded else { return nil }
-        if Self.cache.count > 64 { Self.cache.removeAll() }
-        Self.cache[key] = loaded
-        return loaded
+    }
+
+    private static func remember(_ image: NSImage, for key: String) {
+        if thumbs.count > 96 { thumbs.removeAll() }
+        thumbs[key] = image
     }
 
     private var path: String {
@@ -4619,22 +5126,56 @@ private struct ChatImageBlock: View {
         return CGSize(width: size.width * scale, height: size.height * scale)
     }
 
+    /// The thumbnail made off main; the row already has its final size.
+    private func loadThumbnail() async {
+        guard thumb == nil else { return }
+        if let cached = Self.thumbs[key] {
+            thumb = cached
+            return
+        }
+        let path = filePath, data = bytes, key = key
+        let made = await Task.detached(priority: .userInitiated) {
+            ChatImageThumbnails.thumbnail(file: path, data: data)
+        }.value
+        guard let made else { return }
+        let image = NSImage(cgImage: made, size: .zero)
+        Self.remember(image, for: key)
+        thumb = image
+    }
+
+    private func picture(size: CGSize, image: NSImage?) -> some View {
+        // The frame is the picture's own fitted size (never a box the
+        // picture sits inside), so the border hugs it.
+        let fitted = Self.fit(size)
+        return Group {
+            if let image {
+                Image(nsImage: image).resizable()
+            } else {
+                Theme.attachedWellFill
+            }
+        }
+        .frame(width: fitted.width, height: fitted.height)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                .strokeBorder(Color.black.opacity(0.15), lineWidth: 1)
+        )
+        .onTapGesture {
+            guard let full = fullImage() ?? image else { return }
+            ImageLightbox.show(full, openInPreview: { open() })
+        }
+        .help(path.isEmpty
+            ? "Pasted image" : (path as NSString).abbreviatingWithTildeInPath)
+    }
+
     var body: some View {
-        if let image {
-            // The frame is the picture's own fitted size (never a box
-            // the picture sits inside), so the border hugs it.
-            let fitted = Self.fit(image.size)
-            Image(nsImage: image)
-                .resizable()
-                .frame(width: fitted.width, height: fitted.height)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                        .strokeBorder(Color.black.opacity(0.15), lineWidth: 1)
-                )
-                .onTapGesture { ImageLightbox.show(image, openInPreview: { open() }) }
-                .help(path.isEmpty
-                    ? "Pasted image" : (path as NSString).abbreviatingWithTildeInPath)
+        if let size = headerSize {
+            picture(size: size, image: thumb ?? Self.thumbs[key])
+                .task(id: key) { await loadThumbnail() }
+        } else if let image = Self.thumbs[key] ?? fullImage() {
+            // Not an ImageIO format (SVG): NSImage draws it, as before.
+            let _ = Self.remember(image, for: key)
+            picture(size: image.size, image: image)
         } else {
             HStack(spacing: 5) {
                 LucideIcon("image", size: 12)
@@ -4788,6 +5329,10 @@ struct MarkdownBlockView: View {
     /// On the user bubble — links and inline code adapt to the custom
     /// bubble color instead of assuming the page background.
     var accent: Bool = false
+    /// False for the live reply's streaming tail: its text changes every
+    /// flush, so its parse and its LAST part's styling are computed but
+    /// not stored (the finished parts before it are stable and cache).
+    var cacheable: Bool = true
 
     enum Part: Identifiable, Equatable {
         case paragraph(String)
@@ -4795,7 +5340,6 @@ struct MarkdownBlockView: View {
         case bullet(indent: Int, text: String)
         case numbered(indent: Int, marker: String, text: String)
         case quote(String)
-        case linkCard(URL)
         /// A run of `$ command` lines — a shell snippet, not prose.
         case shell(String)
         /// A pipe table: header cells (empty when the table had no
@@ -4811,7 +5355,6 @@ struct MarkdownBlockView: View {
             case let .bullet(i, t): "b\(i):\(t.hashValue)"
             case let .numbered(i, m, t): "n\(i)\(m):\(t.hashValue)"
             case let .quote(t): "q:\(t.hashValue)"
-            case let .linkCard(u): "l:\(u.absoluteString)"
             case let .shell(t): "s:\(t.hashValue)"
             case let .table(h, _, r): "t:\(h.hashValue):\(r.count)"
             case .rule: "hr"
@@ -4820,13 +5363,13 @@ struct MarkdownBlockView: View {
     }
 
     var body: some View {
-        let parts = ChatRenderCache.parts(text)
+        let parts = ChatRenderCache.parts(text, store: cacheable)
         VStack(alignment: .leading, spacing: 4) {
             // Keyed by POSITION, same as the message's block pieces: a
             // content id rebuilt the streaming tail paragraph on every
             // flush, and two identical parts (repeated lines) collided.
             ForEach(Array(parts.enumerated()), id: \.offset) { index, part in
-                partView(part)
+                partView(part, store: cacheable || index < parts.count - 1)
                     // The paragraph gap is BETWEEN parts — a trailing one
                     // padded every one-line user bubble to two lines tall.
                     .padding(.bottom, index == parts.count - 1 ? 0 : gap(after: part))
@@ -4857,19 +5400,19 @@ struct MarkdownBlockView: View {
     private var proseGap: CGFloat { accent ? 1 : 8 }
 
     @ViewBuilder
-    private func partView(_ part: Part) -> some View {
+    private func partView(_ part: Part, store: Bool) -> some View {
         switch part {
         case let .paragraph(body):
-            styled(body, size: 16, spacing: proseGap)
+            styled(body, size: 16, spacing: proseGap, store: store)
         case let .heading(level, body):
-            styled(body, size: level <= 1 ? 20 : (level == 2 ? 18 : 16), weight: .semibold)
+            styled(body, size: level <= 1 ? 20 : (level == 2 ? 18 : 16), weight: .semibold, store: store)
                 .padding(.top, 4)
         case let .bullet(indent, body):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("•")
                     .font(.system(size: 16))
                     .foregroundStyle(color.opacity(0.65))
-                styled(body, size: 16, spacing: proseGap)
+                styled(body, size: 16, spacing: proseGap, store: store)
             }
             .padding(.leading, 12 + CGFloat(indent) * 18)
         case let .numbered(indent, marker, body):
@@ -4878,7 +5421,7 @@ struct MarkdownBlockView: View {
                     .font(.system(size: 15))
                     .monospacedDigit()
                     .foregroundStyle(color.opacity(0.65))
-                styled(body, size: 16, spacing: proseGap)
+                styled(body, size: 16, spacing: proseGap, store: store)
             }
             .padding(.leading, 12 + CGFloat(indent) * 18)
         case let .quote(body):
@@ -4886,15 +5429,13 @@ struct MarkdownBlockView: View {
                 RoundedRectangle(cornerRadius: 1.5)
                     .fill(color.opacity(0.3))
                     .frame(width: 3)
-                styled(body, size: 15, spacing: accent ? 1 : 6)
+                styled(body, size: 15, spacing: accent ? 1 : 6, store: store)
                     .opacity(0.85)
             }
-        case let .linkCard(url):
-            LinkCard(url: url)
         case let .shell(commands):
             CodeCard(code: commands, lang: "shell")
         case let .table(header, aligns, rows):
-            tableView(header: header, aligns: aligns, rows: rows)
+            tableView(header: header, aligns: aligns, rows: rows, store: store)
         case .rule:
             Rectangle()
                 .fill(color.opacity(0.18))
@@ -4908,12 +5449,18 @@ struct MarkdownBlockView: View {
     /// table gets narrow columns, like the desktop apps). Rendered
     /// plain-text with its pipes before 2026-10-20.
     private func tableView(
-        header: [String], aligns: [TextAlignment], rows: [[String]]
+        header: [String], aligns: [TextAlignment], rows: [[String]], store: Bool
     ) -> some View {
         let columns = max(header.count, rows.map(\.count).max() ?? 0)
         func cell(_ text: String, _ column: Int, header: Bool) -> some View {
             let align = column < aligns.count ? aligns[column] : .leading
-            return Text(Self.inline(text, onAccent: accent))
+            // Memoized like paragraphs; spacing -1 is a sentinel no prose
+            // key uses (cells are plain inline, no selection paragraph style).
+            let attr = ChatRenderCache.styled(
+                text, size: 14, weight: header ? .semibold : .regular,
+                spacing: -1, accent: accent, store: store
+            ) { Self.inline(text, onAccent: accent) }
+            return Text(attr)
                 .font(.system(size: 14, weight: header ? .semibold : .regular))
                 .foregroundStyle(color)
                 .tint(accent ? color : Theme.link)
@@ -4968,9 +5515,12 @@ struct MarkdownBlockView: View {
     /// 16pt, measured) — the paragraph visibly collapsed on click. SwiftUI
     /// ignores the paragraph style (also measured), so neither doubles.
     private func styled(
-        _ body: String, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat = 0
+        _ body: String, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat = 0,
+        store: Bool = true
     ) -> some View {
-        let attr = ChatRenderCache.styled(body, size: size, weight: weight, spacing: spacing, accent: accent) {
+        let attr = ChatRenderCache.styled(
+            body, size: size, weight: weight, spacing: spacing, accent: accent, store: store
+        ) {
             Self.selectionStable(
                 Self.inline(body, onAccent: accent), size: size, weight: weight, spacing: spacing
             )
@@ -5142,14 +5692,9 @@ struct MarkdownBlockView: View {
             if trimmed.isEmpty { flush(); continue }
             let leading = rawLine.prefix { $0 == " " }.count
             let indent = min(leading / 2, 4)
-            // A line that is exactly one URL becomes a clickable card.
+            // A bare-URL line stays prose: URL promotion makes it an
+            // inline link (a 44pt preview card per link was clutter).
             if trimmed.range(
-                of: #"^https?://\S+$"#, options: .regularExpression
-            ) != nil, let url = URL(string: trimmed) {
-                flush()
-                openItem = nil
-                parts.append(.linkCard(url))
-            } else if trimmed.range(
                 of: #"^([-*_])( ?\1){2,}$"#, options: .regularExpression
             ) != nil {
                 // `---` is a rule, not a paragraph of dashes.
@@ -5209,51 +5754,6 @@ struct MarkdownBlockView: View {
         return parts
     }
 }
-
-/// A standalone URL rendered as a clickable preview chip — favicon-less
-/// but instantly recognizable: domain up top, full address under it.
-private struct LinkCard: View {
-    let url: URL
-
-    @State private var hovered = false
-
-    var body: some View {
-        Button {
-            NSWorkspace.shared.open(url)
-        } label: {
-            HStack(spacing: 10) {
-                LucideIcon("globe", size: 15)
-                    .foregroundStyle(Theme.link)
-                    .frame(width: 28, height: 28)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(Theme.rowHovered))
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(url.host() ?? url.absoluteString)
-                        .font(Theme.Fonts.title)
-                        .foregroundStyle(Theme.text)
-                    Text(url.absoluteString)
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                Spacer(minLength: 4)
-                LucideIcon("arrow-up-right", size: 12)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .padding(8)
-            .frame(maxWidth: 420, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                    .fill(hovered ? Theme.rowHovered : Theme.panelFill)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
-        .help(url.absoluteString)
-    }
-}
-
 
 // MARK: - Headless self-test (HOUSTON_CHAT_SELFTEST=1)
 
@@ -5327,7 +5827,8 @@ enum ChatRenderSelfTest {
             [.bullet(indent: 0, text: "a"), .bullet(indent: 1, text: "b")])
         expect("flush-left line after a list is a paragraph",
             MarkdownBlockView.parse("- a\nplain"), [.bullet(indent: 0, text: "a"), .paragraph("plain")])
-        expect("bare url line is a card", MarkdownBlockView.parse("https://x.y/z").count, 1)
+        expect("bare url line is a paragraph", MarkdownBlockView.parse("https://x.y/z"),
+               [.paragraph("https://x.y/z")])
 
         // Inline URL promotion.
         let promoted = MarkdownBlockView.promotingURLs("see https://a.b/c. and `https://d.e` ok")
@@ -5660,31 +6161,64 @@ enum ComposerPaste {
 /// by content. A message's markdown used to be re-parsed (regex URL
 /// promotion + AttributedString markdown) on every body pass and on
 /// every reopen; now a reopened chat reuses what it built last time.
-/// Bounded: dropped wholesale past the cap (streaming flushes add an
-/// entry per flush).
+/// Bounded by two generations: past the cap the current one becomes the
+/// previous and a hit there is promoted back, so an overflow evicts only
+/// what went unused for a whole generation (the old wholesale clear
+/// dropped the finished transcript's parse along with the junk).
+/// Streaming text that is still growing is never stored (`store: false`):
+/// it differs every flush, so storing it only polluted the cache.
 @MainActor
 enum ChatRenderCache {
-    private static var partsByText: [String: [MarkdownBlockView.Part]] = [:]
-    private static var styledByKey: [String: AttributedString] = [:]
-    private static let cap = 4000
+    private struct StyleKey: Hashable {
+        let text: String
+        let size: CGFloat
+        let semibold: Bool
+        let spacing: CGFloat
+        let accent: Bool
+    }
 
-    static func parts(_ text: String) -> [MarkdownBlockView.Part] {
-        if let hit = partsByText[text] { return hit }
+    private struct Generations<Key: Hashable, Value> {
+        var current: [Key: Value] = [:]
+        var previous: [Key: Value] = [:]
+        let cap: Int
+
+        mutating func get(_ key: Key) -> Value? {
+            if let hit = current[key] { return hit }
+            guard let hit = previous[key] else { return nil }
+            set(key, hit)
+            return hit
+        }
+
+        mutating func set(_ key: Key, _ value: Value) {
+            if current.count >= cap {
+                previous = current
+                current = [:]
+            }
+            current[key] = value
+        }
+    }
+
+    private static var partsByText = Generations<String, [MarkdownBlockView.Part]>(cap: 2000)
+    private static var styledByKey = Generations<StyleKey, AttributedString>(cap: 2000)
+
+    static func parts(_ text: String, store: Bool = true) -> [MarkdownBlockView.Part] {
+        if let hit = partsByText.get(text) { return hit }
         let parsed = MarkdownBlockView.parse(text)
-        if partsByText.count >= cap { partsByText.removeAll(keepingCapacity: true) }
-        partsByText[text] = parsed
+        if store { partsByText.set(text, parsed) }
         return parsed
     }
 
     static func styled(
         _ text: String, size: CGFloat, weight: Font.Weight, spacing: CGFloat, accent: Bool,
-        make: () -> AttributedString
+        store: Bool = true, make: () -> AttributedString
     ) -> AttributedString {
-        let key = "\(size)|\(weight == .semibold ? 1 : 0)|\(spacing)|\(accent ? 1 : 0)|" + text
-        if let hit = styledByKey[key] { return hit }
+        let key = StyleKey(
+            text: text, size: size, semibold: weight == .semibold,
+            spacing: spacing, accent: accent
+        )
+        if let hit = styledByKey.get(key) { return hit }
         let made = make()
-        if styledByKey.count >= cap { styledByKey.removeAll(keepingCapacity: true) }
-        styledByKey[key] = made
+        if store { styledByKey.set(key, made) }
         return made
     }
 }
