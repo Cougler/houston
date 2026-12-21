@@ -2,11 +2,14 @@ import HoustonChatEngine
 import AppKit
 import SwiftUI
 
-/// Design tokens. Retheme 2026-09-22: values follow shadcn's zinc design
-/// system (surfaces/borders/muted text on the Tailwind zinc scale, light =
-/// white-on-zinc, dark = zinc-950), with Houston's brand violet surviving as
-/// the accent (`buttonActive*`, `ctaFill`, `link`). Every token is a
-/// dynamic color, so switching the app appearance restyles everything live.
+/// Design tokens. Retheme 2026-12-21: values follow the Super DS paradigm
+/// (`~/Apps/Super DS/paradigm.md`): neutral-first colour roles, four
+/// control heights, the 5 / 7 / 10 / 16 radius ladder, five elevations and
+/// 14pt default type. The paradigm's own names (`Theme.card`, `.popover`,
+/// `.muted`, `.hoverBg`, `Theme.Radius`, `Theme.Control`, `.elevation(_:)`)
+/// are the ones to reach for; the older Houston names below alias them.
+/// Every token is a dynamic color, so switching the app appearance
+/// restyles everything live.
 /// The app's accent (gear ▸ Accent Color…): the chat bubble color, and
 /// the fill of every primary button. Dynamic-color providers run off the
 /// main actor, so the current values live behind a lock; `ChatStyleStore`
@@ -34,267 +37,342 @@ public final class AccentBox: @unchecked Sendable {
         return (fill, text)
     }
 
-    public var fillColor: NSColor { NSColor(hex: values.fill ?? Self.defaultFill) }
-    public var textColor: NSColor { values.text.map { NSColor(hex: $0) } ?? .white }
-    /// The accent as text or a stroke on the chrome. The default blue is
-    /// lifted on dark, where it reads too dim as small text.
+    /// Whether the user picked an accent. Without one the accent tokens
+    /// fall back to the paradigm's neutral `primary`.
+    public var isCustom: Bool { values.fill != nil }
+
+    public func fillColor(dark: Bool) -> NSColor {
+        NSColor(hex: values.fill ?? (dark ? 0xE9E7E1 : 0x171717))
+    }
+    public func textColor(dark: Bool) -> NSColor {
+        if let text = values.text { return NSColor(hex: text) }
+        // A picked fill with no picked text keeps white, as it always has.
+        if values.fill != nil { return .white }
+        return NSColor(hex: dark ? 0x1E1E1C : 0xFAFAFA)
+    }
+    /// The accent as text or a stroke on the chrome: the picked color, or
+    /// `foreground`.
     public func strokeColor(dark: Bool) -> NSColor {
-        if let fill = values.fill { return NSColor(hex: fill) }
-        return NSColor(hex: dark ? 0x60A5FA : Self.defaultFill)
+        NSColor(hex: values.fill ?? (dark ? 0xF3F2ED : 0x0A0A0A))
     }
 }
 
 public enum Theme {
 
-    // MARK: - Surfaces (shadcn: background / card / muted)
+    // MARK: - Paradigm colour roles (Super DS §2)
 
-    /// Window / detail background — shadcn `background`.
-    public static let background = Color(light: 0xFFFFFF, dark: 0x1A1A1D)
-    /// The sidebar panel (and the chat composer, which matches it) —
-    /// shadcn's sidebar surface: zinc-50 on light, zinc-900 on dark, so
-    /// the column reads as its own surface either way.
-    public static let sidebarFill = Color(light: 0xFAFAFA, dark: 0x212125)
+    /// Page, dialogs, panels.
+    public static let background = Color(light: 0xFFFFFF, dark: 0x1E1E1C)
+    /// Primary text.
+    public static let foreground = Color(light: 0x0A0A0A, dark: 0xF3F2ED)
+    /// In-flow surfaces.
+    public static let card = Color(light: 0xFFFFFF, dark: 0x242422)
+    /// Floating surfaces: menus, flyouts, toasts.
+    public static let popover = Color(light: 0xFFFFFF, dark: 0x2B2B29)
+    /// Solid buttons and every "on" state.
+    public static let primary = Color(light: 0x171717, dark: 0xE9E7E1)
+    public static let primaryForeground = Color(light: 0xFAFAFA, dark: 0x1E1E1C)
+    /// Secondary buttons, badges.
+    public static let secondary = Color(light: 0xF5F5F5, dark: 0x2B2B29)
+    /// Tracks, inset areas, tiles, code.
+    public static let muted = Color(light: 0xF5F5F5, dark: 0x2B2B29)
+    /// Secondary text on the page.
+    public static let mutedForeground = Color(light: 0x737373, dark: 0xA5A39B)
+    /// Highlighted list item, current nav, pressed.
+    public static let accent = Color(light: 0xF5F5F5, dark: 0x3B3B38)
+    /// Destructive text and glyphs, invalid borders.
+    public static let destructive = Color(light: 0xE7000B, dark: 0xFF6467)
+    /// The fill behind white text (dark is deepened to pass 4.5:1).
+    public static let destructiveSolid = Color(light: 0xE7000B, dark: 0x933F3F)
+    /// Surface edges, dividers.
+    public static let border = Color(
+        light: NSColor(hex: 0xE5E5E5), dark: NSColor.white.withAlphaComponent(0.10)
+    )
+    /// Field edges.
+    public static let input = Color(
+        light: NSColor(hex: 0xE5E5E5), dark: NSColor.white.withAlphaComponent(0.15)
+    )
+    /// Focus ring, info, AI activity, featured. The one colour in the UI.
+    public static let brand = Color(light: 0x5B5BD6, dark: 0x8E8EF5)
+    public static let ring = brand
+    /// App shell / sidebar background.
+    public static let sidebar = Color(light: 0xFAFAFA, dark: 0x191918)
+
+    // Derived roles.
+
+    /// Inside inputs, checkboxes, outline controls.
+    public static let fieldBg = Color(
+        light: NSColor.clear, dark: NSColor.white.withAlphaComponent(0.045)
+    )
+    /// Outline buttons, the selected tab or segment.
+    public static let raisedBg = Color(
+        light: NSColor.white, dark: NSColor.white.withAlphaComponent(0.045)
+    )
+    public static let raisedBorder = input
+    /// Hover on ghost / outline controls and rows.
+    public static let hoverBg = Color(
+        light: NSColor(hex: 0xF5F5F5), dark: NSColor(hex: 0x4A4A46).withAlphaComponent(0.5)
+    )
+    /// Modal scrim.
+    public static let overlay = Color(
+        light: NSColor.black.withAlphaComponent(0.5), dark: NSColor.black.withAlphaComponent(0.7)
+    )
+    /// Checkbox / radio / switch edge, and the switch's off track (3:1).
+    public static let controlBorder = Color(
+        light: NSColor(hex: 0x0A0A0A).withAlphaComponent(0.45),
+        dark: NSColor(hex: 0xF3F2ED).withAlphaComponent(0.45)
+    )
+    /// Field edge under the pointer.
+    public static let fieldBorderHover = Color(
+        light: NSColor(hex: 0x0A0A0A).withAlphaComponent(0.3),
+        dark: NSColor(hex: 0xF3F2ED).withAlphaComponent(0.3)
+    )
+    /// Secondary text ON a `muted` surface (`mutedForeground` fails there).
+    public static let subtleForeground = Color(
+        light: NSColor(hex: 0x0A0A0A).withAlphaComponent(0.7),
+        dark: NSColor(hex: 0xF3F2ED).withAlphaComponent(0.7)
+    )
+    /// Unfilled slider / progress.
+    public static let track = Color(
+        light: NSColor(hex: 0x171717).withAlphaComponent(0.2),
+        dark: NSColor(hex: 0xE9E7E1).withAlphaComponent(0.2)
+    )
+    /// Status colours: icons, dots, trends. Not body text.
+    public static let success = Color(light: 0x00A63E, dark: 0x00BC7D)
+    public static let warning = Color(light: 0xF54900, dark: 0xFDC700)
+
+    // MARK: - Surfaces (Houston names over the roles)
+
+    /// The sidebar panel.
+    public static let sidebarFill = sidebar
     /// The titlebar plate over the sidebar's top-left (traffic lights,
-    /// collapse, settings): one step off `sidebarFill`, darker in light
-    /// and lighter in dark, so the notch reads as part of the sidebar
-    /// whatever the content surface is showing.
-    public static let notchFill = Color(light: 0xEEEEF0, dark: 0x2A2A2F)
-    /// The sidebar's top tiles — shadcn `muted` (zinc-100 / zinc-800);
-    /// active lifts a step (white / zinc-700).
-    public static let tileFill = Color(light: 0xF4F4F5, dark: 0x2D2D32)
-    public static let tileActive = Color(light: 0xFFFFFF, dark: 0x3A3A40)
-    /// The empty state's sky AND the chat page (2026-09-21, one content
-    /// surface) — the plain background, so content reads a step apart
-    /// from the zinc side panels in both modes.
-    public static let emptyStateBackground = Color(light: 0xFFFFFF, dark: 0x1A1A1D)
-    /// Text sitting directly on the sky (empty state, onboarding chrome) —
-    /// tracks the appearance along with it.
-    public static let skyText = Color(light: 0x09090B, dark: 0xE8E8EA)
-    public static let skyTextSecondary = Color(light: 0x71717A, dark: 0xA1A1AA)
-    /// Floating cards (skills panel, rail flyouts) — shadcn `card` /
-    /// `popover`: white on light, zinc-900 on dark (a card on zinc-950
-    /// needs the step plus the border to separate).
-    public static let panelFill = Color(light: 0xFFFFFF, dark: 0x212125)
-    /// Floating menu/dropdown cards (tasks flyout, bar dropdowns, the
-    /// servers/rail flyouts, hover pills) — a step lighter than
-    /// panelFill in the dark theme so the card separates from the page.
-    public static let menuFill = Color(light: 0xFFFFFF, dark: 0x2A2A2F)
-    /// The git panel / sheet surface: zinc-50 in light, the deep
-    /// background in dark.
-    public static let gitPanelFill = Color(light: 0xFAFAFA, dark: 0x1A1A1D)
-    /// The viewer-code row attached under the live-link field: barely off
-    /// the drawer background so the row reads as recessed, not as a
-    /// second field.
-    /// The chat input card: a step above the page, in both modes (the
-    /// page is the background; the card is one lift off it).
-    public static let inputFill = Color(light: 0xF4F4F5, dark: 0x2B2B30)
-    public static let inputBorder = Color(light: 0xE4E4E7, dark: 0x3A3A40)
-    public static let attachedWellFill = Color(light: 0xF4F4F5, dark: 0x212125)
-    /// The faded helmet on the empty state — a whisper, not a shape.
-    public static let watermark = Color(light: 0xF4F4F5, dark: 0x2D2D32)
+    /// collapse, settings): one step off `sidebarFill`.
+    public static let notchFill = muted
+    /// The sidebar's top tiles: `muted`; active lifts a step.
+    public static let tileFill = muted
+    public static let tileActive = Color(light: 0xFFFFFF, dark: 0x3B3B38)
+    /// The empty state's sky AND the chat page: the plain background.
+    public static let emptyStateBackground = background
+    /// Text sitting directly on the sky (empty state, onboarding chrome).
+    public static let skyText = foreground
+    public static let skyTextSecondary = mutedForeground
+    /// In-flow cards: `card`.
+    public static let panelFill = card
+    /// Floating menu / dropdown cards: `popover`.
+    public static let menuFill = popover
+    /// The git panel / sheet surface.
+    public static let gitPanelFill = Color(light: 0xFAFAFA, dark: 0x1E1E1C)
+    /// The chat input card: the field box. Opaque (the transcript scrolls
+    /// under it), so dark is `fieldBg` resolved over the page.
+    public static let inputFill = Color(light: 0xFFFFFF, dark: 0x282826)
+    public static let inputBorder = input
+    /// A quiet inset well inside a card or panel: `muted`, as a wash in
+    /// dark so it still reads on a `popover` surface.
+    public static let attachedWellFill = Color(
+        light: NSColor(hex: 0xF5F5F5), dark: NSColor.white.withAlphaComponent(0.06)
+    )
+    /// The faded helmet on the empty state.
+    public static let watermark = muted
 
-    // MARK: - Text (shadcn: foreground / muted-foreground)
+    // MARK: - Text
 
-    public static let text = Color(light: 0x09090B, dark: 0xE8E8EA)
-    /// Server row subtitle — shadcn `muted-foreground`.
-    public static let textSecondary = Color(light: 0x71717A, dark: 0xA1A1AA)
-    /// Section headings — same muted-foreground; hierarchy comes from
-    /// weight and kerning, not another gray.
-    public static let heading = Color(light: 0x71717A, dark: 0xA1A1AA)
+    public static let text = foreground
+    public static let textSecondary = mutedForeground
+    /// Section headings: muted; hierarchy comes from weight and tracking.
+    public static let heading = mutedForeground
     /// Path line under the header title.
-    public static let textPath = Color(light: 0x71717A, dark: 0xA1A1AA)
+    public static let textPath = mutedForeground
 
-    // MARK: - Borders (shadcn `border`: zinc-200 / zinc-800)
+    // MARK: - Borders
 
     /// Sidebar → detail split line.
-    public static let borderSidebar = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x333338))
+    public static let borderSidebar = border
     /// Header underline.
-    public static let borderHeader = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x333338))
+    public static let borderHeader = border
     /// Sidebar footer top line.
-    public static let borderFooter = Color(light: NSColor(hex: 0xE4E4E7), dark: NSColor(hex: 0x333338))
+    public static let borderFooter = border
     /// Solar-system orbit rings on the empty state.
     public static let orbitRing = Color(
         light: .black.withAlphaComponent(0.08),
-        dark: NSColor(hex: 0x333338).withAlphaComponent(0.6)
+        dark: NSColor.white.withAlphaComponent(0.08)
     )
 
     // MARK: - Controls
 
-    /// Secondary button fill — shadcn `secondary` (zinc-100 / zinc-800).
-    public static let buttonFill = Color(light: 0xF4F4F5, dark: 0x2D2D32)
-    /// Header button while its menu/panel is open: the accent, washed.
+    /// Secondary button fill.
+    public static let buttonFill = secondary
+    /// A header button while its menu / panel is open. It holds the hover
+    /// look (`accent`); a picked accent color washes it instead.
     public static let buttonActiveFill = Color(nsColor: NSColor(name: nil) { appearance in
-        let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+        let dark = appearance.isDark
+        guard AccentBox.shared.isCustom else {
+            return NSColor(hex: dark ? 0x3B3B38 : 0xF5F5F5)
+        }
         return AccentBox.shared.strokeColor(dark: dark)
             .withAlphaComponent(dark ? 0.18 : 0.12)
     })
     public static let buttonActiveStroke = Color(nsColor: NSColor(name: nil) { appearance in
-        AccentBox.shared.strokeColor(
-            dark: appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        )
+        AccentBox.shared.strokeColor(dark: appearance.isDark)
     })
-    /// Input/control border — shadcn `input` (zinc-200 / zinc-700).
-    public static let buttonStroke = Color(light: 0xE4E4E7, dark: 0x3F3F46)
-    /// Close button glyph — shadcn `destructive` red, both appearances.
-    public static let closeRed = Color(hex: 0xEF4444)
+    /// Input / control border.
+    public static let buttonStroke = input
+    /// Destructive glyphs.
+    public static let closeRed = destructive
 
-    /// Selected / hovered sidebar row pills.
+    /// The current / selected sidebar row: `accent`, as a wash so it holds
+    /// on the frosted chrome.
     public static let rowSelected = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark
-            ? NSColor.white.withAlphaComponent(0.08)
+            ? NSColor.white.withAlphaComponent(0.12)
             : NSColor.black.withAlphaComponent(0.05)
     })
-    /// THE hover fill, app-wide — NEUTRAL now (shadcn convention: hover
-    /// is a whisper of ink, color is reserved for meaning). Every control
-    /// that tints under the pointer uses this wash (or `controlHovered`
-    /// when it sits on an already-washed surface).
+    /// THE hover fill, app-wide: `hoverBg` as a neutral wash (it sits on
+    /// frosted and tinted surfaces as often as on the page).
     public static let rowHovered = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark
             ? NSColor.white.withAlphaComponent(0.07)
-            : NSColor.black.withAlphaComponent(0.05)
+            : NSColor.black.withAlphaComponent(0.04)
     })
-    /// A small inline control (icon/pill button) under the pointer while
-    /// its ROW is also washed — the same ink, stepped up so it still reads
-    /// on top of `rowHovered`.
+    /// A small inline control under the pointer while its ROW is also
+    /// washed: the same ink, stepped up so it still reads on `rowHovered`.
     public static let controlHovered = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark
             ? NSColor.white.withAlphaComponent(0.13)
-            : NSColor.black.withAlphaComponent(0.10)
+            : NSColor.black.withAlphaComponent(0.09)
     })
-    /// Resting chip behind always-chromed icon buttons (the sheet header's
-    /// close circle, the tracked panel's menu chips) — neutral, NOT the
-    /// hover wash; the wash layers on top under the pointer.
+    /// Resting chip behind always-chromed icon buttons: `secondary` as a
+    /// wash; the hover wash layers on top under the pointer.
     public static let controlChip = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark
-            ? NSColor.white.withAlphaComponent(0.16)
-            : NSColor.black.withAlphaComponent(0.11)
+            ? NSColor.white.withAlphaComponent(0.10)
+            : NSColor.black.withAlphaComponent(0.05)
     })
 
-    /// Status dots — saturated enough to hold on both surfaces. The active
-    /// green darkens in light mode: #00DD21 on white sat under 2:1 contrast,
-    /// invisible to low-vision users; #15803D clears 3:1 (WCAG for non-text
-    /// UI) while the dark surface keeps the bright signal color.
-    public static let dotActive = Color(light: 0x15803D, dark: 0x22C55E)
-    /// The sidebar status dot's idle state — a quiet gray, non-signal.
-    public static let dotIdle = Color(light: 0xA1A1AA, dark: 0x52525B)
-    /// A branch's glyph: uncommitted changes (orange) or clean (green).
-    public static let branchDirty = Color(light: 0xF79009, dark: 0xF79009)
-    public static let branchClean = Color(light: 0x17B26A, dark: 0x17B26A)
-    /// The selected segment of a switch (Chat | Terminal): white on the
-    /// light track, a clearly lighter wash on the dark one.
-    public static let segmentActive = Color(
-        light: NSColor.white,
-        dark: NSColor.white.withAlphaComponent(0.14)
-    )
-    /// The workspace panel's left rule: 5% ink.
-    public static let moduleRail = Color(
-        light: NSColor.black.withAlphaComponent(0.05),
-        dark: NSColor.white.withAlphaComponent(0.05)
-    )
-    /// The chat view's user bubble — blue (white text clears 4.5:1 in
-    /// both modes — don't lighten without rechecking).
-    public static let chatUserFill = Color(light: 0x2563EB, dark: 0x2563EB)
-    /// The user's chat bubble (2026-12-17): a quiet neutral wash, white
-    /// 10% on dark, black 5% on light, carrying body text.
-    public static let chatUserBubble = Color(nsColor: NSColor(name: nil) { _ in
-        NSColor(red: 0x2F / 255, green: 0x61 / 255, blue: 0xDB / 255, alpha: 0.12)
-    })
+    /// Status dots.
+    public static let dotActive = success
+    /// The sidebar status dot's idle state: a quiet gray, non-signal.
+    public static let dotIdle = Color(light: 0xA1A1A1, dark: 0x5A5A55)
+    /// A branch's glyph: uncommitted changes or clean.
+    public static let branchDirty = warning
+    public static let branchClean = success
+    /// The selected segment of a track (Chat | Terminal): raised.
+    public static let segmentActive = raisedBg
+    /// The workspace panel's left rule.
+    public static let moduleRail = border
+    /// The default accent fill: `primary`. The color panel shows it as
+    /// the starting point.
+    public static let chatUserFill = primary
+    /// The user's chat bubble: `muted`.
+    public static let chatUserBubble = muted
     /// Chips and inline code ON the user bubble: one step past it.
     public static let onUserBubbleFill = Color(nsColor: NSColor(name: nil) { appearance in
         appearance.isDark
             ? NSColor.white.withAlphaComponent(0.10)
             : NSColor.black.withAlphaComponent(0.06)
     })
-    /// Assistant chat prose. Dark mode steps down from full foreground —
-    /// full-brightness paragraphs glare at 16pt reading size; zinc-300
-    /// still clears 10:1 on the chat background.
-    public static let chatProse = Color(light: 0x09090B, dark: 0xCFCFD4)
-    /// Deepened in light mode: its only text use (diff hunk headers) sat at
-    /// 3.1:1 with the fixed #3B82F6.
-    public static let dotServer = Color(light: 0x1D4ED8, dark: 0x3B82F6)
-    public static let dotShell = Color(hex: 0xA1A1AA)
-    /// Degraded / warning status. The classic amber #D97706 read 2.7:1 on
-    /// the light chrome; the light value deepens to clear 3:1 (non-text)
-    /// and 4.5:1 when it colors small text.
-    public static let dotDegraded = Color(light: 0xB45309, dark: 0xD97706)
+    /// Assistant chat prose. Dark steps down from full foreground:
+    /// full-brightness paragraphs glare at reading size.
+    public static let chatProse = Color(light: 0x0A0A0A, dark: 0xE2E0D9)
+    /// Info: `brand`.
+    public static let dotServer = brand
+    public static let dotShell = Color(hex: 0xA1A1A1)
+    /// Degraded / warning status.
+    public static let dotDegraded = warning
 
-    /// Inline text links — the brand violet (2026-09-28, was a muted rose),
-    /// the chrome being neutral zinc. Light clears 4.5:1 on white; dark is
-    /// lifted to clear it on zinc-950.
-    public static let link = Color(light: 0x5B3FE0, dark: 0xA99BFF)
-    /// The switch's off-state track (zinc-200 / zinc-800); the knob is
-    /// white in both states.
-    public static let switchTrack = Color(light: 0xE4E4E7, dark: 0x2D2D32)
-    /// On-state track — green, per the server-card design (toggles read
-    /// as "live"), deep enough that the white knob holds.
-    public static let switchTrackOn = Color(hex: 0x16A34A)
-    /// The server page's card hover — a whisper of ink, not the blue wash:
-    /// 5% white on dark, 5% black on light.
-    public static let cardHovered = Color(nsColor: NSColor(name: nil) { appearance in
-        appearance.isDark
-            ? NSColor.white.withAlphaComponent(0.05)
-            : NSColor.black.withAlphaComponent(0.05)
+    /// Brand-coloured marks (info, AI activity). Links in running text
+    /// are underlined in the text colour, not tinted; see `LinkButton`.
+    public static let link = brand
+    /// The switch's off track; the knob is white.
+    public static let switchTrack = controlBorder
+    /// On = a solid `primary` track.
+    public static let switchTrackOn = primary
+    /// A clickable card under the pointer.
+    public static let cardHovered = hoverBg
+    /// The composer's send button and the accent's other fills: the
+    /// picked accent color, else `primary`.
+    public static let ctaFill = Color(nsColor: NSColor(name: nil) { appearance in
+        AccentBox.shared.fillColor(dark: appearance.isDark)
     })
-    /// Filled CTA buttons carrying white text (the composer's send button,
-    /// onboarding's Continue). The brand violet, deep enough that white
-    /// clears 4.5:1 in both modes: `link`'s dark value (#A99BFF) is tuned
-    /// for text *on* the chrome and is far too light under white text.
-    public static let ctaFill = Color(nsColor: NSColor(name: nil) { _ in
-        AccentBox.shared.fillColor
+    /// Primary buttons.
+    public static let primaryFill = primary
+    public static let primaryText = primaryForeground
+    /// Text and glyphs ON `ctaFill`.
+    public static let ctaText = Color(nsColor: NSColor(name: nil) { appearance in
+        AccentBox.shared.textColor(dark: appearance.isDark)
     })
-    /// Primary buttons (everything but the composer's send): white on
-    /// dark, zinc-900 on light, shadcn's primary. Text is the inverse.
-    public static let primaryFill = Color(light: 0x18181B, dark: 0xFFFFFF)
-    public static let primaryText = Color(light: 0xFAFAFA, dark: 0x09090B)
-    /// Text and glyphs ON `ctaFill` (the accent's text color).
-    public static let ctaText = Color(nsColor: NSColor(name: nil) { _ in
-        AccentBox.shared.textColor
-    })
-    /// Red *text* (deleted-line counts, destructive commands). `closeRed`
-    /// stays for glyphs and fills, but as small text it read 2.4:1 on the
-    /// light chrome.
-    public static let textDanger = Color(light: 0xB91C1C, dark: 0xF87171)
-    /// Green *text* (added-line counts, diff additions). The raw #16A34A
-    /// sat at 2.8:1 on the light chrome; green-400 carries the dark side.
-    public static let textPositive = Color(light: 0x166534, dark: 0x4ADE80)
-    /// Amber *text* ("not pushed"). Text-grade amber has to go brown —
-    /// #D97706 can't reach 4.5:1 on the light chrome at any small size.
-    public static let textWarning = Color(light: 0x92400E, dark: 0xFBBF24)
+    /// Red *text*: `destructive` clears 4.5:1 on both pages.
+    public static let textDanger = destructive
+    /// Green *text* (added-line counts, diff additions). `success` is an
+    /// icon colour (3.2:1 on white), so small text keeps a deeper green.
+    public static let textPositive = Color(light: 0x166534, dark: 0x00BC7D)
+    /// Amber *text* ("not pushed"). `warning` is an icon colour; text-grade
+    /// amber has to go brown on the light page.
+    public static let textWarning = Color(light: 0x92400E, dark: 0xFDC700)
 
     // MARK: - Metrics
 
     /// Default sidebar width (user-draggable around it).
-    public static let sidebarWidth: CGFloat = 239
-    /// Horizontal inset of a row pill from the sidebar edges. The design's
-    /// 220pt-in-239pt pill (inset 9) read too padded in use; tightened to 5,
-    /// then 3 in the 2026-08 density pass.
-    public static let rowInset: CGFloat = 3
+    public static let sidebarWidth: CGFloat = 240
+    /// Horizontal inset of a row pill from the sidebar edges.
+    public static let rowInset: CGFloat = 4
+
+    /// The four control heights. Every interactive control snaps to one;
+    /// `md` is the default.
+    public enum Control {
+        public static let xs: CGFloat = 24
+        public static let sm: CGFloat = 32
+        public static let md: CGFloat = 36
+        public static let lg: CGFloat = 40
+    }
 
     // MARK: - Shape
 
-    /// The three corner radii, app-wide. Every rounded rect picks one of
-    /// these (or `Capsule`) — no ad-hoc radii, so nothing reads as coming
-    /// from a different app.
-    /// Small controls: chips, icon buttons, hover washes, menu rows.
-    public static let radiusControl: CGFloat = 6
-    /// Content surfaces: fields, wells, grouped tints, bubbles.
-    public static let radiusSurface: CGFloat = 10
-    /// Floating layers: flyouts, popovers, the composer, full sheets.
-    public static let radiusFloat: CGFloat = 12
+    /// The radius ladder. Radius follows size and role, and nested radii
+    /// are concentric: inner = outer − the gap between them.
+    public enum Radius {
+        /// Things at 24pt or inside another control: xs buttons, kbd,
+        /// inline code, corner close buttons, small tiles.
+        public static let sm: CGFloat = 5
+        /// Standard controls (32–40pt): buttons, inputs, toggles,
+        /// segments, nav and list rows.
+        public static let md: CGFloat = 7
+        /// Small surfaces and tracks: popover, menu, toast, alert, small
+        /// card, settings group, segmented track, code block, tool call.
+        public static let lg: CGFloat = 10
+        /// Large surfaces: card, dialog, panel, composer.
+        public static let xl: CGFloat = 16
+        /// A row inside a floating list: `lg` − its 4pt padding.
+        public static let item: CGFloat = 6
+        /// Checkbox.
+        public static let checkbox: CGFloat = 4
+    }
 
-    /// The one shadow, reserved for layers that genuinely float above the
-    /// canvas (flyouts, popovers). In-flow content never casts one — space
-    /// and tint do the separating.
-    /// shadcn-grade: soft and close, not a glow.
-    public static let floatShadowColor = SwiftUI.Color.black.opacity(0.10)
-    public static let floatShadowRadius: CGFloat = 14
+    /// Controls and rows: `Radius.md`.
+    public static let radiusControl: CGFloat = Radius.md
+    /// Small surfaces, wells, tracks: `Radius.lg`.
+    public static let radiusSurface: CGFloat = Radius.lg
+    /// Floating layers (flyouts, popovers, menus): `Radius.lg`. Large
+    /// surfaces (dialogs, cards, the composer) take `Radius.xl`.
+    public static let radiusFloat: CGFloat = Radius.lg
+
+    /// Elevation tells you the layer: fields `xs`, in-flow cards `sm`,
+    /// floating layers `md`, toasts `lg`, modals `xl`. Apply with
+    /// `.elevation(_:)` on the surface's background shape.
+    public enum Elevation: Sendable {
+        case xs, sm, md, lg, xl
+    }
+
+    /// One-layer stand-in for `Elevation.md`, for the call sites that
+    /// still take the three values apart. Prefer `.elevation(.md)`.
+    public static let floatShadowColor = SwiftUI.Color.black.opacity(0.14)
+    public static let floatShadowRadius: CGFloat = 4
     public static let floatShadowY: CGFloat = 4
 
     // MARK: - Spacing
 
-    /// The spacing scale. Related things sit `xs`/`s` apart, groups get
-    /// `l`/`xl`, and page margins use `xxl` — grouping by whitespace is
-    /// what lets the chrome drop its boxes.
+    /// The spacing scale (2 4 6 8 10 12 14 16 20 24 28 32 …). 8 is the
+    /// default between controls, 12 between sections' parts, 16 inside a
+    /// dialog's stack, 24 is card and dialog padding.
     public enum Space {
         public static let xxs: CGFloat = 4
         public static let xs: CGFloat = 8
@@ -307,41 +385,58 @@ public enum Theme {
 
     // MARK: - Type ramp
 
-    /// UI text sizes. Hierarchy comes from weight and spacing, not size
-    /// jumps; nothing readable dips below `metaSize`, and the only text
-    /// smaller than that is the uppercase kerned section label.
+    /// The type scale. 14 is the default for everything; bigger is for
+    /// titles only, smaller for metadata only. Weight: regular reads,
+    /// medium names or acts (buttons, labels, row titles), semibold
+    /// titles.
     public enum Fonts {
-        /// Panel / section titles.
-        public static let title = Font.system(size: 13, weight: .semibold)
-        /// Reading text: descriptions, list titles, transcript prose.
-        public static let body = Font.system(size: 12)
-        public static let bodyMedium = Font.system(size: 12, weight: .medium)
-        /// Secondary lines: subtitles, timestamps, counts.
-        public static let secondary = Font.system(size: 11)
-        public static let secondaryMedium = Font.system(size: 11, weight: .medium)
-        /// Dense metadata — the floor for anything that must be read.
-        public static let meta = Font.system(size: 10)
-        /// Uppercase section labels; pair with `.kerning(0.5)`.
-        public static let label = Font.system(size: 9, weight: .semibold)
-        /// Paths, tokens, code fragments.
-        public static let mono = Font.system(size: 12, design: .monospaced)
-        public static let monoSmall = Font.system(size: 11, design: .monospaced)
+        /// Page title (20, −0.02em).
+        public static let pageTitle = Font.system(size: 20, weight: .semibold)
+        /// Dialog and empty-state titles (18).
+        public static let dialogTitle = Font.system(size: 18, weight: .semibold)
+        /// Card, panel and settings titles (16).
+        public static let title = Font.system(size: 16, weight: .semibold)
+        /// THE default: body, buttons, inputs, menu items, list rows,
+        /// descriptions.
+        public static let body = Font.system(size: 14)
+        public static let bodyMedium = Font.system(size: 14, weight: .medium)
+        public static let bodySemibold = Font.system(size: 14, weight: .semibold)
+        /// AI secondary: reasoning, tool calls, sources.
+        public static let ai = Font.system(size: 13)
+        public static let aiMedium = Font.system(size: 13, weight: .medium)
+        /// Metadata: badges, chips, timestamps, counts, subtitles,
+        /// shortcuts, footers.
+        public static let secondary = Font.system(size: 12)
+        public static let secondaryMedium = Font.system(size: 12, weight: .medium)
+        /// Same step as `secondary`: the floor for anything read.
+        public static let meta = Font.system(size: 12)
+        /// Uppercase section labels; pair with `.kerning(labelKerning)`.
+        public static let label = Font.system(size: 11, weight: .semibold)
+        public static let labelKerning: CGFloat = 0.55
+        /// Count bubbles only.
+        public static let count = Font.system(size: 10, weight: .semibold)
+        /// Code blocks, paths, tokens.
+        public static let mono = Font.system(size: 13, design: .monospaced)
+        public static let monoSmall = Font.system(size: 12, design: .monospaced)
 
-        public static let metaSize: CGFloat = 10
+        public static let metaSize: CGFloat = 12
     }
 
     // MARK: - Motion
 
-    /// The one UI transition: quick settle for hover washes, state flips,
-    /// and reveals. Longer choreography (onboarding, artwork) keeps its
-    /// own timing.
-    public static let quick = Animation.easeOut(duration: 0.15)
+    /// The default transition: colour, border, shadow and state changes,
+    /// popover and dialog entrances. 150ms on the one ease curve.
+    public static let quick = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.15)
+    /// Exits.
+    public static let fast = Animation.timingCurve(0.4, 0, 1, 1, duration: 0.10)
+    /// Height and width changes, chevrons, progress.
+    public static let slow = Animation.timingCurve(0.2, 0, 0, 1, duration: 0.25)
+    /// Sheets, drawers, panels sliding from an edge.
+    public static let sheet = Animation.timingCurve(0.32, 0.72, 0, 1, duration: 0.25)
 
     // MARK: - Context bar
 
-    /// Context-bar colour by usage fraction. Currently unreferenced — the
-    /// replicated design has no context UI yet — kept with `ContextBar` for
-    /// when it returns.
+    /// Context-bar colour by usage fraction.
     ///
     /// **Takes a fraction (0–1), not a percentage.** `ActiveSession
     /// .contextPercent` already returns 0.0–1.0; multiplying by 100 here makes
@@ -351,9 +446,9 @@ public enum Theme {
         public static let dangerPct = 0.60
 
         public static func color(for fraction: Double) -> Color {
-            if fraction >= dangerPct { return .red }
-            if fraction >= warnPct { return .orange }
-            return Theme.dotActive
+            if fraction >= dangerPct { return Theme.destructive }
+            if fraction >= warnPct { return Theme.warning }
+            return Theme.success
         }
     }
 }

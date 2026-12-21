@@ -59,17 +59,17 @@ private struct MCPRow<Trailing: View>: View {
         HStack(spacing: 8) {
             Circle()
                 .fill(MCPModuleRows.dotColor(status))
-                .frame(width: 6, height: 6)
-            VStack(alignment: .leading, spacing: 1) {
+                .frame(width: 8, height: 8)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(MCPModuleRows.label(name))
-                    .font(.system(size: 14))
-                    .foregroundStyle(status == "disabled" ? Theme.textSecondary : Theme.text)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(status == "disabled" ? Theme.mutedForeground : Theme.foreground)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 if let detail {
                     Text(detail)
-                        .font(.system(size: 11))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(1)
                 }
             }
@@ -77,7 +77,8 @@ private struct MCPRow<Trailing: View>: View {
             trailing()
         }
         .padding(.horizontal, 8)
-        .frame(minHeight: 34)
+        .padding(.vertical, 4)
+        .frame(minHeight: Theme.Control.md)
         .help(name)
     }
 }
@@ -88,18 +89,17 @@ private struct MCPManageRow: View {
 
     var body: some View {
         Button(action: onManage) {
-            HStack(spacing: 7) {
-                LucideIcon("settings", size: 13)
+            HStack(spacing: 8) {
+                LucideIcon("settings", size: 16)
                 Text("Manage MCPs")
-                    .font(.system(size: 13))
+                    .font(Theme.Fonts.body)
                 Spacer(minLength: 0)
             }
-            .foregroundStyle(Theme.textSecondary)
+            .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
             .padding(.horizontal, 8)
-            .frame(height: 30)
+            .frame(height: Theme.Control.sm)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(hovered ? Theme.rowHovered : .clear)
+                ListRowWash(hovered: hovered)
             )
             .contentShape(Rectangle())
         }
@@ -162,8 +162,7 @@ private struct SessionMCPRows: View {
                             get: { server.status != "disabled" },
                             set: { session.setMCP(server.name, enabled: $0) }
                         ))
-                        .toggleStyle(.switch)
-                        .controlSize(.mini)
+                        .toggleStyle(SwitchStyle())
                         .labelsHidden()
                         .help(server.status == "disabled"
                             ? "Turn on for this project"
@@ -196,10 +195,10 @@ private struct SessionMCPRows: View {
 
     private func empty(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(Theme.textSecondary)
+            .font(Theme.Fonts.body)
+            .foregroundStyle(Theme.mutedForeground)
             .padding(.horizontal, 8)
-            .frame(height: 30)
+            .frame(height: Theme.Control.sm)
     }
 }
 
@@ -215,10 +214,10 @@ private struct ProjectMCPRows: View {
             let servers = status?.servers ?? []
             if servers.isEmpty {
                 Text(status?.checking != false ? "Checking…" : "No MCP servers")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
                     .padding(.horizontal, 8)
-                    .frame(height: 30)
+                    .frame(height: Theme.Control.sm)
             }
             ForEach(servers) { server in
                 let state = Self.status(server.state)

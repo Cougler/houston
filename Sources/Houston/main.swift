@@ -2,6 +2,16 @@ import HoustonChatUI
 import HoustonChatEngine
 import AppKit
 
+// Text is drawn antialiased WITHOUT macOS's font smoothing, the stem
+// darkening that fattens every glyph (most of all light text on a dark
+// page). It's what the Claude desktop app does (`-webkit-font-smoothing:
+// antialiased` on its root), and why its text reads crisp. CoreGraphics
+// reads this default from the app's own domain the first time it draws
+// text, so it has to be set before anything does. Measured 2026-12-21 on a
+// 15pt line: 15% less ink on a light page, 23% less on a dark one. The
+// terminal draws its own glyphs and is not affected.
+UserDefaults.standard.set(0, forKey: "AppleFontSmoothing")
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate
@@ -31,6 +41,10 @@ if ProcessInfo.processInfo.environment["HOUSTON_CHAT_SELFTEST"] == "1" {
 // booted iOS simulator it also connects a live screen.
 if ProcessInfo.processInfo.environment["HOUSTON_SIM_SELFTEST"] == "1" {
     exit(MainActor.assumeIsolated { SimulatorSelfTest.run() })
+}
+// Menu checks (see `MenuSelfTest`): shows two small windows briefly.
+if ProcessInfo.processInfo.environment["HOUSTON_MENU_SELFTEST"] == "1" {
+    exit(MainActor.assumeIsolated { MenuSelfTest.run() })
 }
 MainMenu.install(into: app)
 app.run()

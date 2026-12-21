@@ -75,7 +75,7 @@ struct HistoryPage: View {
             id: history.path + "|" + commit.hash, date: commit.date, project: history.path,
             kind: commit.isMerge ? "Merge" : "Commit",
             icon: commit.isMerge ? "git-merge" : "git-commit-horizontal",
-            tint: commit.isMerge ? Theme.link : Theme.textSecondary,
+            tint: commit.isMerge ? Theme.brand : Theme.mutedForeground,
             text: commit.subject, detail: commit.branch
         )
     }
@@ -85,7 +85,7 @@ struct HistoryPage: View {
     ) -> Item {
         Item(
             id: path + "|chat|" + chat.file, date: chat.date, project: path,
-            kind: "Chat", icon: "message-square-text", tint: Theme.textSecondary,
+            kind: "Chat", icon: "message-square-text", tint: Theme.mutedForeground,
             text: chat.title, chatFile: chat.file
         )
     }
@@ -190,8 +190,8 @@ struct HistoryPage: View {
                 header
                 if all.isEmpty {
                     Text(store.loading ? "Reading your projects…" : "No activity yet.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.mutedForeground)
                         .padding(.horizontal, 12)
                         .padding(.top, 24)
                 } else if grouped {
@@ -227,15 +227,19 @@ struct HistoryPage: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             Text("History")
-                .font(.system(size: 26, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.pageTitle)
+                .foregroundStyle(Theme.foreground)
             Spacer(minLength: 12)
+            // A track: 36pt, 3pt padding, radius lg, `muted`.
             HStack(spacing: 2) {
                 modeSegment("Timeline", active: !grouped) { grouped = false }
                 modeSegment("By project", active: grouped) { grouped = true }
             }
             .padding(3)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.text.opacity(0.05)))
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                    .fill(Theme.muted)
+            )
         }
         .padding(.horizontal, 12)
         // Clear of the titlebar strip.
@@ -246,16 +250,20 @@ struct HistoryPage: View {
     private func modeSegment(
         _ title: String, active: Bool, action: @escaping () -> Void
     ) -> some View {
+        // The selected segment is the raised surface, not a fill.
         Text(title)
-            .font(.system(size: 12, weight: active ? .medium : .regular))
-            .foregroundStyle(active ? Theme.text : Theme.textSecondary)
+            .font(Theme.Fonts.bodyMedium)
+            .foregroundStyle(active ? Theme.foreground : Theme.subtleForeground)
             .padding(.horizontal, 12)
-            .frame(height: 28)
-            .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(active ? Theme.menuFill : .clear)
-                    .shadow(color: .black.opacity(active ? 0.12 : 0), radius: 1, x: 0, y: 1)
-            )
+            .frame(height: Theme.Control.md - 6)
+            .background {
+                if active {
+                    SurfaceShape(
+                        fill: Theme.raisedBg, stroke: Theme.raisedBorder,
+                        radius: Theme.Radius.md, elevation: .xs
+                    )
+                }
+            }
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
     }
@@ -266,18 +274,18 @@ struct HistoryPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.title)
+                    .foregroundStyle(Theme.foreground)
                 if let note {
                     Text(note)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             }
             .padding(.horizontal, 12)
-            Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+            Rectangle().fill(Theme.border).frame(height: 1)
         }
-        .padding(.top, 30)
+        .padding(.top, 32)
         .padding(.bottom, 4)
     }
 
@@ -312,7 +320,7 @@ struct HistoryPage: View {
         if let behind = history.behind, behind > 0 {
             items.append(Item(
                 id: history.path + "|behind", date: history.behindLatest, project: history.path,
-                kind: "To pull", icon: "arrow-down", tint: Theme.textSecondary,
+                kind: "To pull", icon: "arrow-down", tint: Theme.mutedForeground,
                 text: "\(behind) commit\(behind == 1 ? "" : "s")", detail: history.branch
             ))
         }
@@ -320,7 +328,7 @@ struct HistoryPage: View {
             items.append(Item(
                 id: history.path + "|merged|\(pull.number)", date: pull.mergedAt ?? pull.updatedAt,
                 project: history.path,
-                kind: "PR merged", icon: "git-merge", tint: Theme.link,
+                kind: "PR merged", icon: "git-merge", tint: Theme.brand,
                 text: pull.title, detail: "#\(pull.number)", url: pull.url
             ))
         }
@@ -414,6 +422,8 @@ struct BranchHistoryPage: View {
     @State private var committingAll = false
     @State private var committingFile: String?
     @State private var fileMessage = ""
+    /// Drives the per-file commit field's focus ring only.
+    @FocusState private var fileFieldFocused: Bool
 
     var body: some View {
         ZStack {
@@ -423,16 +433,27 @@ struct BranchHistoryPage: View {
                 header
                 if loaded {
                     if let notice {
-                        HStack(alignment: .top, spacing: 6) {
-                            LucideIcon(notice.isError ? "circle-x" : "circle-check", size: 13)
+                        // The alert shape, hand-written (not `InlineNotice`)
+                        // so the text stays selectable: git's own words.
+                        let tone = notice.isError ? Theme.destructive : Theme.success
+                        HStack(alignment: .top, spacing: 12) {
+                            LucideIcon(notice.isError ? "circle-x" : "circle-check", size: 16)
+                                .foregroundStyle(tone)
+                                .padding(.top, 2)
                             Text(notice.text)
+                                .font(Theme.Fonts.body)
+                                .foregroundStyle(Theme.foreground)
                                 .textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
+                            Spacer(minLength: 0)
                         }
-                        .font(.system(size: 12))
-                        .foregroundStyle(notice.isError ? Theme.textDanger : Theme.textPositive)
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .cardSurface(radius: Theme.Radius.lg, flat: true)
+                        .accentBar(tone, radius: Theme.Radius.lg)
                         .padding(.horizontal, 12)
-                        .padding(.top, 10)
+                        .padding(.top, 12)
                     }
                     if committingAll, let work = state.checkout {
                         CommitFlowView(
@@ -445,11 +466,8 @@ struct BranchHistoryPage: View {
                             onCancel: { committingAll = false }
                         )
                         .frame(maxWidth: 560)
-                        .padding(12)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                                .fill(Theme.attachedWellFill.opacity(0.6))
-                        )
+                        .padding(16)
+                        .mutedSurface(radius: Theme.Radius.lg)
                         .padding(.horizontal, 12)
                         .padding(.top, 12)
                     }
@@ -484,7 +502,7 @@ struct BranchHistoryPage: View {
                             when: (pull.mergedAt ?? pull.updatedAt).map(HistoryPage.ago),
                             kind: pull.status.label, icon: pull.status.icon,
                             // Anything merged reads purple, like a merge commit.
-                            tint: pull.status == .merged ? Theme.link : Theme.textSecondary,
+                            tint: pull.status == .merged ? Theme.brand : Theme.mutedForeground,
                             text: pull.title,
                             detail: "#\(pull.number)", project: nil,
                             help: "Open on GitHub",
@@ -494,8 +512,8 @@ struct BranchHistoryPage: View {
                 }
                 if loaded, timeline.isEmpty {
                     Text("No commits on this branch.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.mutedForeground)
                         .padding(.horizontal, 12)
                         .padding(.top, 24)
                 }
@@ -581,15 +599,15 @@ struct BranchHistoryPage: View {
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .center, spacing: 10) {
                     Text(branch)
-                        .font(.system(size: 26, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.pageTitle)
+                        .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if loaded { checkoutBadge.fixedSize() }
                 }
                 Text(subtitle)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
                     .lineLimit(1)
             }
             Spacer(minLength: 12)
@@ -603,21 +621,23 @@ struct BranchHistoryPage: View {
     /// Whether this is the branch you're working on.
     private var checkoutBadge: some View {
         let (label, color): (String, Color) = if isCurrent {
-            ("Current branch", Theme.dotActive)
+            ("Current branch", Theme.success)
         } else if let checkout = state.checkout {
-            ("Open in " + (checkout as NSString).lastPathComponent, Theme.dotActive)
+            ("Open in " + (checkout as NSString).lastPathComponent, Theme.success)
         } else {
             ("Not checked out", Theme.dotIdle)
         }
+        // The chip recipe: 24pt pill, 12pt medium, raised with an edge.
         return HStack(spacing: 6) {
-            Circle().fill(color).frame(width: 7, height: 7)
+            Circle().fill(color).frame(width: 8, height: 8)
             Text(label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.secondaryMedium)
+                .foregroundStyle(Theme.foreground)
         }
-        .padding(.horizontal, 9)
-        .frame(height: 24)
-        .background(Capsule().fill(Theme.text.opacity(0.06)))
+        .padding(.horizontal, 10)
+        .frame(height: Theme.Control.xs)
+        .background(Capsule().fill(Theme.raisedBg))
+        .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
     }
 
     /// Everything you can do with the branch from here, the likely next
@@ -707,34 +727,38 @@ struct BranchHistoryPage: View {
     }
 
     private var moreMenu: some View {
-        Menu {
+        DropdownMenu {
             if let work = state.checkout, !commits.isEmpty {
-                Button("Undo Last Commit") {
+                MenuEntry.item("Undo Last Commit") {
                     run("undo", success: "Last commit undone. Its changes are back as uncommitted work.") {
                         GitActions.undoLastCommit(in: work)
                     }
                 }
             }
-            Button("Copy Branch Name") {
+            MenuEntry.item("Copy Branch Name") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(branch, forType: .string)
             }
-            Button("Open Project", action: onOpenProject)
+            MenuEntry.item("Open Project") { onOpenProject() }
             if let work = state.checkout {
-                Button("Show in Finder") { Actions.revealInFinder(path: work) }
+                MenuEntry.item("Show in Finder") { Actions.revealInFinder(path: work) }
             }
             if state.base != nil, state.checkout == nil {
-                Divider()
-                Button("Delete Branch…", role: .destructive) { deleteBranch() }
+                MenuEntry.separator
+                MenuEntry.item("Delete Branch…", destructive: true) { deleteBranch() }
             }
         } label: {
-            LucideIcon("ellipsis", size: 14)
-                .foregroundStyle(Theme.text)
-                .frame(width: 32, height: 32)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(Theme.text.opacity(0.06)))
+            // A square sm icon button on the secondary fill, like the
+            // text buttons beside it.
+            LucideIcon("ellipsis", size: 16)
+                .foregroundStyle(Theme.foreground)
+                .frame(width: Theme.Control.sm, height: Theme.Control.sm)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .fill(Theme.secondary)
+                )
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
         .help("More")
     }
@@ -765,13 +789,11 @@ struct BranchHistoryPage: View {
                 HStack(spacing: 8) {
                     TextField("What changed, in one line", text: $fileMessage)
                         .textFieldStyle(.plain)
-                        .font(.system(size: 13))
+                        .font(Theme.Fonts.body)
+                        .focused($fileFieldFocused)
                         .padding(.horizontal, 10)
-                        .frame(height: 32)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                .fill(Theme.attachedWellFill)
-                        )
+                        .frame(height: Theme.Control.sm)
+                        .fieldSurface(focused: fileFieldFocused)
                         .onSubmit { commitFile(change, in: work) }
                     HoustonButton(
                         title: busy == "file" ? "…" : "Commit", variant: .primary,
@@ -873,16 +895,13 @@ struct BranchHistoryPage: View {
                     enabled: busy == nil && ready
                 ) { publish(on: .vercel, setUp: true) }
                 HoustonButton(title: "▾", enabled: busy == nil && ready) {
-                    let menu = NSMenu()
-                    let header = NSMenuItem(title: "Publish on…", action: nil, keyEquivalent: "")
-                    header.isEnabled = false
-                    menu.addItem(header)
+                    var rows: [MenuEntry] = [.label("Publish on…")]
                     for platform in PublishPlatform.allCases {
-                        menu.addItem(ClosureMenuItem(platform.name) {
+                        rows.append(.item(platform.name) {
                             publish(on: platform, setUp: true)
                         })
                     }
-                    menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+                    MenuPresenter.show(rows)
                 }
                 .help("Publish somewhere else")
             }
@@ -1029,7 +1048,7 @@ struct BranchHistoryPage: View {
         }
         if state.behind > 0 {
             out.append(Fact(
-                kind: "To pull", icon: "arrow-down", tint: Theme.textSecondary,
+                kind: "To pull", icon: "arrow-down", tint: Theme.mutedForeground,
                 text: "\(state.behind) commit\(state.behind == 1 ? "" : "s") on GitHub not here",
                 date: state.behindLatest
             ))
@@ -1073,7 +1092,7 @@ struct BranchHistoryPage: View {
                 id: "c" + commit.hash, date: commit.date,
                 kind: commit.isMerge ? "Merge" : "Commit",
                 icon: commit.isMerge ? "git-merge" : "git-commit-horizontal",
-                tint: commit.isMerge ? Theme.link : Theme.textSecondary,
+                tint: commit.isMerge ? Theme.brand : Theme.mutedForeground,
                 text: commit.subject, detail: commit.hash, who: commit.author
             )
         }
@@ -1082,7 +1101,7 @@ struct BranchHistoryPage: View {
             let pull = mergedPull
             out.append(Event(
                 id: "merged", date: when, kind: "Merged", icon: "git-merge",
-                tint: Theme.link, text: "Merged into " + base,
+                tint: Theme.brand, text: "Merged into " + base,
                 detail: pull.map { "#\($0.number)" },
                 help: pull == nil ? "Open the project" : "Open on GitHub",
                 action: pull.map { p in { Actions.openExternal(p.url) } },
@@ -1100,13 +1119,13 @@ struct BranchHistoryPage: View {
         for (index, when) in state.stashedAt.enumerated() {
             out.append(Event(
                 id: "stash\(index)", date: when, kind: "Stashed", icon: "archive",
-                tint: Theme.textSecondary, text: "Changes put aside", rank: 1
+                tint: Theme.mutedForeground, text: "Changes put aside", rank: 1
             ))
         }
         if let when = facts.created {
             out.append(Event(
                 id: "created", date: when, kind: "Created", icon: "git-branch",
-                tint: Theme.textSecondary,
+                tint: Theme.mutedForeground,
                 text: state.createdFrom.map { "Branched from " + $0 } ?? "Branch created",
                 rank: 0
             ))
@@ -1128,18 +1147,18 @@ struct BranchHistoryPage: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(title)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.title)
+                    .foregroundStyle(Theme.foreground)
                 if let note {
                     Text(note)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             }
             .padding(.horizontal, 12)
-            Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+            Rectangle().fill(Theme.border).frame(height: 1)
         }
-        .padding(.top, 30)
+        .padding(.top, 32)
         .padding(.bottom, 4)
     }
 }
@@ -1168,37 +1187,41 @@ private struct UncommittedFileRow: View {
     var body: some View {
         HStack(spacing: 14) {
             Text(change.modified.map(HistoryPage.ago) ?? "")
-                .font(.system(size: 12))
+                .font(Theme.Fonts.secondary)
                 .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.mutedForeground)
                 .frame(width: 72, alignment: .leading)
-            HStack(spacing: 7) {
-                LucideIcon(kind.icon, size: 14)
+            HStack(spacing: 8) {
+                LucideIcon(kind.icon, size: 16)
                 Text(kind.label)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.Fonts.secondaryMedium)
             }
             .foregroundStyle(kind.tint)
             .frame(width: 150, alignment: .leading)
             Text(summary ?? (change.path as NSString).lastPathComponent)
-                .font(.system(size: 13))
-                .foregroundStyle(summary == nil ? Theme.textSecondary : Theme.text)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(summary == nil ? Theme.mutedForeground : Theme.foreground)
                 .lineLimit(1)
                 .layoutPriority(1)
+            // Inline code: mono on `muted`, radius sm.
             Text(change.path)
-                .font(.system(size: 11, design: .monospaced))
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.monoSmall)
+                .foregroundStyle(Theme.subtleForeground)
                 .lineLimit(1)
                 .truncationMode(.head)
                 .padding(.horizontal, 6)
-                .frame(height: 18)
-                .background(RoundedRectangle(cornerRadius: 5).fill(Theme.text.opacity(0.05)))
+                .frame(height: 20)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .fill(Theme.muted)
+                )
                 .help(change.path)
             if let added = change.added, let removed = change.removed {
                 HStack(spacing: 4) {
                     Text("+\(added)").foregroundStyle(Theme.textPositive)
                     Text("−\(removed)").foregroundStyle(Theme.textDanger)
                 }
-                .font(.system(size: 11, weight: .medium))
+                .font(Theme.Fonts.secondaryMedium)
                 .monospacedDigit()
             }
             Spacer(minLength: 8)
@@ -1209,23 +1232,23 @@ private struct UncommittedFileRow: View {
                 .help("Commit just this file")
         }
         .padding(.horizontal, 12)
-        .frame(height: 38)
+        .frame(height: Theme.Control.lg)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(hovered ? Theme.hoverBg : .clear)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .contextMenu {
-            Button("Ask About This", action: onAsk)
-            Divider()
-            Button("Commit This File", action: onCommit)
-            Button("Copy Path") {
+        .dropdownContextMenu {
+            MenuEntry.item("Ask About This") { onAsk() }
+            MenuEntry.separator
+            MenuEntry.item("Commit This File") { onCommit() }
+            MenuEntry.item("Copy Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(change.path, forType: .string)
             }
-            Divider()
-            Button("Discard Changes…", role: .destructive, action: onDiscard)
+            MenuEntry.separator
+            MenuEntry.item("Discard Changes…", destructive: true) { onDiscard() }
         }
     }
 }
@@ -1259,55 +1282,59 @@ private struct HistoryRow: View {
     var body: some View {
         HStack(spacing: 14) {
             Text(when ?? "")
-                .font(.system(size: 12))
+                .font(Theme.Fonts.secondary)
                 .monospacedDigit()
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.mutedForeground)
                 .frame(width: 72, alignment: .leading)
-            HStack(spacing: 7) {
-                LucideIcon(icon, size: 14)
+            HStack(spacing: 8) {
+                LucideIcon(icon, size: 16)
                 Text(kind)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.Fonts.secondaryMedium)
                     .lineLimit(1)
             }
             .foregroundStyle(tint)
             .frame(width: 150, alignment: .leading)
             Text(text)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.foreground)
                 .lineLimit(1)
                 .layoutPriority(1)
             if let detail, !detail.isEmpty {
+                // Inline code: mono on `muted`, radius sm.
                 Text(detail)
-                    .font(.system(size: 11, design: .monospaced))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.monoSmall)
+                    .foregroundStyle(Theme.subtleForeground)
                     .lineLimit(1)
                     .fixedSize()
                     .padding(.horizontal, 6)
-                    .frame(height: 18)
-                    .background(RoundedRectangle(cornerRadius: 5).fill(Theme.text.opacity(0.05)))
+                    .frame(height: 20)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                            .fill(Theme.muted)
+                    )
             }
             Spacer(minLength: 8)
             if let project {
                 Text(project)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.mutedForeground)
                     .lineLimit(1)
                     .frame(width: 150, alignment: .trailing)
             }
         }
         .padding(.horizontal, 12)
-        .frame(height: 34)
+        .frame(height: Theme.Control.md)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(hovered ? Theme.hoverBg : .clear)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .onTapGesture(perform: action)
         .help(help)
-        .contextMenu {
+        .dropdownContextMenu {
             if let askProject {
-                Button("Ask About This") {
+                MenuEntry.item("Ask About This") {
                     HistoryAsk.post(project: askProject, anchor: askAnchor)
                 }
             }

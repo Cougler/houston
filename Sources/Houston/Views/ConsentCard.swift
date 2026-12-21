@@ -19,86 +19,82 @@ struct ConsentCard: View {
     let onPrimary: () -> Void
     let onSecondary: () -> Void
 
+    @State private var secondaryHovered = false
+    @State private var primaryHovered = false
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            LucideIcon(icon, size: 18)
-                .foregroundStyle(Theme.link)
-                .frame(width: 38, height: 38)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.buttonActiveFill))
+            // The dialog's media tile: 40pt, radius lg, `muted`; the
+            // glyph is the brand's info mark.
+            LucideIcon(icon, size: 20)
+                .foregroundStyle(Theme.brand)
+                .frame(width: 40, height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .fill(Theme.muted)
+                )
 
             Text(title)
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.dialogTitle)
+                .foregroundStyle(Theme.foreground)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 16)
 
             Text(message)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.mutedForeground)
                 .lineSpacing(3)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 6)
 
             if let footnote {
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
                     LucideIcon("file-cog", size: 12)
-                        .foregroundStyle(Theme.textSecondary.opacity(0.8))
+                        .foregroundStyle(Theme.subtleForeground)
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 2 }
                     Text(footnote)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary.opacity(0.9))
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.subtleForeground)
                         .lineSpacing(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.rowHovered))
-                .padding(.top, 14)
+                .mutedSurface(radius: Theme.Radius.lg)
+                .padding(.top, 16)
             }
 
+            // Plain `Button`s wearing the button recipe, so the Return /
+            // Esc shortcuts stay on the controls themselves.
             HStack(spacing: 8) {
                 Spacer(minLength: 0)
                 Button(action: onSecondary) {
                     Text(secondary)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 14)
-                        .frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.buttonFill))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 8)
-                                .strokeBorder(Theme.buttonStroke, lineWidth: 1)
-                        )
-                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                        .font(Theme.Fonts.bodyMedium)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HoustonButtonStyle(
+                    variant: .outline, size: .regular, hovered: secondaryHovered
+                ))
+                .onHover { secondaryHovered = $0 }
                 .keyboardShortcut(.cancelAction)
                 Button(action: onPrimary) {
                     Text(primary)
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.primaryText)
-                        .padding(.horizontal, 16)
-                        .frame(height: 32)
-                        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.primaryFill))
-                        .contentShape(RoundedRectangle(cornerRadius: 8))
+                        .font(Theme.Fonts.bodyMedium)
+                        .lineLimit(1)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(HoustonButtonStyle(
+                    variant: .primary, size: .regular, hovered: primaryHovered
+                ))
+                .onHover { primaryHovered = $0 }
                 .keyboardShortcut(.defaultAction)
             }
-            .padding(.top, 22)
+            .padding(.top, 24)
         }
         .padding(24)
         .frame(width: 400)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Theme.menuFill)
-                .shadow(color: Color.black.opacity(0.28), radius: 36, x: 0, y: 18)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-        )
+        .dialogSurface()
     }
 }
 
@@ -112,15 +108,15 @@ struct ConsentLayer<Card: View>: View {
     var body: some View {
         ZStack {
             if isPresented {
-                Color.black.opacity(0.28)
+                Theme.overlay
                     .ignoresSafeArea()
                     .contentShape(Rectangle())
                     .onTapGesture {}
                     .transition(.opacity)
                 card()
-                    .transition(.opacity.combined(with: .scale(scale: 0.97)))
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
         }
-        .animation(.spring(duration: 0.3, bounce: 0.1), value: isPresented)
+        .animation(Theme.quick, value: isPresented)
     }
 }

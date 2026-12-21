@@ -509,6 +509,7 @@ private final class HoverTableView: NSTableView {
 
     override func mouseExited(with event: NSEvent) {
         super.mouseExited(with: event)
+        guard !MenuPresenter.isOpen else { return }
         onHoverChange?(nil)
     }
 
@@ -516,10 +517,19 @@ private final class HoverTableView: NSTableView {
     /// rows or something else (a sheet, a flyout) is on top of them.
     private func pointerMoved(_ event: NSEvent) {
         guard let window, event.window === window else { return }
-        let point = convert(event.locationInWindow, from: nil)
+        updateHover(at: event.locationInWindow)
+    }
+
+    /// Hover from a point in the window. Stands still while a menu is
+    /// up: the row a right-click menu is for keeps its highlight until
+    /// the menu closes, as it did under a native menu's tracking loop
+    /// (which delivered no mouse-moved events at all).
+    private func updateHover(at windowPoint: NSPoint) {
+        guard let window, !MenuPresenter.isOpen else { return }
+        let point = convert(windowPoint, from: nil)
         var row = visibleRect.contains(point) ? self.row(at: point) : -1
         if row >= 0, let content = window.contentView, let frame = content.superview {
-            let hit = content.hitTest(frame.convert(event.locationInWindow, from: nil))
+            let hit = content.hitTest(frame.convert(windowPoint, from: nil))
             if !(hit?.isDescendant(of: self) ?? false) { row = -1 }
         }
         onHoverChange?(row >= 0 ? row : nil)
@@ -531,6 +541,10 @@ private final class HoverTableView: NSTableView {
     /// The three hooks were declared and never fired (found 2026-12-07),
     /// which is why chat → terminal failed on an already-selected row.
     override func mouseDown(with event: NSEvent) {
+        // A control-click is a right-click: the row's menu, and no
+        // selection. (AppKit asks `menu(for:)` first and, getting nil
+        // back, would go on to treat it as a plain click.)
+        if event.modifierFlags.contains(.control), presentMenu(for: event) { return }
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         let clicks = event.clickCount
         // Runs the click through to mouse-up (and any selection change).
@@ -545,12 +559,28 @@ private final class HoverTableView: NSTableView {
     }
 
     /// Right-click should target the row under the cursor without stealing
-    /// selection, matching Finder/Xcode behaviour.
+    /// selection, matching Finder/Xcode behaviour. The row's menu is
+    /// Houston's own (drawn by `MenuPresenter`), so AppKit gets nil back
+    /// and shows nothing natively.
     override func menu(for event: NSEvent) -> NSMenu? {
-        let point = convert(event.locationInWindow, from: nil)
-        let row = self.row(at: point)
-        guard row >= 0 else { return super.menu(for: event) }
-        return menuProvider?(row) ?? super.menu(for: event)
+        presentMenu(for: event) ? nil : super.menu(for: event)
+    }
+
+    /// Opens the menu of the row under the event, at the pointer. False
+    /// when the event is on no row, or the row has no menu.
+    private func presentMenu(for event: NSEvent) -> Bool {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        guard row >= 0, let menu = menuProvider?(row) else { return false }
+        let entries = MenuEntry.entries(from: menu)
+        guard !entries.isEmpty else { return false }
+        // The presenter returns at once (a native menu blocked here until
+        // it closed). Hover stood still while the menu was up; when it
+        // closes, the pointer may be anywhere, so hover is read again.
+        MenuPresenter.show(entries) { [weak self] in
+            guard let self, let window = self.window else { return }
+            self.updateHover(at: window.mouseLocationOutsideOfEventStream)
+        }
+        return true
     }
 }
 

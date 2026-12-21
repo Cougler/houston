@@ -50,7 +50,8 @@ depending on `.package(path: "~/Apps/houston")` links all three
   appends its own for provider logos and brand art).
 - **`HoustonTerminal`**: `HoustonTerminalView`, `TerminalPane`,
   `TerminalEnvironment`, and `TerminalKit` (controller + theme setup,
-  `onClick` / `onSurfaceAttached` / `onTeardown` hooks) plus
+  `onClick` / `onSurfaceAttached` / `onTeardown` /
+  `presentContextMenu` hooks) plus
   `TerminalSurfaceView` for one pane in SwiftUI. Houston's tab/split model
   (`TerminalSessionManager`, `TerminalHostView`) stays in the app.
 - **Houston's chat PAGE stays in the app** (`ChatView.swift`:
@@ -90,7 +91,14 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
 - `AppDelegate.swift` — menubar status item only. Left click opens the window,
   right click gives Open/Quit.
 - `MainWindowController.swift` — one window: `.fullSizeContentView`,
-  `titlebarAppearsTransparent`, `titleVisibility = .hidden`.
+  `titlebarAppearsTransparent`, `titleVisibility = .hidden`. The traffic
+  lights are placed by Houston (`TrafficLights`, 2026-12-21): on the
+  titlebar strip's centre line and centred between the window edge and
+  the collapse icon, from the one `TitlebarStrip` geometry the notch and
+  its two buttons also read. AppKit resets them on every titlebar layout,
+  so placement re-runs on each button's frame change. Sizes are read off
+  the buttons (this build: 14x16 at a 20pt pitch in a 28pt bar; a newer
+  SDK draws them differently).
 - `MainWindowView.swift` — `HStack` + owned `splitDivider`; sidebar left, detail right. Detail is
   top panel → terminal → bottom status strip.
 - `SidebarTable.swift` — `NSTableView` wrapped in `NSViewRepresentable` with
@@ -442,8 +450,8 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   A Supabase + Vercel version was written the same day and removed:
   the site's Supabase project no longer exists, a free project pauses,
   and Vercel caps uploads at 4.5 MB. Header controls are
-  `DocHeaderChip`: 32pt, radius 10, fill = white 5% on dark / black 5%
-  on light.
+  `DocHeaderChip`: 32pt, radius md; icon-only chips are ghost, the
+  labelled Share chip is the secondary look.
   Layout: no toolbar. The title is a 32pt field INSIDE the text view's
   top inset (`installTitle`), so it sits on the column and scrolls;
   formatting is `DocFormatPanel`, a non-key child window over a
@@ -536,12 +544,17 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   against `\.chatProjectRoot` (set by `ChatBrowserView` and the thread
   panel) and opens it via `Actions.openInEditor(path:line:)` — VS Code /
   Cursor `file/<path>:<line>` URLs, else the plain editor open; a
-  relative target naming no file does nothing. **Answer buttons**:
-  `ChatChoices.choices(for:)` reads the chat's last reply (last block
+  relative target naming no file does nothing. **Answer card**:
+  `ChatChoices.prompt(for:)` reads the chat's last reply (last block
   text, last line a `?` question; labels from the comment, else Yes / No
-  for a yes/no opener, else none); `ChatChoiceButtons` sits under the
-  last row and hides while a turn runs or anything is live
-  (`SessionChoiceButtons`). The comment is stripped in
+  for a yes/no opener, else none); `ChatChoiceCard` (the paradigm's
+  small card: the question as its title, the answers as its footer, the
+  first one solid) sits under the last row and hides while a turn runs
+  or anything is live (`SessionChoiceCard`). While the card shows, the
+  reply above renders WITHOUT that question
+  (`ChatChoices.withoutQuestion`, switched by `WaitingOnUserGate` on the
+  same test), so it is never on screen twice; the reply is whole again
+  the moment a turn starts. The comment is stripped in
   `MarkdownBlockView.parse` and the copy text, and held back while it
   streams. All covered by `HOUSTON_CHAT_SELFTEST`.
 - **Houston's own MCP server, in-process (2026-12-20,
@@ -1145,30 +1158,113 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   spring animates sidebar width + skyLift together — a single diagonal
   glide, no jump. Don't re-anchor the welcome solar system or the empty
   state's without keeping the two lifts equal.
-- **Links are `LinkButton` (brand rose, `Theme.link`), never
-  `.buttonStyle(.link)`** — system blue was the one color outside the
-  palette. Status *text* gets its own text-grade tokens (`textPositive`,
-  `textDanger`, `textWarning`): the dot/fill colors (`dotActive`,
-  `closeRed`, `dotDegraded`) pass 3:1 non-text contrast but not the 4.5:1
-  small text needs on the light chrome — that's why each hue exists twice.
-  Copy-to-clipboard is `CopyIconButton` (hover chrome + checkmark confirm),
-  both in `Components.swift`.
-- **Theming: every chrome color is a dynamic token in `Theme.swift`**
-  (`Color(light:dark:)` over `NSColor(name:dynamicProvider:)`), so the
-  System/Light/Dark setting restyles everything live — never hard-code a hex
-  in a view. **Values follow shadcn's zinc design system (2026-09-22
-  retheme)**: surfaces/borders/muted text on the Tailwind zinc scale
-  (light = white/zinc-50/zinc-100, dark = zinc-950/900/800), hover washes
-  NEUTRAL ink (never a color wash), semantic colors on the Tailwind scale,
-  and the brand rose surviving only as the accent (`buttonActive*`,
-  `ctaFill`, `link`, the chat user bubble). The pre-shadcn light theme was
-  the Figma design (file `DiTvczoWOd98QMG3o9AnMF`, node 326:73) — history,
-  not the current source of truth. The terminal's colors come
-  from a `TerminalTheme` (design-matched by default, or any
-  `GhosttyThemeCatalog` theme via the footer gear); font/cursor/padding ride
-  in the base `TerminalConfiguration` so they hold across themes, and
-  `controller.setTheme` restyles running shells. The ghostty surface tracks
-  the appearance itself — no manual color-scheme plumbing.
+- **The look is the Super DS paradigm (2026-12-21,
+  `~/Apps/Super DS/paradigm.md`).** That file is the source of truth for
+  how every control and surface looks; a component it doesn't name is
+  styled like the ROLE it plays (action, field, in-flow surface, track,
+  floating layer, modal, chrome, indicator). The values are COPIED into
+  `Theme.swift`, not linked: the `SuperDS` Swift package is a local path,
+  and Houston's libraries have to resolve for anyone. If the paradigm
+  changes, change `Theme.swift` to match. The pieces:
+  - **Tokens** (`HoustonChatUI/Theme.swift`): the paradigm's colour roles
+    under their own names (`Theme.card`, `.popover`, `.muted`, `.accent`,
+    `.primary`, `.hoverBg`, `.raisedBg`, `.brand` / `.ring`, …), with the
+    older Houston names (`text`, `textSecondary`, `borderSidebar`,
+    `menuFill`, `buttonFill`, …) aliasing them; `Theme.Control` (24 / 32 /
+    36 / 40, every control snaps to one), `Theme.Radius` (sm 5, md 7,
+    lg 10, xl 16, `item` 6 inside a floating list), `Theme.Fonts` (14 is
+    the default; 12 metadata; 11 uppercase labels; 16 / 18 / 20 titles),
+    `Theme.quick` / `.fast` / `.slow` / `.sheet`. Never a hex, a literal
+    radius, a literal shadow or a system colour in a view.
+  - **Surfaces** (`HoustonChatUI/Surfaces.swift`): `.elevation(_:)` (on
+    the background SHAPE: fields xs, cards sm, floating md, toasts lg,
+    modals xl), `.cardSurface` / `.mutedSurface` / `.floatingSurface` /
+    `.toastSurface` / `.dialogSurface` / `.fieldSurface`, `.focusRing`,
+    `.accentBar` (alerts; tool calls that need approval or failed),
+    `Badge`, `TintChip`, `Kbd`, `CountBubble`, `SwitchStyle`, `Checkbox`
+    / `CheckboxStyle`, `CornerCloseButton` (a dialog's 28pt close).
+  - **Controls** (`Components.swift`): `HoustonButton` /
+    `HoustonButtonStyle` (solid buttons are raised and move 1pt down when
+    pressed; outline is the raised surface; ghost washes with `hoverBg`),
+    `Spinner`, `InlineNotice` (the alert shape), `LinkButton`.
+  - **States**: "on" is a solid `primary` fill (switches included: no
+    green); selected inside a track is a RAISED pill on a `muted` track;
+    highlighted or current in a list is `accent` (`rowSelected` /
+    `rowHovered` washes on the frosted side chrome, which sits on glass).
+  - **Colour is reserved**: `brand` for focus, info and AI activity,
+    `destructive`, and `success` / `warning` for icons and dots. Text
+    that must be green or amber keeps `textPositive` / `textWarning`: the
+    status colours fail 4.5:1 as small text on the light page, which is
+    why each hue exists twice.
+  - **Links** are `LinkButton`: the text colour, medium, underlined
+    always (40%, full under the pointer). Never `.buttonStyle(.link)`
+    and never a tinted link.
+  - **The accent** (gear ▸ Accent Color…, `AccentBox` / `ChatStyleStore`)
+    is neutral `primary` until the user picks one; a picked colour still
+    drives `ctaFill` (the send button) and `buttonActive*`.
+  - **Dark is warmer and lighter than the paradigm, on purpose
+    (2026-12-21).** The paradigm's dark page (`0A0A0A`, cards `171717`)
+    read as "we darkened the app". Dark is a soft warm charcoal now:
+    page `1E1E1C`, sidebar `191918`, card `242422`, popover / muted
+    `2B2B29`, accent `3B3B38`, composer `282826`, text `F3F2ED`, prose
+    `E2E0D9`. Light is the paradigm's, unchanged. The two window
+    backgrounds (`MainWindowController`, `PreviewWindowController`) and
+    the document editor's own tints carry the same family.
+  - **Text is drawn like the Claude desktop app's (2026-12-21, values
+    read from its stylesheets).** `main.swift` sets the app's
+    `AppleFontSmoothing` default to 0 before anything draws: antialiased
+    with no stem darkening, CSS's `-webkit-font-smoothing: antialiased`
+    (measured: 15% less ink on a light page, 23% on dark). Chat prose is
+    15pt on a 21pt line (`MarkdownBlockView.proseSize` / `proseLineGap`),
+    one step above the 14pt UI; bold in prose is semibold (the mirror in
+    `LinkLayout` must match).
+  - **The chat composer has NO focus ring.** It always holds the
+    keyboard, so the ring was a permanent coloured glow. Its edge is the
+    plain input border; a text drag over it darkens the edge a step.
+    Other fields keep the ring. Under a transcript's input, at the
+    right: a small context meter and the model chip (`compact`), which
+    is also what lifts the card off the window's bottom edge; the page
+    colour is drawn from the card's middle down so the transcript never
+    shows through that row.
+  - **Menus are Houston's own, not NSMenu (2026-12-21,
+    `HoustonChatUI/DropdownMenu.swift`).** A native menu can't be
+    restyled, so every menu that opens in the window is drawn to the
+    Super DS menu spec (numbers in the file's header, from
+    `elements.css`): `DropdownMenu { rows } label: { }` in place of
+    SwiftUI's `Menu`, `.dropdownContextMenu { rows }` in place of
+    `.contextMenu`, `MenuPresenter.popUp(menu, at:in:)` /
+    `.popUpContextMenu(menu)` for an `NSMenu` built elsewhere (the
+    adapter reads titles, states, shortcuts, section headers and
+    submenus). Rows are `.item` / `.check` / `.radio` / `.separator` /
+    `.label` / `.submenu`. Never add a SwiftUI `Menu`, a `.contextMenu`
+    or an `NSMenu.popUp` to the app. What stays native: the menu BAR,
+    the menubar status item's menu, the system share picker, and a text
+    view's own Cut / Copy / Paste menu. How it works: one borderless
+    panel per level that never takes the keyboard (the key window keeps
+    its first responder, so responder-chain actions still land), with a
+    local event monitor owning keys, clicks, scroll and hover while a
+    menu is up. `popUp` RETURNS AT ONCE, unlike NSMenu's: anything that
+    ran "after the menu closed" belongs in `onClose` or the row's
+    action. A pick runs on the next main-queue turn. The terminal
+    library can't import the UI kit, so its right-click goes through the
+    `TerminalKit.presentContextMenu` hook (set in `HoustonMCP.swift`).
+    Lists inside flyouts that act as menus (rail flyouts, the bar's
+    module dropdown, servers) take the same row metrics through the
+    `\.floatingList` environment flag. A menu caps at 360pt tall and
+    scrolls past that, so a long menu nests (the model chip's Effort,
+    Permissions and Manage are submenus for that reason).
+    `HOUSTON_MENU_SELFTEST=1 .build/debug/Houston` checks the builder,
+    the layout arithmetic, the adapter, keys, clicks, submenus, and that
+    a right-click layer still lets left clicks through; run it after
+    touching the file.
+  - The terminal's colors come from a `TerminalTheme` (design-matched by
+    default, or any `GhosttyThemeCatalog` theme via the footer gear) and
+    are NOT part of this; font/cursor/padding ride in the base
+    `TerminalConfiguration` so they hold across themes, and
+    `controller.setTheme` restyles running shells. The ghostty surface
+    tracks the appearance itself.
+  - Copy-to-clipboard is `CopyIconButton` (hover chrome + checkmark
+    confirm).
 - **`sendText` is a paste, not typing.** `ghostty_surface_text` delivers text
   as a bracketed paste, so zsh leaves a pasted trailing `\n` sitting
   highlighted in the line editor instead of executing it — `claude\n` just sat

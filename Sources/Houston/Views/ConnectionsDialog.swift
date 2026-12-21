@@ -26,31 +26,31 @@ struct ConnectionsDialog: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            header.padding(.bottom, 20)
+            header.padding(.bottom, 16)
             HStack(spacing: 0) {
                 Text("Service").frame(maxWidth: .infinity, alignment: .leading)
                 Text("Status").frame(width: 190, alignment: .leading)
             }
-            .font(.system(size: 12))
-            .foregroundStyle(Theme.textSecondary)
+            .font(Theme.Fonts.secondaryMedium)
+            .foregroundStyle(Theme.mutedForeground)
             .padding(.bottom, 8)
-            Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+            Rectangle().fill(Theme.border).frame(height: 1)
             ForEach(services) { service in
                 row(service)
-                Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+                Rectangle().fill(Theme.border).frame(height: 1)
             }
             HStack(spacing: 8) {
-                HoustonButton(title: "Check again") { store.recheck(includeClaude: true) }
+                HoustonButton(title: "Check again", variant: .outline, size: .regular) {
+                    store.recheck(includeClaude: true)
+                }
                 Spacer(minLength: 8)
-                HoustonButton(title: "Done", variant: .primary, action: onClose)
+                HoustonButton(title: "Done", variant: .primary, size: .regular, action: onClose)
             }
-            .padding(.top, 20)
+            .padding(.top, 16)
         }
         .padding(24)
         .frame(width: 600)
-        .background(RoundedRectangle(cornerRadius: 16).fill(Theme.menuFill))
-        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.borderSidebar, lineWidth: 1))
-        .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+        .dialogSurface()
         .onExitCommand(perform: onClose)
         // The CLIs write their credentials when the user finishes in the
         // browser or the terminal; nothing announces it, so look.
@@ -72,44 +72,40 @@ struct ConnectionsDialog: View {
 
     private var header: some View {
         HStack(alignment: .top) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 6) {
                 Text("Connections")
-                    .font(.system(size: 20, weight: .semibold))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.dialogTitle)
+                    .foregroundStyle(Theme.foreground)
                 Text(focus.map {
                     store.isInstalled($0) == false
                         ? "\($0.name) isn\u{2019}t installed. Install it to use its models."
                         : "\($0.name) isn\u{2019}t connected. Sign in to use its models."
                 } ?? "Install and sign in to the services your chats use.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
             }
             Spacer(minLength: 12)
-            Button(action: onClose) {
-                LucideIcon("x", size: 16)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 32, height: 32)
-                    .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .help("Close")
+            // 12pt from the dialog's corner (the dialog pads 24).
+            CornerCloseButton(action: onClose)
+                .offset(x: 12, y: -12)
         }
     }
 
     private func row(_ service: ServiceID) -> some View {
         HStack(spacing: 0) {
             HStack(spacing: 12) {
-                LucideIcon("key", size: 15)
-                    .foregroundStyle(Theme.textSecondary)
+                // The item's media tile: 32pt, radius sm, `muted`, edged.
+                LucideIcon("key", size: 16)
+                    .foregroundStyle(Theme.mutedForeground)
                     .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.text.opacity(0.06)))
+                    .background(SurfaceShape(fill: Theme.muted, radius: Theme.Radius.sm))
                 VStack(alignment: .leading, spacing: 2) {
                     Text(service.name)
-                        .font(.system(size: 14))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.bodyMedium)
+                        .foregroundStyle(Theme.foreground)
                     Text(service.unlocks)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(1)
                 }
             }
@@ -118,10 +114,10 @@ struct ConnectionsDialog: View {
                 .frame(width: 190, alignment: .leading)
         }
         .padding(.vertical, 12)
-        .padding(.horizontal, service == focus ? 10 : 0)
+        .padding(.horizontal, service == focus ? 12 : 0)
         .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(service == focus ? Theme.buttonActiveFill.opacity(0.5) : .clear)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(service == focus ? Theme.accent : .clear)
         )
         .help(service.method)
     }
@@ -130,7 +126,7 @@ struct ConnectionsDialog: View {
     private func status(_ service: ServiceID) -> some View {
         if store.isInstalled(service) == false {
             // Nothing to sign in to yet: put the tool on this Mac first.
-            HoustonButton(title: "Install") {
+            HoustonButton(title: "Install", variant: .outline) {
                 store.install(service, project: project)
                 onClose()
             }
@@ -145,11 +141,11 @@ struct ConnectionsDialog: View {
         switch store.connected(service) {
         case true:
             LucideIcon("check", size: 16)
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.mutedForeground)
                 .padding(.leading, 6)
         case false:
             HStack(spacing: 8) {
-                HoustonButton(title: "Connect") {
+                HoustonButton(title: "Connect", variant: .outline) {
                     store.connect(service, project: project)
                     // A terminal sign-in switches the app to the terminal;
                     // the dialog would cover it.
@@ -164,8 +160,9 @@ struct ConnectionsDialog: View {
             }
         case nil:
             Text("Checking…")
-                .font(.system(size: 12))
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.secondary)
+                .foregroundStyle(Theme.mutedForeground)
         }
     }
 }
+

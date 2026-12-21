@@ -41,8 +41,9 @@ final class PreviewWindowController: NSWindowController, NSWindowDelegate {
             defer: false
         )
         window.title = "\(server.project ?? server.command) — localhost:\(String(server.port))"
+        // The paradigm's `background` role (`Theme.background`).
         window.backgroundColor = NSColor(name: nil) { appearance in
-            NSColor(hex: appearance.isDark ? 0x1E1E1E : 0xFFFFFF)
+            NSColor(hex: appearance.isDark ? 0x1E1E1C : 0xFFFFFF)
         }
         let host = NSHostingController(rootView: WebPreviewView(model: model))
         host.sizingOptions = []

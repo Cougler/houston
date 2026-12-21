@@ -43,6 +43,8 @@ struct StatusBarView: View {
     var projectPath: String? = nil
     /// The context meter's account-limits popover.
     @State private var showLimits = false
+    /// The bar's trigger under the pointer ("model", "context", "mcp").
+    @State private var hoveredTrigger: String?
     @ObservedObject private var claudeAuth = ClaudeAuthStore.shared
 
     /// The CLI reports signed out: a pill with the way back in, shown
@@ -52,19 +54,18 @@ struct StatusBarView: View {
         Button {
             claudeAuth.signIn(project: projectPath ?? NSHomeDirectory())
         } label: {
-            HStack(spacing: 5) {
+            // A tint chip: 24pt pill, the warning tone at 14% behind its
+            // text-grade ink.
+            HStack(spacing: 4) {
                 LucideIcon("key", size: 12)
                 Text("Claude signed out · Sign in again")
                     .font(Theme.Fonts.secondaryMedium)
             }
             .foregroundStyle(Theme.textWarning)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 3)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(Theme.textWarning.opacity(0.12))
-            )
-            .contentShape(Rectangle())
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Control.xs)
+            .background(Capsule().fill(Theme.warning.opacity(0.14)))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help("The Claude CLI isn't signed in. Opens the project's terminal and runs claude /login.")
@@ -145,51 +146,50 @@ struct StatusBarView: View {
     }
 
     private var modelMenu: some View {
-        Menu {
-            // Plain Text renders as a disabled item — exactly right for a
-            // readout row above the switch targets.
-            ForEach(currentModelMeters, id: \.key) { meter in
-                Text("\(meter.label) limit · \(Int(meter.pct))% used")
+        DropdownMenu {
+            // A disabled item: a readout row above the switch targets.
+            for meter in currentModelMeters {
+                .item("\(meter.label) limit · \(Int(meter.pct))% used", enabled: false) {}
             }
-            if !currentModelMeters.isEmpty { Divider() }
-            ForEach(models, id: \.arg) { model in
-                Button(model.label) { onSelectModel(model.arg) }
+            if !currentModelMeters.isEmpty { .separator }
+            for model in models {
+                .item(model.label) { onSelectModel(model.arg) }
             }
             // Claude's `/effort` switches the running session's reasoning
             // effort; other harnesses have no equivalent command.
             if agent == .claude {
-                Divider()
-                Menu("Effort") {
-                    ForEach([
+                .separator
+                .submenu("Effort") {
+                    for level in [
                         ("Auto", "auto"), ("Low", "low"), ("Medium", "medium"),
                         ("High", "high"), ("XHigh", "xhigh"), ("Max", "max"),
-                    ], id: \.1) { level in
-                        Button(level.0) { onSelectEffort(level.1) }
+                    ] {
+                        .item(level.0) { onSelectEffort(level.1) }
                     }
                 }
-                Divider()
+                .separator
                 // Always reachable: an expired login shows up as a failed
                 // turn, and the fix is one click, not a hunt for /login.
-                Button("Sign in to Claude again…") {
+                .item("Sign in to Claude again…") {
                     claudeAuth.signIn(project: projectPath ?? NSHomeDirectory())
                 }
             }
-        } label: {
+        } label: { open in
             HStack(spacing: 4) {
                 // Claude's feed reports the live model; other harnesses
                 // publish nothing, so the menu is just "Model".
                 Text(snapshot?.modelName ?? "Model")
-                    .font(Theme.Fonts.bodyMedium)
-                    .foregroundStyle(Theme.text)
-                LucideIcon("chevron-down", size: 10)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.foreground)
+                LucideIcon("chevron-down", size: 12)
+                    .foregroundStyle(Theme.mutedForeground)
             }
-            .contentShape(Rectangle())
+            .modifier(StatusBarTrigger(hovered: hoveredTrigger == "model" || open))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
+        .onHover { hoveredTrigger = $0 ? "model" : (hoveredTrigger == "model" ? nil : hoveredTrigger) }
+        .padding(.horizontal, -StatusBarTrigger.gutter)
         .help("Switch this session's model")
     }
 
@@ -197,8 +197,9 @@ struct StatusBarView: View {
     /// own running total from the feed payload.
     private func costReadout(_ cost: Double) -> some View {
         Text(cost < 0.01 ? "<$0.01" : String(format: "$%.2f", cost))
-            .font(Theme.Fonts.body)
-            .foregroundStyle(Theme.textSecondary)
+            .font(Theme.Fonts.secondary)
+            .monospacedDigit()
+            .foregroundStyle(Theme.mutedForeground)
             .help("Session cost so far (API-equivalent)")
     }
 
@@ -218,43 +219,49 @@ struct StatusBarView: View {
                     pct: fraction,
                     color: Theme.Context.color(for: fraction),
                     trackWidth: compact ? 56 : 84,
-                    trackHeight: 5
+                    trackHeight: 4
                 )
                 Text(compact
                     ? "\(Int((fraction * 100).rounded()))%"
                     : contextLabel(fraction))
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondary)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.mutedForeground)
                 if shows("limits") {
-                    LucideIcon("chevron-down", size: 10)
-                        .foregroundStyle(Theme.textSecondary)
+                    LucideIcon("chevron-down", size: 12)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             }
-            .contentShape(Rectangle())
+            .modifier(StatusBarTrigger(
+                hovered: (hoveredTrigger == "context" && shows("limits")) || showLimits
+            ))
         }
         .buttonStyle(.plain)
+        .onHover { hoveredTrigger = $0 ? "context" : (hoveredTrigger == "context" ? nil : hoveredTrigger) }
+        .padding(.horizontal, -StatusBarTrigger.gutter)
         .disabled(!shows("limits"))
         .help(compact
             ? "\(contextLabel(fraction)) of the context window used"
             : "Context window used — click for account limits")
         .popover(isPresented: $showLimits, arrowEdge: .bottom) {
+            // The popover recipe: padding 16, a 14pt medium title.
             VStack(alignment: .leading, spacing: 12) {
                 Text("Account Limits")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.heading)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
                 if meters.isEmpty {
                     // Claude's payload carries rate_limits only once it has
                     // them — a fresh session shows this until its next
                     // response.
                     Text("No limit data from this session yet.")
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
                 ForEach(meters, id: \.key) { meter in
                     HStack(spacing: 8) {
                         Text(meter.label)
-                            .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.text)
+                            .font(Theme.Fonts.secondaryMedium)
+                            .foregroundStyle(Theme.foreground)
                             .frame(width: 80, alignment: .leading)
                         ContextBar(
                             pct: meter.pct / 100,
@@ -264,96 +271,104 @@ struct StatusBarView: View {
                         )
                         Text("\(Int(meter.pct))%")
                             .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.textSecondary)
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.mutedForeground)
                             .frame(width: 32, alignment: .trailing)
                     }
                     .help("\(meter.label) rate limit used")
                 }
             }
-            .padding(14)
+            .padding(16)
         }
     }
 
     // MARK: - MCP
 
     private var mcpMenu: some View {
-        Menu {
+        DropdownMenu {
             if let mcp, !mcp.servers.isEmpty {
-                // Buttons, not Text — a plain Text inside a Menu renders as
-                // a disabled item.
-                ForEach(mcp.servers) { server in
+                for server in mcp.servers {
                     mcpServerItem(server)
                 }
-                Divider()
+                .separator
             } else if mcp?.checking == true {
-                Text("Checking servers…")
-                Divider()
+                .item("Checking servers…", enabled: false) {}
+                .separator
             } else if mcp != nil {
-                Text("No MCP servers configured")
-                Divider()
+                .item("No MCP servers configured", enabled: false) {}
+                .separator
             }
-            Button("MCP Servers…") { onOpenMCPDialog() }
-            Button("Manage in Session (/mcp)") { onManageMCP() }
-            Button(mcp?.checking == true ? "Checking…" : "Refresh Status") {
+            .item("MCP Servers…") { onOpenMCPDialog() }
+            .item("Manage in Session (/mcp)") { onManageMCP() }
+            .item(
+                mcp?.checking == true ? "Checking…" : "Refresh Status",
+                enabled: mcp?.checking != true
+            ) {
                 onRefreshMCP()
             }
-            .disabled(mcp?.checking == true)
-        } label: {
-            HStack(spacing: 5) {
+        } label: { open in
+            HStack(spacing: 6) {
                 Circle()
                     .fill(mcpDotColor)
-                    .frame(width: 7, height: 7)
+                    .frame(width: 8, height: 8)
                 Text("MCP")
-                    .font(Theme.Fonts.bodyMedium)
-                    .foregroundStyle(Theme.textSecondary)
-                LucideIcon("chevron-down", size: 10)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.mutedForeground)
+                LucideIcon("chevron-down", size: 12)
+                    .foregroundStyle(Theme.mutedForeground)
             }
-            .contentShape(Rectangle())
+            .modifier(StatusBarTrigger(hovered: hoveredTrigger == "mcp" || open))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
+        .onHover { hoveredTrigger = $0 ? "mcp" : (hoveredTrigger == "mcp" ? nil : hoveredTrigger) }
+        .padding(.horizontal, -StatusBarTrigger.gutter)
         .help(mcpHelp)
     }
 
     /// One server row: needs-auth rows authenticate in one click (browser
     /// OAuth via `claude mcp login`), connected rows tuck Log Out behind a
-    /// submenu so it can't be hit by accident, failed rows open /mcp — the
+    /// submenu so it can't be hit by accident, failed rows open /mcp, the
     /// only place a manual reconnect exists.
-    @ViewBuilder
-    private func mcpServerItem(_ server: MCPStatusStore.Server) -> some View {
+    @MenuBuilder
+    private func mcpServerItem(_ server: MCPStatusStore.Server) -> [MenuEntry] {
         switch server.state {
         case .needsAuth:
             if mcpAuthInFlight.contains(server.name) {
-                Button("⚠ \(server.name) — authenticating…") {}
-                    .disabled(true)
+                .item("⚠ \(server.name): authenticating…", enabled: false) {}
             } else {
-                Button("⚠ \(server.name) — Authenticate") {
+                .item(
+                    "⚠ \(server.name): Authenticate",
+                    subtitle: "Opens the browser sign-in"
+                ) {
                     onAuthenticateMCP(server.name)
                 }
-                .help("Opens the browser sign-in for \(server.name)")
             }
         case .connected:
-            Menu("✓ \(server.name)") {
-                Button("Log Out") { onLogoutMCP(server.name) }
+            .submenu("✓ \(server.name)") {
+                .item("Log Out") { onLogoutMCP(server.name) }
             }
         case .failed:
-            Button("✗ \(server.name) — Open /mcp") { onManageMCP() }
-                .help(server.detail)
+            // The detail is the error text: this row is the only place
+            // it shows.
+            .item(
+                "✗ \(server.name): Open /mcp",
+                subtitle: server.detail.isEmpty ? nil : server.detail
+            ) { onManageMCP() }
         case .unknown:
-            Button("· \(server.name)") { onManageMCP() }
-                .help(server.detail)
+            .item(
+                "· \(server.name)",
+                subtitle: server.detail.isEmpty ? nil : server.detail
+            ) { onManageMCP() }
         }
     }
 
     private var mcpDotColor: Color {
         guard let mcp, !mcp.checking || !mcp.servers.isEmpty else { return Theme.dotShell }
         if mcp.servers.isEmpty { return Theme.dotShell }
-        if mcp.servers.contains(where: { $0.state == .failed }) { return .red }
-        if mcp.servers.contains(where: { $0.state == .needsAuth }) { return .orange }
-        if mcp.servers.allSatisfy({ $0.state == .connected }) { return Theme.dotActive }
+        if mcp.servers.contains(where: { $0.state == .failed }) { return Theme.destructive }
+        if mcp.servers.contains(where: { $0.state == .needsAuth }) { return Theme.warning }
+        if mcp.servers.allSatisfy({ $0.state == .connected }) { return Theme.success }
         return Theme.dotShell
     }
 
@@ -388,9 +403,29 @@ struct StatusBarView: View {
     /// Rate limits run hotter than context before they hurt — green until
     /// 60%, orange until 85%.
     private static func meterColor(_ pct: Double) -> Color {
-        if pct >= 85 { return .red }
-        if pct >= 60 { return .orange }
-        return Theme.dotActive
+        if pct >= 85 { return Theme.destructive }
+        if pct >= 60 { return Theme.warning }
+        return Theme.success
+    }
+}
+
+/// A status-bar trigger's label as a ghost xs control: 24pt tall, radius
+/// sm, the hover wash under the pointer (or while its popover is open).
+/// The caller pulls the control back out by `gutter` on each side, so the
+/// label stays on the bar's own margins and only the wash overhangs.
+private struct StatusBarTrigger: ViewModifier {
+    static let gutter: CGFloat = 8
+    let hovered: Bool
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, Self.gutter)
+            .frame(height: Theme.Control.xs)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                    .fill(hovered ? Theme.rowHovered : .clear)
+            )
+            .contentShape(Rectangle())
     }
 }
 
@@ -406,18 +441,24 @@ private struct PeakHoursPill: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { timeline in
             let info = Self.info(at: timeline.date)
+            // The chip recipe: 24pt pill, 12pt medium, raised with an edge.
             HStack(spacing: 4) {
                 Text(info.icon)
                     .font(Theme.Fonts.meta)
                 Text(info.label)
-                    .font(Theme.Fonts.bodyMedium)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.foreground)
                 if !compact {
                     Text("· \(info.message)")
-                        .font(Theme.Fonts.body)
-                        .foregroundStyle(Theme.textPath)
+                        .font(Theme.Fonts.secondary)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             }
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Control.xs)
+            .background(Capsule().fill(Theme.raisedBg))
+            .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
             .help(
                 (compact ? "\(info.message.capitalized) — p" : "P")
                 + "eak hours are \(Self.peakStart):00–\(Self.peakEnd):00 local"

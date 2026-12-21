@@ -26,23 +26,27 @@ struct CommitFlowView: View {
     @State private var busy = false
     @State private var error: String?
     @State private var hasRemote = false
+    /// Read only, for the field's focus ring; nothing sets it.
+    @FocusState private var messageFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // A field: label 14 / 500, 8, the field box (a textarea:
+            // padding 8 / 12, grows with its lines).
             Text("Commit message")
-                .font(Theme.Fonts.label)
-                .kerning(0.5)
-                .foregroundStyle(Theme.heading)
+                .font(Theme.Fonts.bodyMedium)
+                .foregroundStyle(Theme.foreground)
             TextField(suggesting ? "Suggesting…" : "What changed, in one line", text: $message, axis: .vertical)
                 .textFieldStyle(.plain)
                 .font(Theme.Fonts.body)
                 .lineLimit(1...3)
-                .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .fill(Theme.attachedWellFill)
-                )
+                .focused($messageFocused)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .frame(minHeight: Theme.Control.md)
+                .fieldSurface(focused: messageFocused)
                 .disabled(busy)
+                .opacity(busy ? 0.5 : 1)
             if let error {
                 Text(error)
                     .font(Theme.Fonts.secondary)
@@ -70,7 +74,7 @@ struct CommitFlowView: View {
             if !compact {
                 Text("A commit saves a snapshot of the changed files in the project's history on this Mac. Push sends it to the remote.")
                     .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary.opacity(0.8))
+                    .foregroundStyle(Theme.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -152,13 +156,11 @@ struct ChangesCard: View {
             // until the tree goes clean (`ChangesCardGate`).
             if !ChangesCardGate.dismissed.contains(path) { askLine }
         } else {
+            // A small card: 16 padding, radius lg.
             flow
-                .padding(12)
+                .padding(16)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                        .fill(Theme.sidebarFill.opacity(0.6))
-                )
+                .cardSurface(radius: Theme.Radius.lg)
         }
     }
 
@@ -168,25 +170,14 @@ struct ChangesCard: View {
             LucideIcon("git-branch", size: 12)
             Text("\(fileCount) file\(fileCount == 1 ? "" : "s") changed")
             Text("\u{00B7}")
-            Button {
-                withAnimation(.easeOut(duration: 0.15)) { phase = .commit }
-            } label: {
-                Text("Commit…")
-                    .font(Theme.Fonts.secondaryMedium)
-                    .foregroundStyle(Theme.link)
+            LinkButton(title: "Commit…", size: 12) {
+                withAnimation(Theme.quick) { phase = .commit }
             }
-            .buttonStyle(.plain)
             .help("Saves the changed files as one snapshot in the project's history. Nothing leaves your Mac until you push.")
-            Button {
+            ControlIconButton(icon: "x", help: "Not now", bare: true) {
                 ChangesCardGate.dismiss(path)
                 onDismiss()
-            } label: {
-                LucideIcon("x", size: 11)
-                    .frame(width: 18, height: 18)
-                    .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
-            .help("Not now")
             Spacer(minLength: 0)
         }
         .font(Theme.Fonts.secondary)
@@ -207,21 +198,21 @@ struct ChangesCard: View {
                         if pushed {
                             afterPush("Committed and pushed.")
                         } else {
-                            withAnimation(.easeOut(duration: 0.15)) { phase = .pushOffer }
+                            withAnimation(Theme.quick) { phase = .pushOffer }
                         }
                     },
-                    onCancel: { withAnimation(.easeOut(duration: 0.15)) { phase = .ask } }
+                    onCancel: { withAnimation(Theme.quick) { phase = .ask } }
                 )
             case .pushOffer:
                 HStack(spacing: 8) {
-                    LucideIcon("circle-check", size: 13).foregroundStyle(Theme.textPositive)
+                    LucideIcon("circle-check", size: 16).foregroundStyle(Theme.success)
                     Text("Committed. Push to the remote now?")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.bodyMedium)
+                        .foregroundStyle(Theme.foreground)
                 }
                 Text("Push sends your commits to GitHub (or wherever the project's remote is) so other machines and people can get them.")
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                 if let error {
                     Text(error)
@@ -230,25 +221,25 @@ struct ChangesCard: View {
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ApprovalButton(label: "Push", primary: true) { push() }
                     HoustonButton(title: "Later", variant: .ghost, action: onDismiss)
                 }
             case .pushing:
                 HStack(spacing: 8) {
                     ToolPulse()
-                    Text("Pushing…").font(Theme.Fonts.body).foregroundStyle(Theme.textSecondary)
+                    Text("Pushing…").font(Theme.Fonts.body).foregroundStyle(Theme.mutedForeground)
                 }
             case .releaseOffer:
                 HStack(spacing: 8) {
-                    LucideIcon("circle-check", size: 13).foregroundStyle(Theme.textPositive)
+                    LucideIcon("circle-check", size: 16).foregroundStyle(Theme.success)
                     Text("Pushed. Release a new version now?")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.bodyMedium)
+                        .foregroundStyle(Theme.foreground)
                 }
                 Text("Builds, signs and publishes the app from what's on GitHub. It runs in a terminal so you can watch it.")
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
                 if let error {
                     Text(error)
@@ -256,14 +247,14 @@ struct ChangesCard: View {
                         .foregroundStyle(Theme.textDanger)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     ApprovalButton(label: "Release…", primary: true) { release() }
                     HoustonButton(title: "Not now", variant: .ghost, action: onDismiss)
                 }
             case let .done(text):
                 HStack(spacing: 8) {
-                    LucideIcon("circle-check", size: 13).foregroundStyle(Theme.textPositive)
-                    Text(text).font(Theme.Fonts.bodyMedium).foregroundStyle(Theme.text)
+                    LucideIcon("circle-check", size: 16).foregroundStyle(Theme.success)
+                    Text(text).font(Theme.Fonts.bodyMedium).foregroundStyle(Theme.foreground)
                 }
                 .task {
                     try? await Task.sleep(for: .seconds(3))
@@ -278,7 +269,7 @@ struct ChangesCard: View {
         error = nil
         Task {
             let result = await Task.detached(priority: .userInitiated) { GitActions.push(in: path) }.value
-            withAnimation(.easeOut(duration: 0.15)) {
+            withAnimation(Theme.quick) {
                 if result.ok {
                     afterPush("Pushed.")
                 } else {
@@ -297,7 +288,7 @@ extension ChangesCard {
         let path = path
         Task {
             let offer = await Task.detached { ReleasePrompt.applies(to: path) }.value
-            withAnimation(.easeOut(duration: 0.15)) {
+            withAnimation(Theme.quick) {
                 phase = offer ? .releaseOffer : .done(done)
             }
         }
@@ -395,44 +386,46 @@ struct GitPlainRows: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // The branch: glyph, name over its state, the next step's
-            // button at the right.
-            HStack(alignment: .center, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
+            // The branch, as a settings row: glyph, name (14 / 500) over
+            // its state (14 muted), the next step's button at the end.
+            // Padding 12 / 16, at least 56 tall.
+            HStack(alignment: .center, spacing: 12) {
                 BranchGlyph(item: item)
-                    .frame(width: 18, height: 18)
+                    .frame(width: 16, height: 16)
                     .frame(maxHeight: .infinity, alignment: .top)
-                    .padding(.top, 1)
-                VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 7) {
+                    .padding(.top, 2)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 8) {
                         Text(item.name)
-                            .font(.system(size: 14, weight: .semibold))
-                            .foregroundStyle(Theme.text)
+                            .font(Theme.Fonts.bodyMedium)
+                            .foregroundStyle(Theme.foreground)
                             .lineLimit(1)
                             .truncationMode(.middle)
                         CheckedOutDot()
                     }
                     Text(info.moduleStatus)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.text.opacity(0.85))
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(1)
                 }
-                Spacer(minLength: 4)
+                Spacer(minLength: 16)
                 if let next, !committing {
                     HoustonButton(
                         title: busy == next.key ? "…" : next.title,
                         variant: next.key == "commit" ? .primary : .secondary,
-                        size: .xs,
+                        size: .sm,
                         enabled: busy == nil, action: next.run
                     )
                     .help(help(for: next.key))
                 }
             }
             .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 6)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(minHeight: 56)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                     .fill(hovered ? Theme.rowHovered : .clear)
             )
             .contentShape(Rectangle())
@@ -448,22 +441,29 @@ struct GitPlainRows: View {
                     },
                     onCancel: { committing = false }
                 )
-                .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                        .fill(Theme.attachedWellFill.opacity(0.6))
-                )
+                .padding(12)
+                .mutedSurface()
             }
             if let notice {
-                HStack(alignment: .top, spacing: 6) {
-                    LucideIcon(notice.isError ? "circle-x" : "circle-check", size: 12)
+                // The alert shape (`InlineNotice`'s), written out because
+                // this text stays selectable: a git error is copied.
+                let tone = notice.isError ? Theme.destructive : Theme.success
+                HStack(alignment: .top, spacing: 12) {
+                    LucideIcon(notice.isError ? "circle-x" : "circle-check", size: 16)
+                        .foregroundStyle(tone)
+                        .padding(.top, 2)
                     Text(notice.text)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.foreground)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
                 }
-                .font(Theme.Fonts.secondary)
-                .foregroundStyle(notice.isError ? Theme.textDanger : Theme.textPositive)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .cardSurface(radius: Theme.Radius.lg, flat: true)
+                .accentBar(tone, radius: Theme.Radius.lg)
             }
         }
         .task(id: path) {

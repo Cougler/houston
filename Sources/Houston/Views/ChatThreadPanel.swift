@@ -52,8 +52,8 @@ struct ChatThreadPanel: View {
                                     + "and the terminal itself stays put."
                                 : "Ask about this part — the answer lands here, "
                                     + "and the main conversation stays put.")
-                                .font(Theme.Fonts.secondary)
-                                .foregroundStyle(Theme.textSecondary)
+                                .font(Theme.Fonts.body)
+                                .foregroundStyle(Theme.mutedForeground)
                         }
                         ForEach(exchanges) { message in
                             MessageView(
@@ -108,7 +108,7 @@ struct ChatThreadPanel: View {
                         .padding(.bottom, 8)
                     }
                 }
-                .animation(.easeOut(duration: 0.15), value: stickToBottom && showJump)
+                .animation(Theme.quick, value: stickToBottom && showJump)
                 .onChange(of: sendTick) {
                     // Asking again re-follows the new answer.
                     stickToBottom = true
@@ -148,53 +148,51 @@ struct ChatThreadPanel: View {
             ?? ChatModelChoice.fallback(for: target.harness)
     }
 
-    /// The paragraph this thread hangs off — a quote card with the rose bar.
+    /// The paragraph this thread hangs off: a quiet inset well with a
+    /// leading rule in the accent.
     private var anchorQuote: some View {
         HStack(alignment: .top, spacing: 8) {
-            RoundedRectangle(cornerRadius: 1.5)
+            Capsule()
                 .fill(Theme.buttonActiveStroke)
-                .frame(width: 3)
+                .frame(width: 2)
             Text(target.anchor)
-                .font(target.isTerminalThread ? Theme.Fonts.monoSmall : .system(size: 12))
+                .font(target.isTerminalThread ? Theme.Fonts.monoSmall : Theme.Fonts.ai)
                 .lineSpacing(2)
-                .foregroundStyle(Theme.textSecondary)
+                // Secondary text ON a muted surface.
+                .foregroundStyle(Theme.subtleForeground)
                 .lineLimit(target.isTerminalThread ? 12 : 4)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .fixedSize(horizontal: false, vertical: true)
-        .padding(10)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .fill(Theme.buttonFill.opacity(0.4))
-        )
+        .padding(12)
+        .mutedSurface()
     }
 
+    /// The small composer: the field box at radius xl, 44 tall, a 32pt
+    /// round send at the end.
     private var composer: some View {
         HStack(spacing: 8) {
             TextField("Reply in thread…", text: $question)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(Theme.Fonts.body)
                 .focused($inputFocused)
                 .onSubmit(send)
             Button(action: send) {
-                LucideIcon("arrow-up", size: 13)
+                LucideIcon("arrow-up", size: 16)
                     .foregroundStyle(Theme.ctaText)
-                    .frame(width: 26, height: 26)
+                    .frame(width: Theme.Control.sm, height: Theme.Control.sm)
                     .background(Circle().fill(Theme.ctaFill))
+                    .contentShape(Circle())
             }
             .buttonStyle(.plain)
             .disabled(trimmedQuestion.isEmpty)
-            .opacity(trimmedQuestion.isEmpty ? 0.4 : 1)
+            .opacity(trimmedQuestion.isEmpty ? 0.5 : 1)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .fill(Theme.gitPanelFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+        .padding(.leading, 16)
+        .padding(.trailing, 6)
+        .frame(minHeight: 44)
+        .fieldSurface(
+            radius: Theme.Radius.xl, fill: Theme.inputFill
         )
         .padding(.top, 8)
         .onAppear { inputFocused = true }

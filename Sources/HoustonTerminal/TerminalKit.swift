@@ -15,6 +15,10 @@ public enum TerminalKit {
     public static var onSurfaceAttached: (TerminalPane) -> Void = { _ in }
     /// A pane was torn down; its id is gone for good.
     public static var onTeardown: (_ paneID: String) -> Void = { _ in }
+    /// Shows a pane's right-click menu, for a host that draws its own
+    /// menus. The pane is already first responder when this runs. Nil:
+    /// the native `NSMenu.popUpContextMenu`.
+    public static var presentContextMenu: ((NSMenu, NSEvent, NSView) -> Void)?
 
     /// A controller for panes: font, cursor and padding in the base
     /// configuration (they hold across themes), colors from `theme`.

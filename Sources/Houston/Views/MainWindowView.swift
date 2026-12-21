@@ -307,13 +307,13 @@ struct MainWindowView: View {
     /// the title bar is transparent and full-size.
     private let trafficLightInset: CGFloat = 48
     /// The titlebar strip cover: an opaque plate in the app-background color
-    /// under the traffic lights + collapse/gear/bell cluster, drawn over the
+    /// under the traffic lights + collapse/gear cluster, drawn over the
     /// full-height sidebar. Its rounded bottom-trailing corner is what cuts
     /// the "wraps around the traffic lights" notch into the panel.
     private var stripCoverHeight: CGFloat { trafficLightInset - 16 }
-    /// Past the button cluster (ends at x≈152) with breathing room before
-    /// the corner; the 180pt sidebar minimum keeps the panel poking out.
-    private let stripCoverWidth: CGFloat = 166
+    /// Just past the two-button cluster (`TitlebarStrip`); the 180pt
+    /// sidebar minimum keeps the panel poking out.
+    private var stripCoverWidth: CGFloat { TitlebarStrip.plateWidth }
     /// The inset that keeps both columns' content clear of the titlebar
     /// plate. The panels themselves run full height behind it.
     private var sidebarTuckTop: CGFloat { stripCoverHeight - 1 }
@@ -831,7 +831,7 @@ struct MainWindowView: View {
             .fill(Color.clear)
             .frame(width: 1)
             .frame(maxHeight: .infinity)
-            .animation(.easeOut(duration: 0.12), value: dividerHovered)
+            .animation(Theme.quick, value: dividerHovered)
             .overlay(
                 Rectangle()
                     .fill(Color.clear)
@@ -1028,7 +1028,7 @@ struct MainWindowView: View {
                         path: NSHomeDirectory(), sessionFile: nil)
                 }
             ) {
-                LucideIcon("square-pen", size: 15)
+                LucideIcon("square-pen", size: 16)
                     .foregroundStyle(Theme.textSecondary)
             }
             .modifier(railTipHover(.newChat))
@@ -1038,7 +1038,7 @@ struct MainWindowView: View {
                 active: false,
                 action: { runAction("new-terminal") }
             ) {
-                LucideIcon("square-terminal", size: 15)
+                LucideIcon("square-terminal", size: 16)
                     .foregroundStyle(Theme.textSecondary)
             }
             .modifier(railTipHover(.newTerminal))
@@ -1055,11 +1055,11 @@ struct MainWindowView: View {
             ) {
                 // Same quiet language as the expanded row: neutral glyph,
                 // the count riding its corner in plain gray.
-                ServerGlyph(color: Theme.textSecondary, size: 15)
+                ServerGlyph(color: Theme.textSecondary, size: 16)
                     .overlay(alignment: .topTrailing) {
                         if !servers.devServers.isEmpty {
                             Text(String(servers.devServers.count))
-                                .font(.system(size: 8, weight: .semibold))
+                                .font(Theme.Fonts.count)
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.textSecondary)
                                 .offset(x: 7, y: -4)
@@ -1075,7 +1075,7 @@ struct MainWindowView: View {
                 active: showHistory,
                 action: { toggleHistory() }
             ) {
-                LucideIcon("history", size: 15)
+                LucideIcon("history", size: 16)
                     .foregroundStyle(Theme.textSecondary)
             }
             .modifier(railTipHover(.history))
@@ -1097,8 +1097,8 @@ struct MainWindowView: View {
                 ) {
                     LucideIcon(installer.isBusy
                         ? "refresh-ccw"
-                        : "circle-arrow-down", size: 15)
-                        .foregroundStyle(Theme.buttonActiveStroke)
+                        : "circle-arrow-down", size: 16)
+                        .foregroundStyle(Theme.brand)
                 }
                 .padding(.bottom, 12)
             }
@@ -1129,7 +1129,7 @@ struct MainWindowView: View {
     }
 
     /// The sidebar collapse/expand toggle, pinned to the titlebar strip
-    /// just right of the traffic lights (which end at x≈69) — the SAME
+    /// just right of the traffic lights (placed by `TrafficLights`) — the SAME
     /// spot in both states, so the control never jumps as the column
     /// swaps between sidebar and rail.
     private var collapseToggleLayer: some View {
@@ -1144,11 +1144,10 @@ struct MainWindowView: View {
             // removed 2026-09-23; EventFeed still drives the menubar dot.
             settingsMenu()
         }
-        .padding(.leading, 78)
-        // Centered on the traffic lights (12pt buttons, center y≈18),
-        // NOT in the 48pt strip — centering there sat the button ~6pt
-        // below the lights' line.
-        .padding(.top, 5)
+        .padding(.leading, TitlebarStrip.clusterLeading)
+        // On the strip's centre line, which the traffic lights share
+        // (`TrafficLights.place`), NOT centred in the 48pt strip.
+        .padding(.top, TitlebarStrip.centerY - Theme.Control.xs / 2)
         .frame(height: trafficLightInset, alignment: .top)
         // The strip cover: an opaque app-background plate under the lights
         // and buttons. The expanded sidebar runs full height beneath it, so
@@ -1184,16 +1183,11 @@ struct MainWindowView: View {
     }
 
     private func flyoutCard(_ content: some View) -> some View {
+        // The shared floating surface: popover fill, border, lg, md shadow.
+        // Its rows are a floating list's (see `FloatingListKey`).
         content
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                    .fill(Theme.menuFill)
-                    .shadow(color: Theme.floatShadowColor, radius: Theme.floatShadowRadius, x: 0, y: Theme.floatShadowY)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                    .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-            )
+            .environment(\.floatingList, true)
+            .floatingSurface()
     }
 
     /// The rail flyout: a second-layer card floating beside the rail,
@@ -1266,16 +1260,8 @@ struct MainWindowView: View {
                         setThemePicker(false)
                     }
                 )
-                .clipShape(RoundedRectangle(cornerRadius: Theme.radiusFloat))
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .fill(Theme.menuFill)
-                        .shadow(color: Theme.floatShadowColor, radius: Theme.floatShadowRadius, x: 0, y: Theme.floatShadowY)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                )
+                .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                .floatingSurface()
                 .onExitCommand { setThemePicker(false) }
                 .offset(
                     x: (sidebarCollapsed ? railWidth : sidebarWidth) + 6,
@@ -1682,9 +1668,9 @@ struct MainWindowView: View {
         // detached from the window edge. Docked: square and flush, part
         // of the page — a border there would read as a seam.
         .clipShape(RoundedRectangle(
-            cornerRadius: sheetDocked ? 0 : 16))
+            cornerRadius: sheetDocked ? 0 : Theme.Radius.xl, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: sheetDocked ? 0 : 16)
+            RoundedRectangle(cornerRadius: sheetDocked ? 0 : Theme.Radius.xl, style: .continuous)
                 .strokeBorder(Theme.borderSidebar, lineWidth: 1)
                 .opacity(sheetDocked ? 0 : 1)
         )
@@ -1737,9 +1723,9 @@ struct MainWindowView: View {
 
     private func capsSheetTitle(_ title: String) -> some View {
         Text(title)
-            .font(Theme.Fonts.meta)
-            .kerning(0.5)
-            .foregroundStyle(Theme.heading)
+            .font(Theme.Fonts.label)
+            .kerning(Theme.Fonts.labelKerning)
+            .foregroundStyle(Theme.subtleForeground)
     }
 
     /// Push/pop between the sheet's parent and child pages, with no
@@ -1894,7 +1880,7 @@ struct MainWindowView: View {
         if let capsule = capsuleDialog {
             GeometryReader { geo in
                 ZStack {
-                    Color.black.opacity(0.25)
+                    Theme.overlay
                         .contentShape(Rectangle())
                         .onTapGesture { closeCapsuleDialog() }
                     CapsuleDialog(
@@ -1969,7 +1955,7 @@ struct MainWindowView: View {
 
     private func rightSheetPlaceholder(_ message: String) -> some View {
         Text(message)
-            .font(Theme.Fonts.secondary)
+            .font(Theme.Fonts.body)
             .foregroundStyle(Theme.textSecondary)
             .multilineTextAlignment(.center)
             .padding(.horizontal, 24)
@@ -1991,13 +1977,13 @@ struct MainWindowView: View {
     }
 
     /// Vertical center of a rail row's tooltip: the rows stack from the
-    /// panel top in 36pt steps (30pt button + 6 spacing), with the rule
+    /// panel top in 38pt steps (32pt button + 6 spacing), with the rule
     /// block (5pt + 6 spacing) between the top trio and the sections;
-    /// the ~23pt tip card centers on the 30pt button.
+    /// the 28pt tip card centers on the 32pt button.
     private func railTipTop(_ tip: RailTipItem) -> CGFloat {
-        let rowTop = sidebarTuckTop + 14 + tip.row * 36
+        let rowTop = sidebarTuckTop + 14 + tip.row * 38
             + (tip.row >= 3 ? 11 : 0)
-        return rowTop + 3
+        return rowTop + 2
     }
 
     /// Hover wiring for one rail row — entering sets the tip, leaving
@@ -2021,22 +2007,22 @@ struct MainWindowView: View {
         case .servers: 0
         case .projects: 1
         }
-        // Panel top + inner padding (14), then the top four (30pt
+        // Panel top + inner padding (14), then the top four (32pt
         // buttons + 6pt spacings) and the rule block (5pt + 6 spacing)
-        // sit above the first flyout button; each further row is 36pt.
-        return sidebarTuckTop + 14 + 4 * 36 + 11 + index * 36
+        // sit above the first flyout button; each further row is 38pt.
+        return sidebarTuckTop + 14 + 4 * 38 + 11 + index * 38
     }
 
     @ViewBuilder
     private func railIcon(_ section: RailSection) -> some View {
         switch section {
         case .terminals:
-            LucideIcon("square-terminal", size: 15)
+            LucideIcon("square-terminal", size: 16)
                 .foregroundStyle(Theme.textSecondary)
         case .servers:
-            ServerGlyph(color: Theme.textSecondary, size: 15)
+            ServerGlyph(color: Theme.textSecondary, size: 16)
         case .projects:
-            LucideIcon("folder", size: 15)
+            LucideIcon("folder", size: 16)
                 .foregroundStyle(Theme.textSecondary)
         }
     }
@@ -2100,25 +2086,23 @@ struct MainWindowView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                // Same quiet treatment as the expanded sidebar's section
-                // headers — the popover is the same section, restyled.
-                Text(title.uppercased())
-                    .font(Theme.Fonts.meta)
-                    .kerning(0.5)
-                    .foregroundStyle(Theme.heading)
+                // A floating list's group label (12pt medium, muted, 28
+                // tall), 4 + 8 in from the surface like the rows' text.
+                FloatingListLabel(title: title)
                 Spacer(minLength: 8)
                 if count > 0 {
+                    // A quiet count badge: 12pt medium in a pill.
                     Text("\(count)")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 7)
+                        .font(Theme.Fonts.secondaryMedium)
+                        .monospacedDigit()
+                        .foregroundStyle(Theme.mutedForeground)
+                        .padding(.horizontal, 8)
                         .padding(.vertical, 2)
-                        .background(Capsule().fill(Theme.rowSelected))
+                        .background(Capsule().fill(Theme.accent))
+                        .padding(.trailing, 8)
                 }
             }
-            .padding(.horizontal, 14)
-            .padding(.top, 12)
-            .padding(.bottom, 10)
+            .padding(.horizontal, FloatingList.padding)
             ScrollView {
                 VStack(spacing: 0) { rows() }
             }
@@ -2127,7 +2111,10 @@ struct MainWindowView: View {
             footer()
         }
         .frame(width: width)
-        .padding(.bottom, 8)
+        // The surface's 4pt padding, top and bottom; the rows bring their
+        // own 4 at the sides (`RowChrome`'s inset), so a separator can
+        // run edge to edge.
+        .padding(.vertical, FloatingList.padding)
     }
 
     /// A pinned popover footer: hairline, then an action row.
@@ -2135,12 +2122,12 @@ struct MainWindowView: View {
         _ title: String, action: @escaping () -> Void
     ) -> some View {
         VStack(spacing: 4) {
+            // A floating list's separator: 1pt, 4pt margin, edge to edge.
             Rectangle()
-                .fill(Theme.borderSidebar)
+                .fill(Theme.border)
                 .frame(height: 1)
-                .padding(.horizontal, 10)
-                .padding(.top, 6)
-            PopoverRow(height: 30, action: action) { hovered in
+                .padding(.top, 4)
+            PopoverRow(height: 32, action: action) { hovered in
                 actionRowLabel(title: title, hovered: hovered)
             }
         }
@@ -2182,7 +2169,7 @@ struct MainWindowView: View {
         ) {
             if terminalPaths.isEmpty {
                 railEmptyState("No terminals open") {
-                    LucideIcon("square-terminal", size: 22)
+                    LucideIcon("square-terminal", size: 20)
                         .foregroundStyle(Theme.heading)
                 }
             }
@@ -2197,12 +2184,12 @@ struct MainWindowView: View {
                         onClose: { closeTerminal(path) }
                     )
                 }
-                .contextMenu {
+                .dropdownContextMenu {
                     if let main = list.first {
-                        Button("Rename…") { promptRenameTerminal(path: path, tabID: main.id) }
-                        Divider()
+                        .item("Rename…") { promptRenameTerminal(path: path, tabID: main.id) }
+                        .separator
                     }
-                    Button("Close Terminal", role: .destructive) { closeTerminal(path) }
+                    .item("Close Terminal", destructive: true) { closeTerminal(path) }
                 }
                 ForEach(list.dropFirst()) { tab in
                     PopoverRow(
@@ -2217,10 +2204,10 @@ struct MainWindowView: View {
                             onClose: { terminals.closeTab(path: path, tabID: tab.id) }
                         )
                     }
-                    .contextMenu {
-                        Button("Rename…") { promptRenameTerminal(path: path, tabID: tab.id) }
-                        Divider()
-                        Button("Close Terminal", role: .destructive) {
+                    .dropdownContextMenu {
+                        .item("Rename…") { promptRenameTerminal(path: path, tabID: tab.id) }
+                        .separator
+                        .item("Close Terminal", destructive: true) {
                             terminals.closeTab(path: path, tabID: tab.id)
                         }
                     }
@@ -2243,18 +2230,18 @@ struct MainWindowView: View {
         return railPopoverPanel(
             title: "Servers",
             count: list.count,
-            rowsHeight: list.isEmpty ? railEmptyStateHeight : CGFloat(list.count) * 42
+            rowsHeight: list.isEmpty ? railEmptyStateHeight : CGFloat(list.count) * 44
         ) {
             if list.isEmpty {
                 railEmptyState(
                     "No dev servers running",
                     "Start one — npm run dev, vite — and it appears here with a health light."
                 ) {
-                    ServerGlyph(color: Theme.heading, size: 22)
+                    ServerGlyph(color: Theme.heading, size: 20)
                 }
             } else {
                 ForEach(list) { server in
-                    PopoverRow(height: 42, action: {
+                    PopoverRow(height: 44, action: {
                         setRailPopover(nil)
                         if let cwd = server.cwd {
                             select(.project(cwd))
@@ -2300,7 +2287,7 @@ struct MainWindowView: View {
                     "No projects yet",
                     "Add a repo or a folder of projects to build your library."
                 ) {
-                    LucideIcon("folder", size: 22)
+                    LucideIcon("folder", size: 20)
                         .foregroundStyle(Theme.heading)
                 }
             }
@@ -2322,8 +2309,10 @@ struct MainWindowView: View {
            let content = view.window?.contentView {
             let rect = view.convert(view.bounds, to: nil)
             let rows = projectGroups.other.reduce(0) { $0 + height(for: $1) }
-            // Header (~38) + rows (capped like every flyout) + bottom pad.
-            let card = 38 + min(rows, 400) + 8
+            // Padding (4) + label (28) + rows (capped like every flyout)
+            // + padding (4).
+            let card = FloatingList.padding + FloatingList.labelHeight
+                + min(rows, 400) + FloatingList.padding
             let top = content.bounds.height - rect.maxY - 6
             otherProjectsFlyoutY = max(sidebarTuckTop, min(top, content.bounds.height - card - 12))
         }
@@ -2358,12 +2347,18 @@ struct MainWindowView: View {
                 }) { hovered in
                     otherProjectsRow(
                         title: title,
-                        hovered: hovered || railOtherProjectsShown || pinDropTarget == false
+                        hovered: hovered || railOtherProjectsShown || pinDropTarget == false,
+                        inFlyout: true
                     )
                     // Same anchor as the sidebar's row (only one of the
                     // two is ever mounted): the drag zones hang off it.
                     .background(PullHoverAnchorView(anchor: otherProjectsAnchor).allowsHitTesting(false))
                 }
+            } else if case let .divider(key) = entry, key != Self.pinSlotKey {
+                // The line between pinned and other projects, as a
+                // floating list's separator: `border`, 4 above and below,
+                // edge to edge (same 9pt the sidebar's hairline takes).
+                FloatingListSeparator(bleed: 0)
             } else {
                 ProjectPopoverRow(
                     height: height(for: entry),
@@ -2451,7 +2446,7 @@ struct MainWindowView: View {
         if let docTarget {
             GeometryReader { geo in
                 ZStack {
-                    Color.black.opacity(0.5)
+                    Theme.overlay
                         .contentShape(Rectangle())
                         .onTapGesture { closeDocument() }
                     DocumentEditorView(
@@ -2465,12 +2460,14 @@ struct MainWindowView: View {
                         width: min(geo.size.width * 0.95, 960),
                         height: geo.size.height * 0.95
                     )
-                    .clipShape(RoundedRectangle(cornerRadius: 14))
+                    // A modal page: radius xl, 1pt border, xl shadow (on
+                    // the surface behind the clipped editor).
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
                     .overlay(
-                        RoundedRectangle(cornerRadius: 14)
-                            .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                        RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                            .strokeBorder(Theme.border, lineWidth: 1)
                     )
-                    .shadow(color: .black.opacity(0.35), radius: 30, y: 12)
+                    .dialogSurface()
                     .onExitCommand { closeDocument() }
                 }
                 .frame(width: geo.size.width, height: geo.size.height)
@@ -2484,7 +2481,7 @@ struct MainWindowView: View {
     private var connectionsDialogLayer: some View {
         if let request = connectionsRequest {
             ZStack {
-                Color.black.opacity(0.4)
+                Theme.overlay
                     .contentShape(Rectangle())
                     .onTapGesture { connectionsRequest = nil }
                 ConnectionsDialog(
@@ -2502,7 +2499,7 @@ struct MainWindowView: View {
     private var mcpDialogLayer: some View {
         if let path = mcpDialogPath {
             ZStack {
-                Color.black.opacity(0.4)
+                Theme.overlay
                     .contentShape(Rectangle())
                     .onTapGesture { mcpDialogPath = nil }
                 MCPServersDialog(store: mcp, path: path, onClose: { mcpDialogPath = nil })
@@ -2518,7 +2515,7 @@ struct MainWindowView: View {
     private var providerKeyDialogLayer: some View {
         if let provider = providerAuth.keyPrompt {
             ZStack {
-                Color.black.opacity(0.25)
+                Theme.overlay
                     .contentShape(Rectangle())
                     .onTapGesture { providerAuth.keyPrompt = nil }
                 ProviderKeyDialog(
@@ -2643,19 +2640,23 @@ struct MainWindowView: View {
     /// Shared chrome for the "+ New" / "+ Add" rows.
     /// The "Other projects" row: the sidebar's fold, and the rail
     /// flyout's submenu opener.
-    private func otherProjectsRow(title: String, hovered: Bool) -> some View {
-        HStack(spacing: 9) {
-            LucideIcon("folder", size: 14)
+    private func otherProjectsRow(
+        title: String, hovered: Bool, inFlyout: Bool = false
+    ) -> some View {
+        // In the rail flyout it is a submenu's trigger: 16pt icons.
+        let box: CGFloat = inFlyout ? 16 : 18
+        return HStack(spacing: 8) {
+            LucideIcon("folder", size: 16)
                 .foregroundStyle(Theme.textSecondary)
-                .frame(width: 18, height: 18)
+                .frame(width: box, height: box)
             Text(title)
-                .font(.system(size: 14))
+                .font(Theme.Fonts.body)
                 .foregroundStyle(Theme.text.opacity(0.85))
                 .lineLimit(1)
             Spacer(minLength: 0)
-            LucideIcon("chevron-right", size: 13)
+            LucideIcon("chevron-right", size: inFlyout ? 16 : 14)
                 .foregroundStyle(Theme.textSecondary)
-                .frame(width: 18, height: 18)
+                .frame(width: box, height: box)
         }
         .padding(.vertical, 2)
         .modifier(RowChrome(hovered: hovered, selected: false))
@@ -2666,11 +2667,11 @@ struct MainWindowView: View {
         title: String, hovered: Bool, icon: String = "plus"
     ) -> some View {
         HStack(spacing: 8) {
-            LucideIcon(icon, size: 13)
+            LucideIcon(icon, size: 16)
                 .foregroundStyle(Theme.textSecondary)
                 .frame(width: 16, height: 16)
             Text(title)
-                .font(.system(size: 14))
+                .font(Theme.Fonts.body)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
             Spacer(minLength: 0)
@@ -2764,23 +2765,23 @@ struct MainWindowView: View {
                         title: server.project ?? server.command,
                         subtitle: "localhost:" + String(server.port),
                         onTap: { onOpen(server.id) },
-                        icon: { ServerGlyph(color: Theme.dotActive, size: 15) }
+                        icon: { ServerGlyph(color: Theme.dotActive, size: 16) }
                     )
-                    .contextMenu {
-                        Button("Open in Browser") {
+                    .dropdownContextMenu {
+                        .item("Open in Browser") {
                             Actions.openExternal(server.url)
                         }
                         if let cwd = server.cwd {
-                            Button("Open Terminal Here") {
+                            .item("Open Terminal Here") {
                                 _ = terminals.pane(for: cwd)
                                 selection = .project(cwd)
                             }
-                            Button("Reveal in Finder") {
+                            .item("Reveal in Finder") {
                                 Actions.revealInFinder(path: cwd)
                             }
                         }
-                        Divider()
-                        Button("Stop Server") { Actions.killPid(server.pid) }
+                        .separator
+                        .item("Stop Server") { Actions.killPid(server.pid) }
                     }
                 }
             }
@@ -2789,7 +2790,7 @@ struct MainWindowView: View {
                 Text("No stopped servers")
                     .font(Theme.Fonts.secondary)
                     .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .padding(.bottom, 10)
             } else {
                 ForEach(servers.recents, id: \.id) { recent in
@@ -2798,20 +2799,20 @@ struct MainWindowView: View {
                         subtitle: "was localhost:" + String(recent.port),
                         titleTint: Theme.textSecondary,
                         onTap: { onOpen(recent.id) },
-                        icon: { ServerGlyph(color: Theme.textSecondary, size: 15) }
+                        icon: { ServerGlyph(color: Theme.textSecondary, size: 16) }
                     )
-                    .contextMenu {
-                        Button("Open Terminal Here") {
+                    .dropdownContextMenu {
+                        .item("Open Terminal Here") {
                             _ = terminals.pane(for: recent.projectPath)
                             selection = .project(recent.projectPath)
                         }
-                        Button("Reveal in Finder") {
+                        .item("Reveal in Finder") {
                             Actions.revealInFinder(path: recent.projectPath)
                         }
-                        Divider()
+                        .separator
                         // Temporary by design: the row returns the next
                         // time a server runs (and stops) in this project.
-                        Button("Remove") {
+                        .item("Remove") {
                             if rightPanel == .server(recent.id) {
                                 closeRightPanel()
                             }
@@ -2883,15 +2884,14 @@ struct MainWindowView: View {
                     withAnimation(Theme.quick) { barDropdown = nil }
                 }
                 .padding(.top, chipFrame.maxY)
-            VStack(alignment: .leading, spacing: 2) {
-                // Same header grammar and control size as the side
-                // panel's module cards: caps title, then the square
-                // add + move controls in the corner.
+            VStack(alignment: .leading, spacing: 0) {
+                // The module's name as the list's group label (12pt
+                // medium, muted, 28 tall), with the same square add +
+                // move controls as the side panel's module cards.
                 HStack(spacing: 6) {
-                    Text(item.rawValue.uppercased())
-                        .font(.system(size: 11, weight: .semibold))
-                        .kerning(0.8)
-                        .foregroundStyle(Theme.heading)
+                    Text(item == .mcps ? "MCPs" : item.rawValue.capitalized)
+                        .font(Theme.Fonts.secondaryMedium)
+                        .foregroundStyle(Theme.mutedForeground)
                         .padding(.leading, 8)
                     Spacer(minLength: 8)
                     // Branches has no "+": New Worktree lives in the
@@ -2924,11 +2924,12 @@ struct MainWindowView: View {
                         )
                     }
                 }
-                .frame(height: 28)
+                .frame(height: FloatingList.labelHeight)
                 // Its controls' tips hang below, over the rows.
                 .zIndex(1)
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
+                    // Menu rows touch: no gap between them.
+                    VStack(alignment: .leading, spacing: 0) {
                         dropdownRows(item, path: path)
                     }
                 }
@@ -2936,21 +2937,11 @@ struct MainWindowView: View {
                 .frame(maxHeight: 340)
                 .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(6)
+            // A floating list: 4pt padding inside the shared surface.
+            .padding(FloatingList.padding)
             .frame(width: width)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                    .fill(Theme.menuFill)
-                    .shadow(
-                        color: Theme.floatShadowColor,
-                        radius: Theme.floatShadowRadius,
-                        x: 0, y: Theme.floatShadowY
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                    .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-            )
+            .environment(\.floatingList, true)
+            .floatingSurface()
             .offset(x: x, y: chipFrame.maxY + 8)
             .transition(.opacity.combined(with: .offset(y: -6)))
         }
@@ -3031,11 +3022,7 @@ struct MainWindowView: View {
     }
 
     private func dropdownEmpty(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 13))
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 8)
-            .frame(height: 26)
+        ModuleEmptyRow(text: text)
     }
 
     /// A running server's card, floated beside its anchor. Anchors near
@@ -3087,22 +3074,10 @@ struct MainWindowView: View {
                     rightSheetPlaceholder("This server is no longer listening.")
                 }
             }
-            .padding(18)
+            .padding(16)
             .frame(width: 300)
             .fixedSize(horizontal: false, vertical: true)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                    .fill(Theme.menuFill)
-                    .shadow(
-                        color: Theme.floatShadowColor,
-                        radius: Theme.floatShadowRadius,
-                        x: 0, y: Theme.floatShadowY
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                    .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-            )
+            .floatingSurface()
             .offset(x: x, y: y)
             .transition(.opacity.combined(with: .offset(x: -8)))
         }
@@ -3125,32 +3100,23 @@ struct MainWindowView: View {
                         ServerFlyoutCard(
                             server: server, share: share, relay: relay,
                             onBack: {
-                                withAnimation(.easeOut(duration: 0.15)) {
+                                withAnimation(Theme.quick) {
                                     popoverServerID = nil
                                 }
                             }
                         )
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
                     } else {
+                        // Page one is a floating list: 4pt padding.
                         serversFlyoutList
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(FloatingList.padding)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(16)
                 .frame(width: 300)
                 .fixedSize(horizontal: false, vertical: true)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .fill(Theme.menuFill)
-                        .shadow(
-                            color: Theme.floatShadowColor,
-                            radius: Theme.floatShadowRadius,
-                            x: 0, y: Theme.floatShadowY
-                        )
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-                )
+                .floatingSurface()
                 .offset(
                     x: rowFrame.maxX + 10,
                     y: max(8, rowFrame.minY - 8)
@@ -3163,42 +3129,41 @@ struct MainWindowView: View {
     /// Page one: active servers only — name over its green localhost
     /// address, chevron trailing.
     private var serversFlyoutList: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text("Servers")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.text)
-                .padding(.bottom, 8)
+        VStack(alignment: .leading, spacing: 0) {
+            FloatingListLabel(title: "Servers")
             if servers.devServers.isEmpty {
                 // Empty state: glyph in a soft tile, a title, one line on
                 // how a server gets here. Centered in the card.
-                VStack(spacing: 10) {
-                    ServerGlyph(color: Theme.textSecondary, size: 18)
+                VStack(spacing: 12) {
+                    // The empty state's media tile: 40pt, radius lg, muted.
+                    ServerGlyph(color: Theme.textSecondary, size: 20)
                         .frame(width: 40, height: 40)
                         .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                                .fill(Theme.buttonFill)
+                            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                                .fill(Theme.attachedWellFill)
                         )
                         .overlay(
-                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                                .strokeBorder(Theme.border, lineWidth: 1)
                         )
                     VStack(spacing: 4) {
                         Text("No servers running")
-                            .font(.system(size: 13, weight: .medium))
+                            .font(Theme.Fonts.bodyMedium)
                             .foregroundStyle(Theme.text)
                         Text("Start a dev server in any terminal and it shows up here.")
-                            .font(.system(size: 12))
+                            .font(Theme.Fonts.body)
                             .foregroundStyle(Theme.textSecondary)
                             .multilineTextAlignment(.center)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 14)
             }
             ForEach(servers.devServers, id: \.id) { server in
                 ServerFlyoutListRow(server: server) {
-                    withAnimation(.easeOut(duration: 0.15)) {
+                    withAnimation(Theme.quick) {
                         popoverServerID = server.id
                     }
                 }
@@ -3216,7 +3181,7 @@ struct MainWindowView: View {
                 }
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
     }
@@ -3227,93 +3192,92 @@ struct MainWindowView: View {
     /// straight from ghostty's catalog. A bare glyph on the rail; an
     /// icon+label row in the expanded footer's stack.
     private func settingsMenu(labeled: Bool = false) -> some View {
-        Menu {
-            Picker("Appearance", selection: appearanceBinding) {
-                Text("System").tag("system")
-                Text("Light").tag("light")
-                Text("Dark").tag("dark")
-            }
-            .pickerStyle(.inline)
-
-            // The catalog is ~485 themes — a submenu ran past the screen and
-            // couldn't be searched. A Button here dismisses the menu, then
-            // the popover below opens on the gear.
-            Button("Terminal Theme…") {
-                setThemePicker(true)
-            }
-
-            Button("Accent Color…") {
-                showChatColors = true
-            }
-
-            Divider()
-
-            Section("Status Bar") {
-                Toggle("Hide", isOn: statusBarCollapsedBinding)
-                Toggle("Disable", isOn: statusBarDisabledBinding)
-                Menu("Items") {
-                    Toggle("Model", isOn: statusBarItemBinding("model"))
-                    Toggle("Context", isOn: statusBarItemBinding("context"))
-                    Toggle("Cost", isOn: statusBarItemBinding("cost"))
-                    Toggle("MCP", isOn: statusBarItemBinding("mcp"))
-                    Toggle("Peak Hours", isOn: statusBarItemBinding("peak"))
-                    Toggle("Rate Limits", isOn: statusBarItemBinding("limits"))
+        DropdownMenu {
+            .label("Appearance")
+            for (title, mode) in [("System", "system"), ("Light", "light"), ("Dark", "dark")] {
+                .radio(title, selected: settings.appearance == mode) {
+                    appearanceBinding.wrappedValue = mode
                 }
             }
+            .separator
 
-            Divider()
+            // The catalog is ~485 themes: a submenu ran past the screen and
+            // couldn't be searched. The item closes the menu, then the
+            // picker opens beside the sidebar.
+            .item("Terminal Theme…") {
+                setThemePicker(true)
+            }
+            .item("Accent Color…") {
+                showChatColors = true
+            }
+            .separator
+            .label("Status Bar")
+            .check("Hide", isOn: settings.statusBarCollapsed) {
+                statusBarCollapsedBinding.wrappedValue.toggle()
+            }
+            .check("Disable", isOn: settings.statusBarDisabled) {
+                statusBarDisabledBinding.wrappedValue.toggle()
+            }
+            .submenu("Items") {
+                for (title, key) in [
+                    ("Model", "model"), ("Context", "context"), ("Cost", "cost"),
+                    ("MCP", "mcp"), ("Peak Hours", "peak"), ("Rate Limits", "limits"),
+                ] {
+                    .check(title, isOn: !settings.statusBarHiddenItems.contains(key)) {
+                        statusBarItemBinding(key).wrappedValue.toggle()
+                    }
+                }
+            }
+            .separator
 
             if statusFeedInstalled {
-                Button("Disable Claude Status Bar") {
+                .item("Disable Claude Status Bar") {
                     StatusLineFeed.restore()
                     statusFeedInstalled = false
                 }
             } else {
-                Button("Enable Claude Status Bar…") {
+                .item("Enable Claude Status Bar…") {
                     showStatusPrompt = true
                 }
             }
 
             if notifyInstalled {
-                Button("Disable Needs-You Notifications") {
+                .item("Disable Needs-You Notifications") {
                     NotifyFeed.restore()
                     notifyInstalled = false
                 }
                 // Hooks are feeding events but macOS is holding the banners.
                 if notify.bannersBlocked {
-                    Button("Allow Notifications in System Settings…") {
+                    .item("Allow Notifications in System Settings…") {
                         NotifyStore.openSystemNotificationSettings()
                     }
                 } else if notify.authorization == .notDetermined {
-                    Button("Allow Notifications…") {
+                    .item("Allow Notifications…") {
                         notify.requestAuthorization { granted in
                             if !granted { showNotifyDenied = true }
                         }
                     }
                 }
             } else {
-                Button("Notify When Claude Needs You…") {
+                .item("Notify When Claude Needs You…") {
                     showNotifyPrompt = true
                 }
             }
+            .separator
 
-            Divider()
-
-            Button("Show Onboarding") {
+            .item("Show Onboarding") {
                 withAnimation(.easeOut(duration: 0.3)) {
                     showOnboarding = true
                     sidebarRevealed = false
                 }
             }
-            Button("Check for Updates…") {
+            .item("Check for Updates…") {
                 UpdateChecker.shared.checkInteractively()
             }
-        } label: {
-            GearLabel(labeled: labeled)
+        } label: { open in
+            GearLabel(labeled: labeled, active: open)
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("Appearance and terminal theme")
     }
@@ -3465,7 +3429,7 @@ struct MainWindowView: View {
             // the fixed collapse/gear/bell controls, collapsed or not.
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(headerTitle)
-                    .font(.system(size: 14, weight: .bold))
+                    .font(Theme.Fonts.bodySemibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 if let subtitle = headerSubtitle {
@@ -3503,7 +3467,7 @@ struct MainWindowView: View {
                     .font(Theme.Fonts.bodyMedium)
                     .foregroundStyle(Theme.text)
                     .padding(.horizontal, 12)
-                    .frame(height: 30)
+                    .frame(height: Theme.Control.sm)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -3522,14 +3486,17 @@ struct MainWindowView: View {
     private func launchButton(for path: String) -> some View {
         HStack(spacing: 6) {
             Button {
-                guard !agentMenuOpen, let anchor = agentMenuBox.view else { return }
+                guard !agentMenuOpen, let anchor = agentMenuBox.view,
+                      let window = anchor.window else { return }
+                // Under the whole split button: its chrome starts 12pt
+                // left of this label.
+                var rect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
+                rect.origin.x -= 12
+                rect.size.width += 12
                 agentMenuOpen = true
-                DispatchQueue.main.async {
-                    agentMenu().popUp(
-                        positioning: nil,
-                        at: NSPoint(x: -12, y: -6),
-                        in: anchor
-                    )
+                // Houston's menu returns at once (a native one blocked
+                // until it closed), so the open state ends in `onClose`.
+                MenuPresenter.show(agentMenu(), below: rect, align: .leading) {
                     agentMenuOpen = false
                 }
             } label: {
@@ -3537,10 +3504,10 @@ struct MainWindowView: View {
                     Text(launchAgent.shortLabel)
                         .font(Theme.Fonts.bodyMedium)
                         .foregroundStyle(Theme.text)
-                    LucideIcon("chevron-down", size: 10)
+                    LucideIcon("chevron-down", size: 12)
                         .foregroundStyle(Theme.text.opacity(0.75))
                 }
-                .frame(height: 30)
+                .frame(height: Theme.Control.sm)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -3548,7 +3515,7 @@ struct MainWindowView: View {
 
             Rectangle()
                 .fill(Theme.buttonStroke)
-                .frame(width: 1, height: 30)
+                .frame(width: 1, height: Theme.Control.sm)
 
             Button {
                 if terminals.installedAgents.contains(launchAgent) {
@@ -3557,9 +3524,9 @@ struct MainWindowView: View {
                     pendingInstall = launchAgent
                 }
             } label: {
-                LucideIcon("play", size: 13)
+                LucideIcon("play", size: 14)
                     .foregroundStyle(Theme.text)
-                    .frame(width: 24, height: 30)
+                    .frame(width: 24, height: Theme.Control.sm)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -3592,18 +3559,15 @@ struct MainWindowView: View {
 
     /// The harness picker's menu: installed agents plain, uninstalled ones
     /// marked and routed to the install prompt.
-    private func agentMenu() -> NSMenu {
-        let menu = NSMenu()
+    @MenuBuilder
+    private func agentMenu() -> [MenuEntry] {
         for agent in CodingAgent.launchable {
             if terminals.installedAgents.contains(agent) {
-                menu.addItem(ClosureMenuItem(agent.label) { launchAgent = agent })
+                .item(agent.label) { launchAgent = agent }
             } else {
-                let item = ClosureMenuItem(agent.label) { pendingInstall = agent }
-                item.image = SVGIcon.template(named: "lucide/circle-arrow-down")
-                menu.addItem(item)
+                .item(agent.label, icon: "circle-arrow-down") { pendingInstall = agent }
             }
         }
-        return menu
     }
 
     private var headerTitle: String {
@@ -3740,7 +3704,7 @@ struct MainWindowView: View {
                                 .transition(.opacity)
                         }
                     }
-                    .animation(.easeOut(duration: 0.12), value: imageDropTargeted)
+                    .animation(Theme.quick, value: imageDropTargeted)
                 }
             }
         } else {
@@ -4301,19 +4265,19 @@ struct MainWindowView: View {
     private func chatListPanel(for path: String) -> some View {
         let onRoot = projectPanelServer == nil
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                LucideIcon("folder", size: 17)
+            HStack(spacing: 8) {
+                LucideIcon("folder", size: 16)
                     .foregroundStyle(Theme.text)
                 Text(name(of: path).uppercased())
-                    .font(.system(size: 15, weight: .semibold))
-                    .kerning(0.6)
+                    .font(Theme.Fonts.title)
+                    .kerning(Theme.Fonts.labelKerning)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 ControlIconButton(
                     icon: "chevron-up",
                     help: "Collapse the panel",
-                    circleSize: 30,
+                    circleSize: 32,
                     action: { setChatsPanelCollapsed(true) }
                 )
             }
@@ -4346,7 +4310,7 @@ struct MainWindowView: View {
             // New chat / terminal live at the panel's foot (per the
             // mock), only on the root page.
             if onRoot {
-                HStack(spacing: 10) {
+                HStack(spacing: 8) {
                     footPill("+ Chat") { newChat(in: path) }
                     footPill("+ Terminal") {
                         _ = terminals.pane(for: path)
@@ -4367,7 +4331,7 @@ struct MainWindowView: View {
         let recent = live.isEmpty
             ? servers.recents.first(where: { $0.projectPath == path })
             : nil
-        return HStack(spacing: 10) {
+        return HStack(spacing: 6) {
             ForEach(live, id: \.id) { server in
                 statusPill(
                     "Localhost:" + String(server.port), running: true
@@ -4382,48 +4346,38 @@ struct MainWindowView: View {
         }
     }
 
-    /// The mock's pill: status dot + label on the recessed tile fill.
+    /// The status pill: the md chip (32pt pill, 12pt medium, raised fill
+    /// and edge) led by a status dot.
     private func statusPill(
         _ label: String, running: Bool, action: @escaping () -> Void
     ) -> some View {
         Button(action: action) {
-            HStack(spacing: 7) {
+            HStack(spacing: 6) {
                 Circle()
-                    .fill(running
-                        ? Theme.dotActive
-                        : Theme.textSecondary.opacity(0.5))
+                    .fill(running ? Theme.dotActive : Theme.dotIdle)
                     .frame(width: 6, height: 6)
                 Text(label)
-                    .font(.system(size: 13))
+                    .font(Theme.Fonts.secondaryMedium)
                     .foregroundStyle(running ? Theme.text : Theme.textSecondary)
                     .lineLimit(1)
             }
-            .padding(.horizontal, 14)
-            .frame(height: 38)
-            .background(
-                RoundedRectangle(cornerRadius: 12).fill(Theme.tileFill)
-            )
-            .contentShape(RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 12)
+            .frame(height: Theme.Control.sm)
+            .background(Capsule().fill(Theme.raisedBg))
+            .overlay(Capsule().strokeBorder(Theme.raisedBorder, lineWidth: 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
     }
 
-    /// The foot's "+ Chat" / "+ Terminal" pill.
+    /// The foot's "+ Chat" / "+ Terminal" button: outline, full width.
     private func footPill(
         _ label: String, action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.text)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background(
-                    RoundedRectangle(cornerRadius: 12).fill(Theme.tileFill)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
+        HoustonButton(
+            title: label, variant: .outline, size: .regular,
+            fullWidth: true, action: action
+        )
     }
 
     // MARK: - Project workspace panel (2026-09-23 floating canvas)
@@ -4756,8 +4710,10 @@ struct MainWindowView: View {
         // The bar HUGS its content and floats centered: a pill, not a
         // strip.
         .fixedSize(horizontal: true, vertical: false)
+        // Radius xl: the 32pt track (radius lg) sits 4pt inside, so the
+        // corners stay concentric.
         .background(ChromeGlass(
-            shape: RoundedRectangle(cornerRadius: Theme.radiusFloat),
+            shape: RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous),
             flat: inTerminalView
         ))
     }
@@ -4765,30 +4721,27 @@ struct MainWindowView: View {
     /// The project name is a switcher: pick another project and the
     /// whole workspace retargets to it.
     private func projectSwitcher(_ path: String) -> some View {
-        Menu {
-            ForEach(store.pinnedProjects, id: \.self) { project in
-                Toggle(displayProjectName(project), isOn: Binding(
-                    get: { project == path },
-                    set: { _ in switchWorkspaceProject(to: project) }
-                ))
+        DropdownMenu {
+            for project in store.pinnedProjects {
+                .radio(displayProjectName(project), selected: project == path) {
+                    switchWorkspaceProject(to: project)
+                }
             }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 Text(displayProjectName(path))
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(Theme.Fonts.bodySemibold)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 LucideIcon("chevron-down", size: 12)
                     .foregroundStyle(Theme.textSecondary)
             }
-            // The whole 30pt block takes the click, not just the glyphs.
+            // The whole 32pt block takes the click, not just the glyphs.
             .padding(.horizontal, 10)
-            .frame(height: 30)
+            .frame(height: Theme.Control.sm)
             .contentShape(Rectangle())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("Switch project")
     }
@@ -4839,8 +4792,12 @@ struct MainWindowView: View {
             }
             SurfaceAddButton(help: "New terminal") { newTerminal(in: path) }
         }
+        // A TRACK: 32pt tall, 3pt padding, radius lg, muted fill.
         .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.text.opacity(0.05)))
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .fill(Theme.muted)
+        )
         .fixedSize()
         .contentShape(Rectangle())
         .onHover { inside in
@@ -4850,7 +4807,7 @@ struct MainWindowView: View {
             terminalsHoverTask = Task { @MainActor in
                 try? await Task.sleep(for: .milliseconds(inside ? 180 : 450))
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.16)) { terminalsExpanded = inside }
+                withAnimation(Theme.slow) { terminalsExpanded = inside }
             }
         }
     }
@@ -4927,21 +4884,22 @@ struct MainWindowView: View {
     /// dropdown its chip would, hung off this chip (it publishes the
     /// hidden items' anchors).
     private func moreChip(_ hidden: [WorkspaceItem], path: String) -> some View {
-        Menu {
-            ForEach(hidden, id: \.self) { item in
-                Button(moreLabel(item, path: path)) { toggleBarDropdown(item) }
+        DropdownMenu {
+            for item in hidden {
+                .item(moreLabel(item, path: path)) { toggleBarDropdown(item) }
             }
         } label: {
-            // Three dots in a 30pt rounded square, the chips' height.
-            LucideIcon("ellipsis", size: 15)
+            // Three dots in a 32pt rounded square, the chips' height.
+            LucideIcon("ellipsis", size: 16)
                 .foregroundStyle(Theme.text)
-                .frame(width: 30, height: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.text.opacity(0.06)))
+                .frame(width: Theme.Control.sm, height: Theme.Control.sm)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .fill(Theme.controlChip)
+                )
                 .contentShape(Rectangle())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("More")
         .anchorPreference(key: SidebarFlyoutAnchorKey.self, value: .bounds) { bounds in
@@ -5135,38 +5093,49 @@ struct MainWindowView: View {
     /// branch / worktree, worktree merge-back.
     /// The Chats module's ⋯ menu.
     private func popChatsOptions(_ path: String) {
-        let menu = NSMenu()
-        menu.addItem(ClosureMenuItem("New Chat") { newChat(in: path) })
-        menu.addItem(ClosureMenuItem("All Chats") { openProjectChats(path) })
-        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        MenuPresenter.show([
+            .item("New Chat") { newChat(in: path) },
+            .item("All Chats") { openProjectChats(path) },
+        ])
+    }
+
+    /// A pick in a module's menu also closes the bar dropdown the menu
+    /// was opened from. (The native menu reported a pick by returning
+    /// true from its blocking `popUp`; Houston's returns at once, so each
+    /// item closes the dropdown itself, after its action as before.)
+    private func closingBarDropdown(_ action: @escaping () -> Void) -> @MainActor () -> Void {
+        {
+            action()
+            closeBarDropdown()
+        }
     }
 
     private func popBranchOptions(_ path: String) {
-        let menu = NSMenu()
+        MenuPresenter.show(branchOptionsMenu(path))
+    }
+
+    @MenuBuilder
+    private func branchOptionsMenu(_ path: String) -> [MenuEntry] {
         let info = git.path == path ? git.info : nil
         let current = BranchPeek.branch(path)
         if let branches = info?.branches, !branches.isEmpty {
             for branch in branches {
-                let item = ClosureMenuItem(branch) {
+                .radio(branch, selected: branch == current, action: closingBarDropdown {
                     guard branch != current else { return }
                     switchBranch(branch, in: path)
-                }
-                item.state = branch == current ? .on : .off
-                menu.addItem(item)
+                })
             }
-            menu.addItem(.separator())
+            .separator
         }
-        menu.addItem(ClosureMenuItem("New Branch…") { newBranch(in: path) })
-        menu.addItem(ClosureMenuItem("New Worktree…") { newWorktree(from: path) })
+        MenuEntry.item("New Branch…", action: closingBarDropdown { newBranch(in: path) })
+        .item("New Worktree…", action: closingBarDropdown { newWorktree(from: path) })
         if let repo = git.mainRepo(of: path) {
-            menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem(
-                "Merge into \(BranchPeek.branch(repo) ?? "Main") and Remove…"
-            ) { mergeWorktree(path) })
-            menu.addItem(ClosureMenuItem("Remove Worktree…") { removeWorktree(path) })
-        }
-        if menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) {
-            closeBarDropdown()
+            .separator
+            .item(
+                "Merge into \(BranchPeek.branch(repo) ?? "Main") and Remove…",
+                action: closingBarDropdown { mergeWorktree(path) }
+            )
+            .item("Remove Worktree…", action: closingBarDropdown { removeWorktree(path) })
         }
     }
 
@@ -5174,36 +5143,36 @@ struct MainWindowView: View {
     /// The commands act on the checkout, so a branch that isn't checked
     /// out leads with switching to it.
     private func popBranchActions(_ path: String, branch: String) {
-        let menu = NSMenu()
+        MenuPresenter.show(branchActionsMenu(path, branch: branch))
+    }
+
+    @MenuBuilder
+    private func branchActionsMenu(_ path: String, branch: String) -> [MenuEntry] {
         let info = git.path == path ? git.info : nil
         // The branch's page: its history, state and actions.
-        menu.addItem(ClosureMenuItem("History") {
+        MenuEntry.item("History") {
             closeBarDropdown()
             showHistory = false
             branchHistory = BranchRef(repo: owningProject(path), name: branch)
-        })
-        menu.addItem(.separator())
+        }
+        .separator
         if branch != BranchPeek.branch(path) {
-            menu.addItem(ClosureMenuItem("Switch to \(branch)") { switchBranch(branch, in: path) })
-            menu.addItem(.separator())
+            .item("Switch to \(branch)", action: closingBarDropdown { switchBranch(branch, in: path) })
+            .separator
         }
         for section in gitCommandSections {
-            let sub = NSMenu()
-            for spec in section.commands {
-                sub.addItem(ClosureMenuItem(spec.title) { runGitCommand(spec, in: path) })
+            .submenu(section.title) {
+                for spec in section.commands {
+                    .item(spec.title, action: closingBarDropdown { runGitCommand(spec, in: path) })
+                }
             }
-            let parent = NSMenuItem(title: section.title, action: nil, keyEquivalent: "")
-            parent.submenu = sub
-            menu.addItem(parent)
         }
         if let remote = info?.remoteURL {
-            menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem(
-                remote.contains("github.com") ? "Open on GitHub" : "Open Remote"
-            ) { Actions.openExternal(remote) })
-        }
-        if menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil) {
-            closeBarDropdown()
+            .separator
+            .item(
+                remote.contains("github.com") ? "Open on GitHub" : "Open Remote",
+                action: closingBarDropdown { Actions.openExternal(remote) }
+            )
         }
     }
 
@@ -5455,7 +5424,7 @@ struct MainWindowView: View {
                     selected: docTarget == nil && chatTarget?.sessionFile == ref.filePath
                 ) { openChat(project: path, file: ref.filePath) }
                 // Same menu as the chat page's rows — one definition.
-                .contextMenu { chatContextMenu(project: path, ref: ref) }
+                .dropdownContextMenu { chatContextMenu(project: path, ref: ref) }
             }
             if all.count > shown {
                 ShowMoreRow(remaining: all.count - shown) {
@@ -5532,11 +5501,11 @@ struct MainWindowView: View {
             if dismiss { withAnimation(Theme.quick) { barDropdown = nil } }
             openDocument(ref.path)
         }
-        .contextMenu {
-            Button("Reveal in Finder") {
+        .dropdownContextMenu {
+            .item("Reveal in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: ref.path)])
             }
-            Button("Move to Trash") {
+            .item("Move to Trash") {
                 if docTarget == ref.path { closeDocument() }
                 documents.trash(ref.path)
             }
@@ -5551,7 +5520,7 @@ struct MainWindowView: View {
         guard project != nil else { return }
         // A dialog over whatever is showing — the chat or terminal
         // underneath stays exactly as it was.
-        withAnimation(.easeOut(duration: 0.15)) { docTarget = path }
+        withAnimation(Theme.quick) { docTarget = path }
     }
 
     private func newDocument(in dir: String) {
@@ -5560,7 +5529,7 @@ struct MainWindowView: View {
     }
 
     private func closeDocument() {
-        withAnimation(.easeOut(duration: 0.15)) { docTarget = nil }
+        withAnimation(Theme.fast) { docTarget = nil }
     }
 
     private func renameDocument(_ path: String, to title: String) {
@@ -5654,7 +5623,7 @@ struct MainWindowView: View {
         let refs = listedChats(for: path)
         let archived = archivedChats(for: path)
         return ScrollView {
-            LazyVStack(alignment: .leading, spacing: 6) {
+            LazyVStack(alignment: .leading, spacing: 2) {
                 ForEach(refs) { ref in
                     chatPanelRow(project: path, ref: ref)
                 }
@@ -5668,7 +5637,7 @@ struct MainWindowView: View {
                     }) { _ in
                         Text(archivedShown.contains(path)
                             ? "Hide archived" : "Archived (\(archived.count))")
-                            .font(.system(size: 13))
+                            .font(Theme.Fonts.body)
                             .foregroundStyle(Theme.textSecondary)
                             .padding(.vertical, 6)
                     }
@@ -5697,18 +5666,18 @@ struct MainWindowView: View {
             selected: open,
             action: { openChat(project: project, file: file) }
         ) { _ in
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(chatTitler.displayTitle(ref))
-                        .font(.system(size: 13))
+                        .font(open ? Theme.Fonts.bodyMedium : Theme.Fonts.body)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     if chatMeta.pinned.contains(file) {
-                        LucideIcon("pin", size: 10)
+                        LucideIcon("pin", size: 12)
                             .foregroundStyle(Theme.textSecondary)
                     }
                     if chatMeta.branches[file] != nil {
-                        LucideIcon("git-branch", size: 10)
+                        LucideIcon("git-branch", size: 12)
                             .foregroundStyle(Theme.textSecondary)
                             .help("Branched from another chat")
                     }
@@ -5728,9 +5697,9 @@ struct MainWindowView: View {
                 // every publish invalidated the full body).
                 SnippetText(file: file)
             }
-            .padding(.vertical, 7)
+            .padding(.vertical, 6)
         }
-        .contextMenu { chatContextMenu(project: project, ref: ref) }
+        .dropdownContextMenu { chatContextMenu(project: project, ref: ref) }
         .onDrag {
             let reference = ChatCapsule(
                 id: file, project: project, sourceFile: file,
@@ -5742,17 +5711,18 @@ struct MainWindowView: View {
         .onAppear { ChatIndexStore.Snippets.shared.ensure(ref) }
     }
 
-    /// Same actions the sidebar's NSMenu carried, as a SwiftUI menu.
-    @ViewBuilder
-    private func chatContextMenu(project: String, ref: ChatSessionRef) -> some View {
+    /// A chat row's right-click menu: one definition for the module card
+    /// and the chat page.
+    @MenuBuilder
+    private func chatContextMenu(project: String, ref: ChatSessionRef) -> [MenuEntry] {
         let file = ref.filePath
         let running = ChatSessionHub.shared.sessions[file]?.running == true
-        Button("Rename…") { ChatRowActions.promptRename(ref) }
-        Button(chatMeta.pinned.contains(file) ? "Unpin" : "Pin") {
+        MenuEntry.item("Rename…") { ChatRowActions.promptRename(ref) }
+        .item(chatMeta.pinned.contains(file) ? "Unpin" : "Pin") {
             chatMeta.togglePin(file)
         }
-        Button(chatMeta.archived.contains(file) ? "Unarchive" : "Archive") {
-            // Archiving goes through archiveChat, not a bare flag flip —
+        .item(chatMeta.archived.contains(file) ? "Unarchive" : "Archive") {
+            // Archiving goes through archiveChat, not a bare flag flip:
             // it refuses a chat mid-turn, shuts the warm session down,
             // and moves the open view off the archived chat.
             if chatMeta.archived.contains(file) {
@@ -5761,50 +5731,50 @@ struct MainWindowView: View {
                 archiveChat(project: project, file: file)
             }
         }
-        Button("Delete Permanently…") { deleteChat(project: project, file: file) }
-            .disabled(running)
-        Divider()
-        // Another project's store — an export + remove (the CLIs key
+        .item("Delete Permanently…", enabled: !running) {
+            deleteChat(project: project, file: file)
+        }
+        .separator
+        // Another project's store: an export + remove (the CLIs key
         // sessions by directory). Disabled mid-turn: the live session
         // would keep appending to a file that's about to be trashed.
-        Menu("Move to Project") {
-            ForEach(store.pinnedProjects.filter { $0 != project }, id: \.self) { other in
-                Button(displayProjectName(other)) {
+        .submenu("Move to Project", enabled: !(running || store.pinnedProjects.count < 2)) {
+            for other in store.pinnedProjects where other != project {
+                .item(displayProjectName(other)) {
                     moveChat(ref, from: project, to: other)
                 }
             }
         }
-        .disabled(running || store.pinnedProjects.count < 2)
-        Divider()
-        Button("Share…") { ChatRowActions.share(ref) }
-        Menu("Copy") {
-            Button("Copy Title") {
+        .separator
+        .item("Share…") { ChatRowActions.share(ref) }
+        .submenu("Copy") {
+            .item("Copy Title") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(
                     chatTitler.displayTitle(ref), forType: .string
                 )
             }
-            Button("Copy Transcript") { ChatRowActions.copyTranscript(ref) }
-            Button("Copy Transcript Path") {
+            .item("Copy Transcript") { ChatRowActions.copyTranscript(ref) }
+            .item("Copy Transcript Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(file, forType: .string)
             }
         }
-        Menu("Fork") {
-            Button("Branch Chat") {
+        .submenu("Fork") {
+            .item("Branch Chat") {
                 ChatRowActions.duplicate(ref, project: project, asBranch: true)
             }
-            Button("Duplicate") { ChatRowActions.duplicate(ref, project: project) }
+            .item("Duplicate") { ChatRowActions.duplicate(ref, project: project) }
         }
-        Divider()
-        // The chat's PROJECT folder in an editor, a terminal, or Finder —
+        .separator
+        // The chat's PROJECT folder in an editor, a terminal, or Finder:
         // installed apps only, so nothing here is a dead item.
-        Menu("Open in") {
-            ForEach(Actions.ExternalApp.allCases.filter(\.installed)) { app in
-                Button(app.title) { Actions.open(path: project, in: app) }
+        .submenu("Open in") {
+            for app in Actions.ExternalApp.allCases.filter(\.installed) {
+                .item(app.title) { Actions.open(path: project, in: app) }
             }
-            Divider()
-            Button("Transcript in Finder") {
+            .separator
+            .item("Transcript in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting(
                     [URL(fileURLWithPath: file)]
                 )
@@ -5908,27 +5878,29 @@ struct MainWindowView: View {
 
     private func height(for entry: SidebarEntry) -> CGFloat {
         switch entry {
+        // The nav item is 32pt (`Theme.Control.sm`); nested rows stay a
+        // step quieter.
         case .header:
             // The space above the bottom-aligned label IS the gap between
-            // sections; just tall enough for the "+" button's hit area.
-            return 20
+            // sections; tall enough for the 24pt "+" button.
+            return 28
         case .folder:
-            // 26 of content + 4 of in-row vertical padding.
-            return 30
+            // 28 of content + 4 of in-row vertical padding.
+            return Theme.Control.sm
         case let .divider(key):
             // The drop slot stands in for a project row; otherwise a
-            // hairline with a little air either side.
-            return key == Self.pinSlotKey ? 30 : 11
+            // hairline with 4pt of air either side.
+            return key == Self.pinSlotKey ? Theme.Control.sm : 9
         case .branch:
-            return 26
+            return 28
         case let .action(key, _):
             // "New" stands in for the first terminal row — same height as one
-            // (28pt), so the sections below don't jump when it's swapped out.
-            if key == Self.otherProjectsKey { return 30 }
-            if key.hasPrefix(Self.mergedKeyPrefix) { return 24 }
-            return key == "new-terminal" ? 28 : 24
+            // (32pt), so the sections below don't jump when it's swapped out.
+            if key == Self.otherProjectsKey { return Theme.Control.sm }
+            if key.hasPrefix(Self.mergedKeyPrefix) { return Theme.Control.xs }
+            return key == "new-terminal" ? Theme.Control.sm : Theme.Control.xs
         case .row:
-            return 28
+            return Theme.Control.sm
         }
     }
 
@@ -5936,16 +5908,16 @@ struct MainWindowView: View {
 
     /// Where the dragged project will land.
     private var pinSlotShape: some View {
-        RoundedRectangle(cornerRadius: Theme.radiusControl)
+        RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
             .fill(chatStyle.bubble.opacity(0.14))
             .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                     .strokeBorder(
                         chatStyle.bubble.opacity(0.8),
-                        style: StrokeStyle(lineWidth: 1, dash: [4, 3])
+                        style: StrokeStyle(lineWidth: 1, dash: [4, 4])
                     )
             )
-            .padding(.horizontal, 3)
+            .padding(.horizontal, Theme.rowInset)
             .padding(.vertical, 2)
     }
 
@@ -5959,14 +5931,15 @@ struct MainWindowView: View {
                 .fill(Theme.borderSidebar)
                 .frame(height: 1)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, Theme.rowInset + 8)
                 .frame(maxHeight: .infinity)
         case let .header(title):
             HStack(alignment: .bottom, spacing: 0) {
+                // The sidebar group label: 11pt semibold caps, 4 below.
                 Text(title.uppercased())
-                    .font(Theme.Fonts.meta)
-                    .kerning(0.5)
-                    .foregroundStyle(Theme.heading)
+                    .font(Theme.Fonts.label)
+                    .kerning(Theme.Fonts.labelKerning)
+                    .foregroundStyle(Theme.subtleForeground)
                     .padding(.bottom, 4)
                 Spacer(minLength: 0)
                 if title == "Terminals" {
@@ -5997,11 +5970,13 @@ struct MainWindowView: View {
                     PullHoverAnchorView(anchor: projectsHeaderAnchor).allowsHitTesting(false)
                 }
             }
-            .padding(.leading, 10)
-            // 10 + half the 20pt button = the 20pt center line every
-            // hover icon in the sidebar right-aligns to (RowChrome rows:
-            // 3 inset + 8 padding + half an 18pt frame).
-            .padding(.trailing, 10)
+            // The label shares the rows' text edge (RowChrome: the row
+            // inset + 8 padding).
+            .padding(.leading, Theme.rowInset + 8)
+            // This + half the 24pt button = the center line every hover
+            // icon in the sidebar right-aligns to (RowChrome rows: the
+            // row inset + 8 padding + half an 18pt frame).
+            .padding(.trailing, Theme.rowInset + 5)
 
         case let .action(key, title) where key == Self.otherProjectsKey:
             // Every project that isn't pinned, as a menu beside the row.
@@ -6041,7 +6016,7 @@ struct MainWindowView: View {
             let busy = chatActivity.busyProjects.contains(path)
             let nested = isNestedWorktree(path)
             let pulls = nested ? worktreePulls(path) : []
-            HStack(spacing: 9) {
+            HStack(spacing: 8) {
                 // Projects carry no icon (2026-12-14): names sit flush
                 // left. A worktree keeps its branch's pull request status.
                 if nested {
@@ -6050,8 +6025,12 @@ struct MainWindowView: View {
                 }
                 Text(folderName)
                     // Regular weight at 0.85 — headers should sit in the
-                    // chrome, not shout over the rows (2026-09-12).
-                    .font(.system(size: nested ? 12 : 14))
+                    // chrome, not shout over the rows (2026-09-12). The
+                    // current project reads medium.
+                    .font(.system(
+                        size: nested ? 12 : 14,
+                        weight: chatOpen && !nested ? .medium : .regular
+                    ))
                     .foregroundStyle(Theme.text.opacity(0.85))
                     .lineLimit(1)
                 // Fold toggle, right of the name, on hover.
@@ -6066,7 +6045,7 @@ struct MainWindowView: View {
                         .frame(width: 6, height: 6)
                 }
                 if hovered {
-                    HStack(spacing: 1) {
+                    HStack(spacing: 2) {
                         RowActionIcon(
                             symbol: "plus", help: "New chat", size: 12
                         ) {
@@ -6086,7 +6065,7 @@ struct MainWindowView: View {
             // The breathing room lives inside the row (and its hover
             // chrome), not as a gap between rows.
             .padding(.vertical, 2)
-            .modifier(RowChrome(hovered: hovered, selected: chatOpen, cornerRadius: 7))
+            .modifier(RowChrome(hovered: hovered, selected: chatOpen))
             .modifier(PullHover(hovered: hovered, pulls: pulls))
             .onTapGesture { openProjectChats(path) }
             // While this pinned project is dragged, its row IS the slot.
@@ -6766,8 +6745,8 @@ private struct HoverAction: ViewModifier {
     }
 }
 
-/// A rail icon button: quiet glyph, hover fill, selected fill while its
-/// popover is open.
+/// A rail icon button: the 32pt square icon button, ghost at rest, hover
+/// wash, the selected wash while it is current or its popover is open.
 private struct RailButton<Icon: View>: View {
     let help: String
     let active: Bool
@@ -6778,19 +6757,13 @@ private struct RailButton<Icon: View>: View {
     var body: some View {
         let button = Button(action: action) {
             icon()
-                .frame(width: 34, height: 30)
+                .frame(width: Theme.Control.sm, height: Theme.Control.sm)
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                         .fill(active
-                            ? Theme.buttonActiveFill
+                            ? Theme.rowSelected
                             : (hovered ? Theme.rowHovered : .clear))
                 )
-                .overlay {
-                    if active {
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .strokeBorder(Theme.buttonActiveStroke, lineWidth: 1.5)
-                    }
-                }
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -6887,21 +6860,19 @@ private struct ProjectDragGhost: View {
     let name: String
 
     var body: some View {
-        HStack(spacing: 6) {
-            LucideIcon("folder", size: 13)
+        HStack(spacing: 8) {
+            LucideIcon("folder", size: 16)
                 .foregroundStyle(Theme.textSecondary)
             Text(name)
-                .font(.system(size: 13))
+                .font(Theme.Fonts.body)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusControl).fill(Theme.menuFill))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-        )
+        // The window supplies the shadow (`hasShadow`), so the surface
+        // here is fill and edge only.
+        .background(SurfaceShape(fill: Theme.popover, radius: Theme.Radius.md))
         .fixedSize()
     }
 }
@@ -6942,7 +6913,7 @@ private struct BarOverhangClip: Shape {
 }
 
 /// One segment of the top bar's Chat | Terminal switch. The whole
-/// 28pt block is the click target.
+/// 26pt block (the 32pt track less its 3pt padding) is the click target.
 private struct SurfaceSegment: View {
     let icon: String
     let label: String
@@ -6959,48 +6930,48 @@ private struct SurfaceSegment: View {
 
     var body: some View {
         HStack(spacing: 6) {
-            LucideIcon(icon, size: 13)
+            LucideIcon(icon, size: 14)
             Text(label)
-                .font(.system(size: 12, weight: active ? .medium : .regular))
+                .font(Theme.Fonts.bodyMedium)
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .frame(maxWidth: 110)
                 .fixedSize()
             if let count {
+                // A count bubble: 16pt pill, 10pt semibold tabular digits.
                 Text(String(count))
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 5)
+                    .font(Theme.Fonts.count)
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.subtleForeground)
+                    .padding(.horizontal, 4)
+                    .frame(minWidth: 16)
                     .frame(height: 16)
-                    .background(Capsule().fill(Theme.text.opacity(0.08)))
+                    .background(Capsule().fill(Theme.foreground.opacity(0.08)))
             }
         }
-        .foregroundStyle(active || hovered ? Theme.text : Theme.textSecondary)
+        .foregroundStyle(active || hovered ? Theme.foreground : Theme.subtleForeground)
         .padding(.horizontal, 10)
-        .frame(height: 28)
-        // The selected segment is a raised chip: a clearly lighter fill,
-        // a hairline edge and a soft shadow, so it reads at a glance.
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(active ? Theme.segmentActive : hovered ? Theme.text.opacity(0.05) : .clear)
-                .overlay {
-                    if active {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(Theme.text.opacity(0.08), lineWidth: 1)
-                    }
-                }
-                .shadow(color: .black.opacity(active ? 0.25 : 0), radius: 2, x: 0, y: 1)
-        )
+        .frame(height: 26)
+        // Selected inside a track is a RAISED surface: `raisedBg`, a
+        // `raisedBorder` edge and the xs shadow; the rest stay flat.
+        .background {
+            if active {
+                SurfaceShape(
+                    fill: Theme.raisedBg, stroke: Theme.raisedBorder,
+                    radius: Theme.Radius.md, elevation: .xs
+                )
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .onTapGesture(perform: action)
         .help(active ? "Showing \(label)" : "Show \(label)")
         .accessibilityAddTraits(.isButton)
-        .contextMenu {
-            if let onRename { Button("Rename…", action: onRename) }
+        .dropdownContextMenu {
+            if let onRename { .item("Rename…") { onRename() } }
             if let onClose {
-                Divider()
-                Button("Close Terminal", role: .destructive, action: onClose)
+                .separator
+                .item("Close Terminal", destructive: true) { onClose() }
             }
         }
     }
@@ -7014,11 +6985,11 @@ private struct SurfaceAddButton: View {
 
     var body: some View {
         LucideIcon("plus", size: 14)
-            .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
-            .frame(width: 28, height: 28)
+            .foregroundStyle(hovered ? Theme.foreground : Theme.subtleForeground)
+            .frame(width: 26, height: 26)
             .background(
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(hovered ? Theme.text.opacity(0.07) : .clear)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                    .fill(hovered ? Theme.rowHovered : .clear)
             )
             .contentShape(Rectangle())
             .onHover { hovered = $0 }
@@ -7029,8 +7000,8 @@ private struct SurfaceAddButton: View {
     }
 }
 
-/// A workspace item's top-bar chip: a 30pt block that takes the click
-/// anywhere on it and washes on hover.
+/// A workspace item's top-bar chip: a 32pt ghost block that takes the
+/// click anywhere on it and washes on hover.
 private struct HeaderChip: View {
     let icon: String?
     let label: String
@@ -7039,24 +7010,24 @@ private struct HeaderChip: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             if let icon {
-                LucideIcon(icon, size: 13)
+                LucideIcon(icon, size: 14)
                     .foregroundStyle(Theme.textSecondary)
             }
             if let dotColor {
                 Circle().fill(dotColor).frame(width: 6, height: 6)
             }
             Text(label)
-                .font(.system(size: 13))
+                .font(Theme.Fonts.body)
                 .foregroundStyle(Theme.text)
                 .lineLimit(1)
         }
         .padding(.horizontal, 10)
-        .frame(height: 30)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(hovered ? Theme.text.opacity(0.06) : .clear)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(hovered ? Theme.rowHovered : .clear)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -7157,7 +7128,7 @@ private struct SnippetText: View {
         let text = snippets.snippet(for: file) ?? ""
         if !text.isEmpty {
             Text(text)
-                .font(.system(size: 11))
+                .font(Theme.Fonts.secondary)
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(1)
         }
@@ -7191,20 +7162,26 @@ private struct UpdatePill: View {
 
     var body: some View {
         Button(action: action) {
+            // The chip recipe: 24pt pill, 12pt medium, raised fill and
+            // edge. The glyph carries the tone (brand = info).
             HStack(spacing: 4) {
                 LucideIcon(busy
                     ? "refresh-ccw"
                     : "circle-arrow-down", size: 12)
+                    .foregroundStyle(Theme.brand)
                 Text(busy ? "Updating…" : version)
-                    .font(.system(size: 10, weight: .semibold))
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.foreground)
             }
-            .foregroundStyle(Theme.buttonActiveStroke)
-            .padding(.horizontal, 8)
-            .frame(height: 20)
-            .background(Capsule().fill(Theme.buttonActiveFill))
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Control.xs)
+            .background(
+                Capsule().fill(Theme.raisedBg)
+                    .overlay(Capsule().fill(hovered ? Theme.rowHovered : .clear))
+            )
             .overlay(
                 Capsule().strokeBorder(
-                    Theme.buttonActiveStroke.opacity(hovered ? 0.9 : 0.35),
+                    hovered ? Theme.fieldBorderHover : Theme.raisedBorder,
                     lineWidth: 1
                 )
             )
@@ -7272,14 +7249,15 @@ private struct TopListRow: View {
 
     var body: some View {
         Button(action: action) {
-            // Spacing 9 matches the project rows' icon-to-label gap, so
-            // the labels share one left edge with the table below.
-            HStack(spacing: 9) {
+            // The nav item: 32pt, 14pt label, 16pt muted icon. The gap
+            // matches the project rows' icon-to-label gap, so the labels
+            // share one left edge with the table below.
+            HStack(spacing: 8) {
                 Group {
                     if serverIcon {
-                        ServerGlyph(color: Theme.textSecondary, size: 15)
+                        ServerGlyph(color: Theme.textSecondary, size: 16)
                     } else {
-                        LucideIcon(icon, size: 15)
+                        LucideIcon(icon, size: 16)
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
@@ -7288,28 +7266,28 @@ private struct TopListRow: View {
                     if dot {
                         Circle()
                             .fill(Theme.dotDegraded)
-                            .frame(width: 5, height: 5)
+                            .frame(width: 6, height: 6)
                             .offset(x: 2, y: -2)
                     }
                 }
                 Text(label)
-                    .font(.system(size: 14))
+                    .font(active ? Theme.Fonts.bodyMedium : Theme.Fonts.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if count > 0 {
                     Text(String(count))
-                        .font(.system(size: 11))
+                        .font(Theme.Fonts.secondary)
                         .monospacedDigit()
                         .foregroundStyle(Theme.textSecondary)
                 }
             }
-            .modifier(RowChrome(hovered: hovered, selected: active, cornerRadius: 7))
+            .modifier(RowChrome(hovered: hovered, selected: active))
             // Outside RowChrome: the chrome fills whatever height it is
             // given (table rows get theirs from the table), so a free-
             // standing row must cap itself or it stretches to share the
             // column.
-            .frame(height: 30)
+            .frame(height: Theme.Control.sm)
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
@@ -7336,7 +7314,7 @@ private struct FooterLabeledButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 6) {
-                LucideIcon(icon, size: label == nil ? 14 : 15)
+                LucideIcon(icon, size: label == nil ? 14 : 16)
                     .foregroundStyle(iconTint ?? (label == nil
                         ? (hovered || active ? Theme.text : Theme.heading)
                         : Theme.text))
@@ -7344,23 +7322,26 @@ private struct FooterLabeledButton: View {
                     // Top-level items: 14pt regular at 0.85 — a size step
                     // above the rows without weight or full-white glare.
                     Text(label)
-                        .font(.system(size: 14))
+                        .font(Theme.Fonts.body)
                         .foregroundStyle(Theme.text.opacity(0.85))
                     badge
                     Spacer(minLength: 8)
                     // The count rides the row's far edge, right-justified.
                     if count > 0 {
                         Text(String(count))
-                            .font(.system(size: 12, weight: .medium))
+                            .font(Theme.Fonts.secondaryMedium)
                             .monospacedDigit()
                             .foregroundStyle(Theme.textSecondary)
                     }
                 }
             }
             .padding(.horizontal, label == nil ? 0 : 6)
-            // Labeled items: 2px more air top and bottom, and the row
-            // stretches the sidebar's width so the hover pill does too.
-            .frame(width: label == nil ? 22 : nil, height: label == nil ? 22 : 30)
+            // Labeled items: a 32pt row that stretches the sidebar's
+            // width so the hover pill does too; bare, a 24pt square.
+            .frame(
+                width: label == nil ? Theme.Control.xs : nil,
+                height: label == nil ? Theme.Control.xs : Theme.Control.sm
+            )
             .frame(
                 maxWidth: label == nil ? nil : .infinity,
                 alignment: .leading
@@ -7370,18 +7351,16 @@ private struct FooterLabeledButton: View {
             .overlay(alignment: .topTrailing) {
                 if label == nil { badge }
             }
+            // Current / open holds the selected wash; hover only tints.
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(active
-                        ? Theme.buttonActiveFill
-                        : (hovered ? Theme.rowHovered : .clear))
+                RoundedRectangle(
+                    cornerRadius: label == nil ? Theme.Radius.sm : Theme.Radius.md,
+                    style: .continuous
+                )
+                .fill(active
+                    ? Theme.rowSelected
+                    : (hovered ? Theme.rowHovered : .clear))
             )
-            .overlay {
-                if active {
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .strokeBorder(Theme.buttonActiveStroke, lineWidth: 1.5)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -7392,19 +7371,13 @@ private struct FooterLabeledButton: View {
     @ViewBuilder
     private var badge: some View {
         if badgeCount > 0 {
-            // 14×14 fully-rounded; double digits widen the pill, never
+            // The count bubble: 16pt pill; double digits widen it, never
             // taller.
-            Text(String(badgeCount))
-                .font(.system(size: 10, weight: .semibold))
-                .foregroundStyle(.white)
-                .padding(.horizontal, 4)
-                .frame(minWidth: 14)
-                .frame(height: 14)
-                .background(Capsule().fill(Theme.dotDegraded))
+            CountBubble(count: badgeCount, fill: Theme.warning)
         } else if dot {
             Circle()
                 .fill(Theme.dotDegraded)
-                .frame(width: 5, height: 5)
+                .frame(width: 6, height: 6)
         }
     }
 }
@@ -7420,9 +7393,9 @@ struct FooterIconButton: View {
         Button(action: action) {
             LucideIcon(icon, size: 14)
                 .foregroundStyle(hovered ? Theme.text : Theme.heading)
-                .frame(width: 22, height: 22)
+                .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                         .fill(hovered ? Theme.rowHovered : .clear)
                 )
                 .contentShape(Rectangle())
@@ -7435,34 +7408,30 @@ struct FooterIconButton: View {
 
 // MARK: - Header button chrome
 
-/// The design's header buttons: 30pt tall, #F3F3F3 fill, 6pt radius —
-/// borderless unless active. Also used by the empty state's quick-open
-/// buttons.
+/// The header buttons: the secondary button at the small size (32pt,
+/// `secondary` fill, radius md), borderless. Also used by the empty
+/// state's quick-open buttons.
 struct HeaderButtonChrome: ViewModifier {
-    /// Accent fill + 2px inside border while the button's menu or panel is
-    /// open.
+    /// The button's menu or panel is open: it holds the secondary
+    /// button's hover look.
     var active = false
 
     func body(content: Content) -> some View {
-        content
-            .frame(height: 30)
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+        return content
+            .frame(height: Theme.Control.sm)
             .background(
-                active ? Theme.buttonActiveFill : Theme.buttonFill,
-                in: RoundedRectangle(cornerRadius: Theme.radiusControl)
+                shape.fill(Theme.buttonFill)
+                    .overlay(shape.fill(Theme.foreground.opacity(active ? 0.08 : 0)))
             )
-            .overlay {
-                if active {
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .strokeBorder(Theme.buttonActiveStroke, lineWidth: 2)
-                }
-            }
     }
 }
 
-/// A header control that pops an `NSMenu` and reads as active while it's
-/// open. SwiftUI's `Menu` exposes no open state, so the menu is popped
-/// manually — `popUp` runs the tracking loop and returns on dismissal,
-/// which is exactly the active window.
+/// A header control that opens a menu under itself and reads as active
+/// while it's open. The menu is still built as an `NSMenu`; Houston's
+/// presenter draws it. That call returns at once (a native `popUp` ran
+/// the tracking loop and returned on dismissal), so the active state
+/// ends in the presenter's `onClose`.
 struct HeaderMenuButton<Label: View>: View {
     let makeMenu: () -> NSMenu
     @ViewBuilder let label: () -> Label
@@ -7471,16 +7440,12 @@ struct HeaderMenuButton<Label: View>: View {
 
     var body: some View {
         Button {
-            guard !isOpen, let anchor = box.view else { return }
+            guard !isOpen, let anchor = box.view, let window = anchor.window else { return }
+            let rect = window.convertToScreen(anchor.convert(anchor.bounds, to: nil))
             isOpen = true
-            // Next tick so the active chrome renders a frame before the
-            // menu's tracking loop takes over.
-            DispatchQueue.main.async {
-                makeMenu().popUp(
-                    positioning: nil,
-                    at: NSPoint(x: 0, y: -6),
-                    in: anchor
-                )
+            MenuPresenter.show(
+                MenuEntry.entries(from: makeMenu()), below: rect, align: .leading
+            ) {
                 isOpen = false
             }
         } label: {
@@ -7511,8 +7476,8 @@ struct MenuAnchorReader: NSViewRepresentable {
 
 // MARK: - Rows
 
-/// Shared background for sidebar rows: the design's pill (8pt radius, 8pt
-/// inner padding) inset `Theme.rowInset` from the sidebar edges.
+/// Shared background for sidebar rows: the nav item's pill (radius md,
+/// 8pt inner padding) inset `Theme.rowInset` from the sidebar edges.
 ///
 /// Selection *and* hover are drawn here rather than by the table. Source-list
 /// selection styling would only cover half of it — `NSTableView` has no hover
@@ -7521,24 +7486,107 @@ struct MenuAnchorReader: NSViewRepresentable {
 struct RowChrome: ViewModifier {
     let hovered: Bool
     let selected: Bool
-    var cornerRadius: CGFloat = Theme.radiusSurface
+    var cornerRadius: CGFloat = Theme.Radius.md
+    /// Hosted in a flyout that acts as a menu: the item radius (6) and
+    /// `accent` for highlighted and current alike, as in a menu.
+    @Environment(\.floatingList) private var floatingList
 
     func body(content: Content) -> some View {
         content
             .padding(.horizontal, 8)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: cornerRadius)
-                    .fill(fill)
+                RoundedRectangle(
+                    cornerRadius: floatingList ? Theme.Radius.item : cornerRadius,
+                    style: .continuous
+                )
+                .fill(fill)
             )
             .padding(.horizontal, Theme.rowInset)
             .contentShape(Rectangle())
     }
 
     private var fill: Color {
+        if floatingList { return hovered || selected ? Theme.accent : .clear }
         if selected { return Theme.rowSelected }
         if hovered { return Theme.rowHovered }
         return .clear
+    }
+}
+
+// MARK: - Floating lists
+
+/// Set on a SwiftUI flyout that acts as a menu (the top bar's module
+/// dropdowns, the rail flyouts, the servers list). Rows that also live on
+/// the side chrome read it and wear the Super DS menu item instead of the
+/// chrome's wash: radius 6, `accent` under the pointer and on the current
+/// row, 12pt medium muted group labels. A row view in another file that a
+/// flyout hosts should read it too.
+private struct FloatingListKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    var floatingList: Bool {
+        get { self[FloatingListKey.self] }
+        set { self[FloatingListKey.self] = newValue }
+    }
+}
+
+/// The Super DS menu's numbers (`DropdownMenu.swift` draws the real
+/// menus), for the SwiftUI flyouts that act as menus.
+/// Rows are 32 tall (`Theme.Control.sm`) and the surfaces are fixed
+/// widths over the menu's 192 minimum.
+enum FloatingList {
+    /// Inside the surface, all round.
+    static let padding: CGFloat = 4
+    static let labelHeight: CGFloat = 28
+}
+
+/// A floating list's group label: 12pt medium, muted, 6 / 8 padding (28
+/// tall on its 16pt line).
+struct FloatingListLabel: View {
+    let title: String
+
+    var body: some View {
+        Text(title)
+            .font(Theme.Fonts.secondaryMedium)
+            .foregroundStyle(Theme.mutedForeground)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: FloatingList.labelHeight)
+    }
+}
+
+/// A floating list's separator: 1pt `border`, 4 above and below, running
+/// to the surface's edges through its padding (`bleed`; 0 where the list
+/// has no padding of its own at the sides).
+struct FloatingListSeparator: View {
+    var bleed: CGFloat = FloatingList.padding
+
+    var body: some View {
+        Rectangle()
+            .fill(Theme.border)
+            .frame(height: 1)
+            .padding(.vertical, 4)
+            .padding(.horizontal, -bleed)
+    }
+}
+
+/// A module's "nothing here" line, in both of its homes. In a floating
+/// list it is a disabled item: the item's text at 50%.
+private struct ModuleEmptyRow: View {
+    let text: String
+    @Environment(\.floatingList) private var floatingList
+
+    var body: some View {
+        Text(text)
+            .font(Theme.Fonts.body)
+            .foregroundStyle(floatingList ? Theme.foreground : Theme.textSecondary)
+            .opacity(floatingList ? 0.5 : 1)
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .frame(height: Theme.Control.sm)
     }
 }
 
@@ -7591,31 +7639,37 @@ struct SidebarRow: View {
             if renaming {
                 InlineRenameField(
                     text: $renameDraft,
-                    fontSize: nested ? 12 : 13,
+                    fontSize: nested ? 12 : 14,
                     onSubmit: { finishRename(renameDraft) },
                     onCancel: { finishRename(nil) },
                     onBlur: { finishRename(renameDraft) }
                 )
-                .frame(height: 18)
+                .frame(height: 20)
                 .onAppear {
                     renameDraft = name
                     renameDone = false
                 }
             } else {
+                // The current row reads medium; nested rows stay a step
+                // quieter (12pt, muted).
                 Text(name)
-                    .font(.system(size: nested ? 12 : 14))
+                    .font(.system(
+                        size: nested ? 12 : 14,
+                        weight: selected && !nested ? .medium : .regular
+                    ))
                     .foregroundStyle(nested ? Theme.textSecondary : Theme.text)
                     .lineLimit(1)
             }
             Spacer(minLength: 0)
             if let diff {
-                HStack(spacing: 3) {
+                HStack(spacing: 4) {
                     Text("+\(diff.added)")
                         .foregroundStyle(Theme.textPositive)
                     Text("−\(diff.removed)")
                         .foregroundStyle(Theme.textDanger)
                 }
-                .font(.system(size: 9, weight: .medium))
+                .font(Theme.Fonts.secondaryMedium)
+                .monospacedDigit()
                 .help("Uncommitted line changes")
             }
         }
@@ -7736,7 +7790,7 @@ private struct HoverBrightIcon: View {
 
     var body: some View {
         Button(action: action) {
-            LucideIcon(symbol, size: 11)
+            LucideIcon(symbol, size: 12)
                 .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
                 // Width 18 puts the glyph on the sidebar's shared 20pt
                 // right-align line (see the header's trailing padding).
@@ -7763,13 +7817,13 @@ struct StatusDot: View {
     var body: some View {
         Circle()
             .fill(color)
-            .frame(width: 7, height: 7)
+            .frame(width: 8, height: 8)
             .frame(width: 16, height: 16)
             .opacity(state == .working && dimmed ? 0.3 : 1)
             .animation(
                 state == .working
                     ? .easeInOut(duration: 0.7).repeatForever(autoreverses: true)
-                    : .easeOut(duration: 0.15),
+                    : Theme.quick,
                 value: dimmed
             )
             .onAppear { dimmed = state == .working }
@@ -7809,7 +7863,7 @@ private struct AttentionRing: View {
 
     var body: some View {
         Circle()
-            .strokeBorder(Theme.buttonActiveStroke, lineWidth: 1.5)
+            .strokeBorder(Theme.brand, lineWidth: 1.5)
             .frame(width: 14, height: 14)
             .scaleEffect(pulsing ? 1 : 0.62)
             .opacity(pulsing ? 0.1 : 1)
@@ -7848,10 +7902,10 @@ private struct SubSectionHeader: View {
     var body: some View {
         HStack(spacing: 6) {
             // The module's name leads its rows: full ink and a step
-            // heavier than them, where the 10pt caps labels are the
-            // sub-groups INSIDE a module.
+            // heavier than them (a small card's title), where the caps
+            // labels are the sub-groups INSIDE a module.
             Text(title == "MCPS" ? "MCPs" : title.capitalized)
-                .font(.system(size: 15, weight: .semibold))
+                .font(Theme.Fonts.bodySemibold)
                 .foregroundStyle(Theme.text)
             Spacer(minLength: 8)
             if let onAdd {
@@ -7881,25 +7935,33 @@ private struct DocGroupLabel: View {
     let title: String
     let addHelp: String
     let onAdd: () -> Void
+    @Environment(\.floatingList) private var floatingList
 
     var body: some View {
         HStack(spacing: 6) {
-            Text(title)
-                .font(.system(size: 10, weight: .semibold))
-                .kerning(0.8)
-                .foregroundStyle(Theme.heading)
+            if floatingList {
+                // A floating list's group label: 12pt medium, muted.
+                Text(title.capitalized)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.mutedForeground)
+            } else {
+                Text(title)
+                    .font(Theme.Fonts.label)
+                    .kerning(Theme.Fonts.labelKerning)
+                    .foregroundStyle(Theme.subtleForeground)
+            }
             Spacer(minLength: 8)
             PanelControlButton(icon: "plus", help: addHelp, action: onAdd)
         }
         .padding(.leading, 8)
-        .padding(.top, 6)
-        .frame(height: 30)
+        .padding(.top, floatingList ? 0 : 8)
+        .frame(height: floatingList ? FloatingList.labelHeight : Theme.Control.sm)
     }
 }
 
 /// The module cards' corner control (and the top bar dropdowns' — same
-/// size everywhere): a 24pt rounded square on the control-chip fill,
-/// hover stepping the wash and the glyph up.
+/// size everywhere): the 24pt square icon button, ghost at rest, hover
+/// stepping the wash and the glyph up.
 struct PanelControlButton: View {
     let icon: String
     let help: String
@@ -7911,12 +7973,13 @@ struct PanelControlButton: View {
             ZStack {
                 // Bare glyph at rest; the wash only on hover.
                 if hovered {
-                    RoundedRectangle(cornerRadius: 6).fill(Theme.rowHovered)
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .fill(Theme.rowHovered)
                 }
-                LucideIcon(icon, size: 15)
+                LucideIcon(icon, size: 14)
                     .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
             }
-            .frame(width: 24, height: 24)
+            .frame(width: Theme.Control.xs, height: Theme.Control.xs)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -7949,35 +8012,28 @@ struct PanelControlButton: View {
     }
 }
 
-/// The floating label the rail and the panel controls share: 11pt medium
-/// on the menu fill with a hairline and a soft shadow.
+/// The floating label the rail and the panel controls share: the
+/// TOOLTIP, the inverse surface: `foreground` fill, `background` text,
+/// 12pt medium, radius md, padding 6 / 12, no border and no shadow.
 struct TipCard: View {
     let text: String
 
     var body: some View {
         Text(text)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Theme.text)
+            .font(Theme.Fonts.secondaryMedium)
+            .foregroundStyle(Theme.background)
             .fixedSize()
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(Theme.menuFill)
-                    .shadow(
-                        color: Theme.floatShadowColor,
-                        radius: 4, x: 0, y: 1
-                    )
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                    .fill(Theme.foreground)
             )
     }
 }
 
-/// A workspace sub-sidebar row: optional status dot, 13pt title, hover
-/// wash, selected pill, on a 30pt pitch.
+/// A workspace sub-sidebar row: optional status dot, 14pt title, hover
+/// wash, selected pill, 32pt tall.
 private struct SubSidebarRow: View {
     let title: String
     var dot: Color? = nil
@@ -7990,9 +8046,16 @@ private struct SubSidebarRow: View {
     let action: () -> Void
 
     @State private var hovered = false
+    /// In a bar dropdown the row is a menu item: radius 6, `accent`.
+    @Environment(\.floatingList) private var floatingList
+
+    private var fill: Color {
+        if floatingList { return selected || hovered ? Theme.accent : .clear }
+        return selected ? Theme.rowSelected : hovered ? Theme.rowHovered : .clear
+    }
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             if let dot {
                 Circle().fill(dot).frame(width: 6, height: 6)
             }
@@ -8000,19 +8063,20 @@ private struct SubSidebarRow: View {
                 Circle().fill(Theme.dotActive).frame(width: 6, height: 6)
             }
             Text(title)
-                .font(.system(size: 14))
+                .font(selected ? Theme.Fonts.bodyMedium : Theme.Fonts.body)
                 .foregroundStyle(muted ? Theme.textSecondary : Theme.text)
                 .lineLimit(1)
                 .truncationMode(.tail)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(selected
-                    ? Theme.rowSelected
-                    : hovered ? Theme.rowHovered : .clear)
+            RoundedRectangle(
+                cornerRadius: floatingList ? Theme.Radius.item : Theme.Radius.md,
+                style: .continuous
+            )
+            .fill(fill)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -8031,10 +8095,10 @@ private struct ShowMoreRow: View {
     var body: some View {
         Button(action: action) {
             Text("Show more")
-                .font(.system(size: 12))
+                .font(Theme.Fonts.secondary)
                 .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
                 .padding(.horizontal, 8)
-                .frame(height: 26)
+                .frame(height: Theme.Control.xs)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -8124,28 +8188,36 @@ private final class ImageDragHold {
     }
 }
 
-/// The chat area's drop hint while an image drag is over the window: a
-/// dashed accent frame inset from the edges, icon + line centered.
+/// The chat area's drop hint while an image drag is over the window: the
+/// dashed-border empty state (brand edge, since it is the live target),
+/// a 40pt media tile, title and line centered.
 /// Hit-testing is off so it never becomes a drop target of its own.
 private struct ImageDropField: View {
     var body: some View {
         ZStack {
             Theme.emptyStateBackground.opacity(0.72)
-            RoundedRectangle(cornerRadius: 14)
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                 .strokeBorder(
-                    Theme.link,
-                    style: StrokeStyle(lineWidth: 1.5, dash: [7, 6])
+                    Theme.brand,
+                    style: StrokeStyle(lineWidth: 1.5, dash: [6, 6])
                 )
-                .padding(18)
-            VStack(spacing: 10) {
-                LucideIcon("image-plus", size: 30)
-                    .foregroundStyle(Theme.link)
-                Text("Drop image anywhere")
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(Theme.text)
-                Text("It attaches to your message")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
+                .padding(16)
+            VStack(spacing: 16) {
+                LucideIcon("image-plus", size: 20)
+                    .foregroundStyle(Theme.brand)
+                    .frame(width: 40, height: 40)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                            .fill(Theme.muted)
+                    )
+                VStack(spacing: 4) {
+                    Text("Drop image anywhere")
+                        .font(.system(size: 18, weight: .medium))
+                        .foregroundStyle(Theme.text)
+                    Text("It attaches to your message")
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.textSecondary)
+                }
             }
         }
         .allowsHitTesting(false)
@@ -8214,24 +8286,30 @@ private struct ServerFlyoutListRow: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            VStack(alignment: .leading, spacing: 2) {
+            // 14 / 20 over 12 / 16: the menu item with a line under it.
+            VStack(alignment: .leading, spacing: 0) {
                 Text(server.project ?? server.command)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(Theme.Fonts.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
+                    .frame(height: 20)
                 Text("Localhost:" + String(server.port))
-                    .font(.system(size: 12))
+                    .font(Theme.Fonts.secondary)
                     .foregroundStyle(Theme.textPositive)
+                    .lineLimit(1)
+                    .frame(height: 16)
             }
             Spacer(minLength: 8)
-            LucideIcon("chevron-right", size: 12)
-                .foregroundStyle(Theme.textSecondary)
+            LucideIcon("chevron-right", size: 16)
+                .foregroundStyle(Theme.mutedForeground)
         }
+        // A row in a floating layer: 6 / 8 (48 tall with its second
+        // line), the item radius, `accent` under the pointer.
         .padding(.horizontal, 8)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.buttonFill : .clear)
+            RoundedRectangle(cornerRadius: Theme.Radius.item, style: .continuous)
+                .fill(hovered ? Theme.accent : .clear)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -8252,13 +8330,12 @@ struct ServerFlyoutCard: View {
     /// "move into the side panel" control the bar dropdowns carry.
     var onMoveToPanel: (() -> Void)? = nil
 
-    @State private var stopHovered = false
     /// The Wi-Fi link's QR popover.
     @State private var showQR = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
+            HStack(spacing: 8) {
                 if let onBack {
                     ControlIconButton(
                         icon: "arrow-left",
@@ -8268,7 +8345,7 @@ struct ServerFlyoutCard: View {
                     )
                 }
                 Text(displayName)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(Theme.Fonts.title)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
@@ -8304,9 +8381,9 @@ struct ServerFlyoutCard: View {
             ) {
                 if let lanURL {
                     Button(action: { showQR = true }) {
-                        LucideIcon("qr-code", size: 15)
+                        LucideIcon("qr-code", size: 14)
                             .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 26, height: 26)
+                            .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -8332,24 +8409,12 @@ struct ServerFlyoutCard: View {
                 }
             }
             .padding(.top, 14)
-            .padding(.bottom, 18)
-            Button(action: { Actions.killPid(server.pid) }) {
-                HStack(spacing: 7) {
-                    LucideIcon("circle-stop", size: 15)
-                    Text("Stop Server")
-                        .font(.system(size: 13, weight: .semibold))
-                }
-                .foregroundStyle(Theme.textDanger)
-                .frame(maxWidth: .infinity)
-                .frame(height: 38)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .fill(Theme.closeRed.opacity(stopHovered ? 0.15 : 0.08))
-                )
-                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusFloat))
-            }
-            .buttonStyle(.plain)
-            .onHover { stopHovered = $0 }
+            .padding(.bottom, 16)
+            // The card's one destructive action.
+            HoustonButton(
+                title: "Stop Server", variant: .destructive, size: .regular,
+                fullWidth: true, icon: "circle-stop"
+            ) { Actions.killPid(server.pid) }
             .help("Stops the dev server (pid \(String(server.pid)))")
         }
     }
@@ -8407,7 +8472,7 @@ struct ServerFlyoutCard: View {
 
     private var hairline: some View {
         Rectangle()
-            .fill(Theme.borderSidebar)
+            .fill(Theme.border)
             .frame(height: 1)
     }
 
@@ -8418,17 +8483,17 @@ struct ServerFlyoutCard: View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.Fonts.bodyMedium)
                     .foregroundStyle(Theme.text)
                 Text(subtitle)
-                    .font(.system(size: 12))
+                    .font(Theme.Fonts.secondary)
                     .foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 8)
             Button(action: action) {
                 SVGIcon(name: "redirect", size: 16)
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 26, height: 26)
+                    .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -8449,20 +8514,20 @@ struct ServerFlyoutCard: View {
         HStack(alignment: .center, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.Fonts.bodyMedium)
                     .foregroundStyle(Theme.text)
                 Text(subtitle)
-                    .font(.system(size: 12))
+                    .font(Theme.Fonts.secondary)
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
             Spacer(minLength: 8)
             HStack(spacing: 2) { accessory() }
+            // The switch dims itself to 50% while disabled.
             Toggle("", isOn: isOn)
                 .toggleStyle(PanelSwitchStyle())
                 .disabled(disabled)
-                .opacity(disabled ? 0.45 : 1)
         }
     }
 }
@@ -8497,7 +8562,7 @@ struct ServerPanel: View {
     @FocusState private var pinFocused: Bool
     /// The Wi-Fi link's QR popover.
     @State private var showQR = false
-    @State private var stopHovered = false
+    @FocusState private var tokenFocused: Bool
 
     var body: some View {
         // Same push grammar as the sheet's page swaps: the child change
@@ -8529,7 +8594,7 @@ struct ServerPanel: View {
                     }
                 )
                 Text("Saved changes")
-                    .font(.system(size: 17, weight: .bold))
+                    .font(Theme.Fonts.title)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 8)
@@ -8565,9 +8630,9 @@ struct ServerPanel: View {
                 HStack(spacing: 8) {
                     // The list's glyph, health-tinted — the page header
                     // reads as the row it was pushed from.
-                    ServerGlyph(color: healthColor, size: 15)
+                    ServerGlyph(color: healthColor, size: 16)
                     Text(displayName)
-                        .font(.system(size: 17, weight: .bold))
+                        .font(Theme.Fonts.title)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                 }
@@ -8581,29 +8646,17 @@ struct ServerPanel: View {
             editAndTrack
                 .padding(.top, 16)
             access
-                .padding(.top, 26)
+                .padding(.top, 24)
 
             Spacer(minLength: 24)
 
-            // Stop lives alone at the drawer's foot — full width, tinted
-            // red, away from everything a stray click could hit.
-            Button(action: { Actions.killPid(server.pid) }) {
-                HStack(spacing: 7) {
-                    LucideIcon("circle-stop", size: 16)
-                    Text("Stop Server")
-                        .font(Theme.Fonts.title)
-                }
-                .foregroundStyle(Theme.textDanger)
-                .frame(maxWidth: .infinity)
-                .frame(height: 42)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                        .fill(Theme.closeRed.opacity(stopHovered ? 0.15 : 0.08))
-                )
-                .contentShape(RoundedRectangle(cornerRadius: Theme.radiusFloat))
-            }
-            .buttonStyle(.plain)
-            .onHover { stopHovered = $0 }
+            // Stop lives alone at the drawer's foot — full width, the
+            // destructive button, away from everything a stray click
+            // could hit.
+            HoustonButton(
+                title: "Stop Server", variant: .destructive, size: .lg,
+                fullWidth: true, icon: "circle-stop"
+            ) { Actions.killPid(server.pid) }
             .help("Stops the dev server (pid \(String(server.pid)))")
         }
         .padding(.horizontal, 6)
@@ -8614,19 +8667,19 @@ struct ServerPanel: View {
 
     /// Secondary actions tucked behind an ellipsis beside the pin.
     private var moreMenu: some View {
-        Menu {
-            Button("Open in Browser") { Actions.openExternal(server.url) }
+        // Trailing: the ellipsis sits at the sheet's right edge.
+        DropdownMenu(align: .trailing) {
+            .item("Open in Browser") { Actions.openExternal(server.url) }
             if server.cwd != nil {
-                Button("Open Terminal", action: onOpenTerminal)
+                .item("Open Terminal") { onOpenTerminal() }
             }
         } label: {
-            LucideIcon("ellipsis", size: 15)
+            LucideIcon("ellipsis", size: 16)
                 .foregroundStyle(Theme.textSecondary)
-                .frame(width: 32, height: 32)
+                .frame(width: Theme.Control.sm, height: Theme.Control.sm)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
+        .buttonStyle(.plain)
         .fixedSize()
         .help("More actions")
     }
@@ -8718,7 +8771,7 @@ struct ServerPanel: View {
     /// label (with its toggle where sharing is optional) over a
     /// code-styled URL field whose action button lives inside the field.
     private var access: some View {
-        VStack(alignment: .leading, spacing: 18) {
+        VStack(alignment: .leading, spacing: 16) {
             sectionTitle("View & Share")
                 .padding(.bottom, -4)
 
@@ -8726,9 +8779,9 @@ struct ServerPanel: View {
                 rowLabel("Open in the browser")
                 urlField(server.url) {
                     Button(action: { Actions.openExternal(server.url) }) {
-                        SVGIcon(name: "redirect", size: 18)
+                        SVGIcon(name: "redirect", size: 16)
                             .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 28, height: 28)
+                            .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -8750,12 +8803,13 @@ struct ServerPanel: View {
                     let lanURL = share.lanURL(forProjectNamed: server.project ?? server.command)
                     urlField(lanURL) {
                         Button(action: { showQR = true }) {
-                            HStack(spacing: 5) {
-                                LucideIcon("qr-code", size: 15)
+                            HStack(spacing: 6) {
+                                LucideIcon("qr-code", size: 16)
                                 Text("View QR")
                                     .font(Theme.Fonts.bodyMedium)
                             }
                             .foregroundStyle(Theme.textSecondary)
+                            .frame(height: Theme.Control.xs)
                             .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
@@ -8782,7 +8836,6 @@ struct ServerPanel: View {
                     ))
                     .toggleStyle(PanelSwitchStyle())
                     .disabled(relay.token.isEmpty)
-                    .opacity(relay.token.isEmpty ? 0.45 : 1)
                 }
                 webDetail
             }
@@ -8791,20 +8844,20 @@ struct ServerPanel: View {
 
     private func sectionTitle(_ text: String) -> some View {
         Text(text.uppercased())
-            .font(.system(size: 12, weight: .semibold))
-            .kerning(1.1)
-            .foregroundStyle(Theme.textSecondary)
+            .font(Theme.Fonts.label)
+            .kerning(Theme.Fonts.labelKerning)
+            .foregroundStyle(Theme.subtleForeground)
     }
 
     private func rowLabel(_ text: String) -> some View {
         Text(text)
-            .font(.system(size: 14, weight: .medium))
+            .font(Theme.Fonts.bodyMedium)
             .foregroundStyle(Theme.text)
     }
 
-    /// A share URL in code dress: monospaced in a borderless filled field
-    /// with its action controls living inside. The address itself opens
-    /// the link.
+    /// A share URL in code dress: monospaced in a read-only field (flat
+    /// muted well, 40pt, radius md) with its action controls living
+    /// inside. The address itself opens the link.
     private func urlField<Trailing: View>(
         _ url: String,
         @ViewBuilder trailing: () -> Trailing
@@ -8815,7 +8868,7 @@ struct ServerPanel: View {
                     .replacingOccurrences(of: "https://", with: "")
                     .replacingOccurrences(of: "http://", with: "")
             )
-            .font(.system(size: 13, design: .monospaced))
+            .font(Theme.Fonts.mono)
             .foregroundStyle(Theme.text)
             .lineLimit(1)
             .truncationMode(.middle)
@@ -8823,11 +8876,11 @@ struct ServerPanel: View {
             Spacer(minLength: 8)
             trailing()
         }
-        .padding(.leading, 16)
-        .padding(.trailing, 12)
+        .padding(.leading, 14)
+        .padding(.trailing, 8)
         .frame(maxWidth: .infinity)
-        .frame(height: 52)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusFloat).fill(Theme.gitPanelFill))
+        .frame(height: Theme.Control.lg)
+        .mutedSurface(radius: Theme.Radius.md)
     }
 
     private func caption(_ text: String) -> some View {
@@ -8853,17 +8906,19 @@ struct ServerPanel: View {
                 TextField("Paste token (hstn_…)", text: $tokenDraft)
                     .textFieldStyle(.plain)
                     .font(Theme.Fonts.mono)
+                    .focused($tokenFocused)
                     .padding(.horizontal, 10)
-                    .frame(height: 32)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.gitPanelFill))
+                    .frame(height: Theme.Control.sm)
+                    .fieldSurface(focused: tokenFocused)
                     .onSubmit(saveToken)
                 PanelChromeButton(action: saveToken) { Text("Save") }
                     .disabled(tokenDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         } else if relay.tokenRejected {
             Text("The relay rejected this token — it may have been revoked.")
-                .font(Theme.Fonts.secondary)
+                .font(Theme.Fonts.body)
                 .foregroundStyle(Theme.textDanger)
+                .fixedSize(horizontal: false, vertical: true)
         } else if let other = relay.portConflicts[projectLabel] {
             InlineNotice(
                 kind: .error,
@@ -8878,9 +8933,9 @@ struct ServerPanel: View {
                         CopyIconButton(text: url, help: "Copy link")
                         if let shareURL = URL(string: url) {
                             ShareLink(item: shareURL) {
-                                LucideIcon("share", size: 15)
+                                LucideIcon("share", size: 14)
                                     .foregroundStyle(Theme.textSecondary)
-                                    .frame(width: 28, height: 28)
+                                    .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
@@ -8913,11 +8968,11 @@ struct ServerPanel: View {
                 TextField("----", text: $pinDraft)
                     .textFieldStyle(.plain)
                     .focused($pinFocused)
-                    .font(.system(size: 12, weight: .medium, design: .monospaced))
+                    .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .kerning(3)
                     .multilineTextAlignment(.center)
-                    .frame(width: 72, height: 30)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.gitPanelFill))
+                    .frame(width: 72, height: Theme.Control.sm)
+                    .fieldSurface(focused: pinFocused)
                     .onChange(of: pinDraft) { _, new in
                         let clean = String(new.filter(\.isNumber).prefix(4))
                         if clean != new { pinDraft = clean }
@@ -8931,7 +8986,7 @@ struct ServerPanel: View {
                             pinEditing = false
                             relay.setPin(projectLabel, "")
                         } label: {
-                            LucideIcon("circle-x", size: 15)
+                            LucideIcon("circle-x", size: 14)
                                 .foregroundStyle(Theme.textSecondary)
                                 .background(Circle().fill(Theme.background))
                         }
@@ -8940,19 +8995,12 @@ struct ServerPanel: View {
                         .help("Remove the code")
                     }
             } else {
-                Button {
+                HoustonButton(
+                    title: "Add access code", variant: .ghost, size: .sm, icon: "plus"
+                ) {
                     pinEditing = true
                     pinFocused = true
-                } label: {
-                    HStack(spacing: 6) {
-                        LucideIcon("plus", size: 14)
-                        Text("Add access code")
-                            .font(.system(size: 13, weight: .medium))
-                    }
-                    .foregroundStyle(Theme.textSecondary)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
                 .help("Require a 4-digit code from visitors")
             }
         }
@@ -9008,6 +9056,8 @@ struct OffServerPanel: View {
     @State private var commandDraft = ""
     @State private var portDraft = ""
     @State private var detected: DevCommandDetect.DefaultCommand?
+    @FocusState private var commandFocused: Bool
+    @FocusState private var portFocused: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -9023,9 +9073,9 @@ struct OffServerPanel: View {
                         )
                     }
                     HStack(spacing: 8) {
-                        ServerGlyph(color: Theme.textSecondary, size: 15)
+                        ServerGlyph(color: Theme.textSecondary, size: 16)
                         Text(displayName)
-                            .font(.system(size: 17, weight: .bold))
+                            .font(Theme.Fonts.title)
                             .foregroundStyle(Theme.text)
                             .lineLimit(1)
                     }
@@ -9048,13 +9098,13 @@ struct OffServerPanel: View {
                     }
                 }
                 Text("Not running · was localhost:" + String(recent.port))
-                    .font(.system(size: 13))
+                    .font(Theme.Fonts.body)
                     .foregroundStyle(Theme.textSecondary)
             }
 
             VStack(alignment: .leading, spacing: 12) {
                 Text("Start server")
-                    .font(.system(size: 13, weight: .bold))
+                    .font(Theme.Fonts.bodySemibold)
                     .foregroundStyle(Theme.text)
                 if let detected {
                     // What the project itself declares — the command runs
@@ -9070,17 +9120,19 @@ struct OffServerPanel: View {
                 )
                 .textFieldStyle(.plain)
                 .font(Theme.Fonts.mono)
+                .focused($commandFocused)
                 .padding(.horizontal, 10)
-                .frame(height: 32)
-                .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.gitPanelFill))
+                .frame(height: Theme.Control.sm)
+                .fieldSurface(focused: commandFocused)
                 .onSubmit(startNow)
                 HStack(spacing: 8) {
                     TextField(String(recent.port), text: $portDraft)
                         .textFieldStyle(.plain)
                         .font(Theme.Fonts.mono)
+                        .focused($portFocused)
                         .padding(.horizontal, 10)
-                        .frame(width: 76, height: 32)
-                        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.gitPanelFill))
+                        .frame(width: 80, height: Theme.Control.sm)
+                        .fieldSurface(focused: portFocused)
                         .onSubmit(startNow)
                         .help("Port to run on — leave empty to use the project's own")
                     Text("port")
@@ -9088,8 +9140,8 @@ struct OffServerPanel: View {
                         .foregroundStyle(Theme.textSecondary)
                     Spacer(minLength: 0)
                     PanelChromeButton(action: startNow) {
-                        HStack(spacing: 5) {
-                            LucideIcon("play", size: 11)
+                        HStack(spacing: 6) {
+                            LucideIcon("play", size: 14)
                                 .foregroundStyle(Theme.dotActive)
                             Text("Start")
                         }
@@ -9109,7 +9161,7 @@ struct OffServerPanel: View {
                         Text("Port \(String(effectivePort)) is already in use by \(conflictProject).")
                             .font(Theme.Fonts.secondary)
                             .foregroundStyle(Theme.textDanger)
-                        LinkButton(title: "Use \(String(nextFreePort)) instead", size: 11) {
+                        LinkButton(title: "Use \(String(nextFreePort)) instead", size: 12) {
                             portDraft = String(nextFreePort)
                         }
                     }
@@ -9166,30 +9218,15 @@ struct OffServerPanel: View {
     }
 }
 
-/// The server page's switch, drawn to the Figma design (node 511:7): a
-/// capsule track with a sliding knob that goes green when on — replaces
-/// the system `.switch` style, whose tint/metrics can't match the file.
+/// The server page's switch. The type stays (other views name it); the
+/// look is THE switch, `SwitchStyle`: a 32×20 pill, solid `primary` when
+/// on, dimmed to 50% while disabled.
 struct PanelSwitchStyle: ToggleStyle {
     func makeBody(configuration: Configuration) -> some View {
-        Button {
-            configuration.isOn.toggle()
-        } label: {
-            ZStack(alignment: configuration.isOn ? .trailing : .leading) {
-                Capsule()
-                    .fill(configuration.isOn ? Theme.switchTrackOn : Theme.switchTrack)
-                    .frame(width: 38, height: 22)
-                Circle()
-                    .fill(.white)
-                    .frame(width: 16, height: 16)
-                    .padding(3)
-            }
-            .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .animation(
-            .spring(response: 0.25, dampingFraction: 0.85),
-            value: configuration.isOn
-        )
+        // Re-hosted in a Toggle so `SwitchStyle` reads its environment
+        // (isEnabled) from the view tree.
+        Toggle(isOn: configuration.$isOn) { configuration.label }
+            .toggleStyle(SwitchStyle())
     }
 }
 
@@ -9213,13 +9250,13 @@ private struct ActionCard: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                LucideIcon(icon, size: 17)
+            HStack(spacing: 12) {
+                LucideIcon(icon, size: 16)
                     .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 26, height: 26)
+                    .frame(width: 24, height: 24)
                 VStack(alignment: .leading, spacing: 2) {
                     Text(title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(Theme.Fonts.bodyMedium)
                         .foregroundStyle(Theme.text)
                         .lineLimit(1)
                     Text(subtitle)
@@ -9231,16 +9268,18 @@ private struct ActionCard: View {
                 trailingGlyph
                     .opacity(hovered ? 1 : 0.4)
             }
-            .padding(.horizontal, 10)
+            .padding(.horizontal, 12)
             .frame(maxWidth: .infinity, alignment: .leading)
             .frame(height: 48)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                     .fill(hovered ? Theme.rowHovered : .clear)
             )
+            // Same faded divider as `SheetListRow`, hidden under the
+            // hover pill.
             .overlay(alignment: .bottom) {
                 Rectangle()
-                    .fill(Theme.borderSidebar)
+                    .fill(Theme.borderSidebar.opacity(0.45))
                     .frame(height: 1)
                     .opacity(hovered ? 0 : 1)
             }
@@ -9257,7 +9296,7 @@ private struct ActionCard: View {
             SVGIcon(name: "redirect", size: 16)
                 .foregroundStyle(Theme.heading)
         case .chevron:
-            LucideIcon("chevron-right", size: 11)
+            LucideIcon("chevron-right", size: 14)
                 .foregroundStyle(Theme.heading)
         }
     }
@@ -9290,11 +9329,11 @@ private struct ChangeListCard: View {
     }
 }
 
-/// A rounded chrome button for the server page — the Figma design's pill
-/// buttons (tinted fill, borderless), used both standalone and nested in
-/// cards.
+/// A chrome button for the server page: the SECONDARY button at the
+/// small size (32pt, `secondary` fill, radius md, 14pt medium), used
+/// both standalone and nested in cards.
 struct PanelChromeButton<Label: View>: View {
-    var height: CGFloat = 30
+    var height: CGFloat = Theme.Control.sm
     let action: () -> Void
     @ViewBuilder let label: Label
 
@@ -9312,11 +9351,11 @@ struct PanelChromeButton<Label: View>: View {
         }
         .buttonStyle(.plain)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                 .fill(Theme.buttonFill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                        .fill(hovered ? Theme.rowHovered : .clear)
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .fill(Theme.foreground.opacity(hovered ? 0.08 : 0))
                 )
         )
         .onHover { hovered = $0 }
@@ -9359,13 +9398,13 @@ struct ServerRow: View {
         HStack(alignment: running ? .top : .center, spacing: 8) {
             ServerGlyph(
                 color: running ? Theme.dotActive : Theme.textSecondary,
-                size: 13
+                size: 16
             )
             .help(healthHelp)
-            .padding(.top, running ? 1 : 0)
-            VStack(alignment: .leading, spacing: 1) {
+            .padding(.top, running ? 2 : 0)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.Fonts.bodyMedium)
                     .foregroundStyle(running ? Theme.text : Theme.textSecondary)
                     .lineLimit(1)
                 // A stopped server has no URL to visit — the address line
@@ -9404,8 +9443,8 @@ struct RowActionIcon: View {
     let symbol: String
     let help: String
     /// Glyph point size; the project-header actions run larger (12, the
-    /// section-header "+" size) than the tiny ✕ (9).
-    var size: CGFloat = 9
+    /// section-header "+" size) than the small ✕ (10).
+    var size: CGFloat = 10
     let action: () -> Void
 
     @State private var hovered = false
@@ -9437,8 +9476,8 @@ private struct FoldChevron: View {
                 .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
                 .frame(width: 18, height: 18)
                 .background(
-                    RoundedRectangle(cornerRadius: 5)
-                        .fill(hovered ? Theme.text.opacity(0.1) : .clear)
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .fill(hovered ? Theme.controlHovered : .clear)
                 )
                 .contentShape(Rectangle())
         }
@@ -9458,7 +9497,7 @@ private struct HeaderPlusButton: View {
         Button(action: action) {
             LucideIcon(icon, size: 14)
                 .foregroundStyle(hovered ? Theme.text : Theme.heading)
-                .frame(width: 20, height: 20)
+                .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -9471,28 +9510,36 @@ private struct HeaderPlusButton: View {
 /// pointer.
 private struct GearLabel: View {
     var labeled: Bool = false
+    /// Its menu is open: the gear holds its hover look.
+    var active = false
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 6) {
-            LucideIcon("settings", size: labeled ? 15 : 14)
+            LucideIcon("settings", size: labeled ? 16 : 14)
                 .foregroundStyle(labeled
                     ? Theme.text
-                    : (hovered ? Theme.text : Theme.heading))
+                    : (hovered || active ? Theme.text : Theme.heading))
             if labeled {
                 // Matches FooterLabeledButton's labeled style — the top
                 // cluster reads as one set.
                 Text("Settings")
-                    .font(.system(size: 14))
+                    .font(Theme.Fonts.body)
                     .foregroundStyle(Theme.text.opacity(0.85))
             }
         }
         .padding(.horizontal, labeled ? 6 : 0)
-        .frame(width: labeled ? nil : 22, height: labeled ? 30 : 22)
+        .frame(
+            width: labeled ? nil : Theme.Control.xs,
+            height: labeled ? Theme.Control.sm : Theme.Control.xs
+        )
         .frame(maxWidth: labeled ? .infinity : nil, alignment: .leading)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            RoundedRectangle(
+                cornerRadius: labeled ? Theme.Radius.md : Theme.Radius.sm,
+                style: .continuous
+            )
+            .fill(hovered || active ? Theme.rowHovered : .clear)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -9563,25 +9610,27 @@ private struct TerminalThemePicker: View {
         ) { option in
             HStack(spacing: 8) {
                 ZStack {
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                         .fill(option.background)
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
                     Text("A")
-                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .font(.system(size: 10, weight: .medium, design: .monospaced))
                         .foregroundStyle(option.foreground)
                 }
-                .frame(width: 18, height: 18)
+                .frame(width: 16, height: 16)
                 Text(option.title)
                     .font(Theme.Fonts.body)
                     .foregroundStyle(Theme.text)
                     .lineLimit(1)
                 Spacer(minLength: 0)
                 if option.name == current {
-                    LucideIcon("check", size: 12)
+                    LucideIcon("check", size: 16)
                         .foregroundStyle(Theme.text)
                 }
             }
+            // The item's 20pt line: 32 tall inside the list's 6 / 8.
+            .frame(height: 20)
         }
     }
 }

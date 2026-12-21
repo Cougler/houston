@@ -34,13 +34,14 @@ struct AnnotationRowView: View {
     var body: some View {
         // Center-aligned with the action strip ALWAYS mounted (opacity
         // toggles): hovering must not change the row's height, or the text
-        // sits high in the hover pill. The strip's 21pt (odd) height keeps
-        // odd-height text centering on whole pixels.
-        HStack(alignment: .center, spacing: 10) {
+        // sits high in the hover pill. The strip's 21pt (odd) LAYOUT
+        // height keeps odd-height text centering on whole pixels; its
+        // 24pt controls overhang it into the row's padding.
+        HStack(alignment: .center, spacing: carded ? 12 : 10) {
             // Carded (tasks sheet): the checkbox centers in the same
-            // fixed 26pt leading slot as the sheet lists' icons.
+            // fixed 24pt leading slot as the sheet lists' icons.
             checkbox
-                .frame(width: carded ? 26 : 16)
+                .frame(width: carded ? 24 : 16)
             VStack(alignment: .leading, spacing: 3) {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     if editing {
@@ -49,7 +50,7 @@ struct AnnotationRowView: View {
                         TextField("", text: $draft, axis: .vertical)
                             .textFieldStyle(.plain)
                             .font(Theme.Fonts.body)
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(Theme.foreground)
                             .lineLimit(1...8)
                             .focused($editFocused)
                             .onSubmit { commitEdit() }
@@ -60,14 +61,14 @@ struct AnnotationRowView: View {
                     if item.sent && !item.done && !editing {
                         Text("SENT")
                             .font(Theme.Fonts.label)
-                            .kerning(0.5)
+                            .kerning(Theme.Fonts.labelKerning)
                             .foregroundStyle(Theme.textPositive)
                     }
                 }
                 if !detail.isEmpty {
                     Text(detail)
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
@@ -93,23 +94,21 @@ struct AnnotationRowView: View {
                     }
                 }
                 if let moveChoices, let onMoveTo {
-                    Menu {
-                        Menu("Add to Project") {
-                            ForEach(moveChoices) { project in
-                                Button(project.name) { onMoveTo(project.path) }
+                    DropdownMenu {
+                        .submenu("Add to Project") {
+                            for project in moveChoices {
+                                .item(project.name) { onMoveTo(project.path) }
                             }
                         }
-                        Divider()
-                        Button("Delete", role: .destructive, action: onDelete)
+                        .separator
+                        .item("Delete", destructive: true) { onDelete() }
                     } label: {
                         LucideIcon("ellipsis", size: 12)
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(width: 21, height: 21)
+                            .foregroundStyle(Theme.mutedForeground)
+                            .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                             .contentShape(Rectangle())
                     }
-                    .menuStyle(.button)
                     .buttonStyle(.plain)
-                    .menuIndicator(.hidden)
                     .fixedSize()
                     .help("More")
                 } else {
@@ -120,14 +119,14 @@ struct AnnotationRowView: View {
             .opacity(hovered ? 1 : 0)
             .allowsHitTesting(hovered)
         }
-        .padding(.horizontal, carded ? 10 : 12)
+        .padding(.horizontal, 12)
         .padding(.vertical, carded ? 8 : 6)
         // Carded rows share the sheet lists' anatomy: 48pt floor (a long
         // task still grows), hover pill, full-width hairline underneath
         // that hides beneath the pill.
         .frame(minHeight: carded ? 48 : 0)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                 .fill(hovered ? Theme.rowHovered : .clear)
                 .padding(.horizontal, carded ? 0 : 6)
         )
@@ -145,21 +144,26 @@ struct AnnotationRowView: View {
         .onHover { hovered = $0 }
     }
 
-    /// Always-visible toggle — done rows fill it, open rows are an empty
-    /// ring. Replaces both the old bullet and the hover-only checkmark.
+    /// Always-visible toggle, the checkbox recipe: 16pt, radius 4; done
+    /// rows are a solid `primary` fill with the tick, open rows a
+    /// `controlBorder` edge. Replaces both the old bullet and the
+    /// hover-only checkmark.
     private var checkbox: some View {
         Button(action: onToggleDone) {
             ZStack {
+                let box = RoundedRectangle(cornerRadius: Theme.Radius.checkbox, style: .continuous)
                 if item.done {
-                    Circle().fill(Theme.dotActive)
-                    LucideIcon("check", size: 10)
-                        .foregroundStyle(.white)
+                    box.fill(Theme.primary)
+                    LucideIcon("check", size: 12)
+                        .foregroundStyle(Theme.primaryForeground)
                 } else {
-                    Circle().strokeBorder(Theme.heading, lineWidth: 1.5)
+                    box.fill(Theme.fieldBg)
+                    box.strokeBorder(Theme.controlBorder, lineWidth: 1)
                 }
             }
             .frame(width: 16, height: 16)
-            .contentShape(Circle())
+            // 24pt pointer target around the 16pt visual.
+            .contentShape(Rectangle().inset(by: -4))
         }
         .buttonStyle(.plain)
         .help(item.done ? "Reopen" : "Mark done")
@@ -207,7 +211,7 @@ private struct ExpandableTaskText: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(text)
                 .font(Theme.Fonts.body)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Theme.foreground)
                 .strikethrough(done)
                 .lineLimit(expanded ? nil : 3)
                 .background(expanded ? nil : truncationProbe)
@@ -215,11 +219,11 @@ private struct ExpandableTaskText: View {
                 // A Button so the click doesn't bubble into the row's
                 // tap-to-edit gesture.
                 Button(expanded ? "less" : "more") {
-                    withAnimation(.easeOut(duration: 0.12)) { expanded.toggle() }
+                    withAnimation(Theme.slow) { expanded.toggle() }
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.secondaryMedium)
+                .foregroundStyle(Theme.mutedForeground)
             }
         }
     }
@@ -256,6 +260,8 @@ struct AnnotationsSheetPanel: View {
     let projectPath: String
 
     @State private var newChange = ""
+    @State private var sendHovered = false
+    @FocusState private var inputFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -265,9 +271,9 @@ struct AnnotationsSheetPanel: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if store.items.isEmpty {
                         Text("Inspect an element in a web preview, then “Save for Later” — or type a change below.")
-                            .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.textSecondary)
-                            .padding(.horizontal, 10)
+                            .font(Theme.Fonts.body)
+                            .foregroundStyle(Theme.mutedForeground)
+                            .padding(.horizontal, 12)
                             .padding(.top, 4)
                     }
                     ForEach(store.open) { item in
@@ -287,30 +293,33 @@ struct AnnotationsSheetPanel: View {
         }
     }
 
-    /// Manual capture, chat-style: a pill input pinned to the bottom with
-    /// a round send button living inside it. Enter submits too.
+    /// Manual capture, chat-style: the field box (40pt) pinned to the
+    /// bottom with a solid send button inset 4pt inside it. Enter
+    /// submits too.
     private var chatInput: some View {
         HStack(spacing: 8) {
             TextField("Add a task…", text: $newChange)
                 .textFieldStyle(.plain)
                 .font(Theme.Fonts.body)
+                .focused($inputFocused)
                 .onSubmit { addManual() }
             Button(action: addManual) {
-                LucideIcon("arrow-up", size: 14)
-                    .foregroundStyle(.white)
-                    .frame(width: 32, height: 32)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.switchTrackOn))
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+                LucideIcon("arrow-up", size: 16)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HoustonButtonStyle(
+                variant: .primary, size: .sm, hovered: sendHovered, square: true
+            ))
+            .onHover { sendHovered = $0 && !newChangeEmpty }
             .disabled(newChangeEmpty)
-            .opacity(newChangeEmpty ? 0.4 : 1)
+            .opacity(newChangeEmpty ? 0.5 : 1)
             .help("Add to the change list")
         }
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .frame(height: 48)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusFloat).fill(Theme.attachedWellFill))
+        .padding(.leading, 12)
+        .padding(.trailing, 4)
+        .frame(height: Theme.Control.lg)
+        // The field's own radius is lg here so the 32pt button's md
+        // corners sit concentric 4pt inside it.
+        .fieldSurface(radius: Theme.Radius.lg, focused: inputFocused)
         .padding(.top, 8)
     }
 
@@ -354,11 +363,12 @@ private struct AnnotationIconButton: View {
     var body: some View {
         Button(action: action) {
             LucideIcon(icon, size: 12)
-                .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
-                .frame(width: 20, height: 20)
+                .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
+                .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .fill(hovered ? Theme.rowHovered : .clear)
+                    // Stepped past the row's own hover wash.
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .fill(hovered ? Theme.controlHovered : .clear)
                 )
                 .contentShape(Rectangle())
         }

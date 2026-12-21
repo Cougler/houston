@@ -7,6 +7,7 @@ import SwiftUI
 /// `NSView.menu`, so surfacing Houston's terminal context menu (splits,
 /// copy/paste) needs the override. Popping the menu also makes the clicked
 /// pane first responder, which is what points the split commands at it.
+/// A host that draws its own menus sets `TerminalKit.presentContextMenu`.
 ///
 /// Also the drop target: files dropped on the terminal insert their
 /// shell-escaped paths at the prompt; image data and promised files
@@ -15,6 +16,9 @@ import SwiftUI
 /// running agent.
 public final class HoustonTerminalView: AppTerminalView {
     public var contextMenu: NSMenu?
+    /// The host's own menu took the last right press, so its release is
+    /// not ghostty's either (a native menu's tracking loop eats it).
+    private var hostMenuTookRightDown = false
 
     public override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -27,12 +31,27 @@ public final class HoustonTerminalView: AppTerminalView {
     }
 
     public override func rightMouseDown(with event: NSEvent) {
+        hostMenuTookRightDown = false
         guard let contextMenu else {
             super.rightMouseDown(with: event)
             return
         }
         window?.makeFirstResponder(self)
-        NSMenu.popUpContextMenu(contextMenu, with: event, for: self)
+        if let present = TerminalKit.presentContextMenu {
+            // Returns at once, so the release still arrives here.
+            hostMenuTookRightDown = true
+            present(contextMenu, event, self)
+        } else {
+            NSMenu.popUpContextMenu(contextMenu, with: event, for: self)
+        }
+    }
+
+    public override func rightMouseUp(with event: NSEvent) {
+        if hostMenuTookRightDown {
+            hostMenuTookRightDown = false
+            return
+        }
+        super.rightMouseUp(with: event)
     }
 
     /// The pane's selected text, or nil without one. libghostty exposes

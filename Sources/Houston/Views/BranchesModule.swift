@@ -49,15 +49,13 @@ struct BranchesModuleRows: View {
                     onTap: { onOpenBranch(item.name) }
                 )
             }
-            CreateRow(title: "New branch", fontSize: 13, action: onNewBranch)
+            CreateRow(title: "New branch", action: onNewBranch)
             if !worktrees.isEmpty {
                 Text("WORKTREES")
-                    .font(.system(size: 10, weight: .semibold))
-                    .kerning(0.8)
-                    .foregroundStyle(Theme.heading)
+                    .sectionLabelStyle()
                     .padding(.horizontal, 8)
                     .padding(.top, 8)
-                    .padding(.bottom, 2)
+                    .padding(.bottom, 4)
                 ForEach(worktrees) { tree in
                     WorktreeRow(
                         tree: tree,
@@ -116,10 +114,9 @@ private struct BranchListRow: View {
             BranchGlyph(item: item)
                 .frame(width: 18, height: 18)
             Text(item.name)
-                // The sidebar's branch size; main keeps the larger one.
-                .font(.system(size: item.isDefault ? 14 : 13,
-                              weight: item.isCurrent ? .semibold : .medium))
-                .foregroundStyle(Theme.text)
+                // A row title; the checked-out branch reads a step heavier.
+                .font(item.isCurrent ? Theme.Fonts.bodySemibold : Theme.Fonts.bodyMedium)
+                .foregroundStyle(Theme.foreground)
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(item.isCurrent ? "Checked out" : "")
@@ -127,17 +124,16 @@ private struct BranchListRow: View {
             Spacer(minLength: 8)
             if !detail.isEmpty {
                 Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondary)
+                    .foregroundStyle(Theme.mutedForeground)
                     .lineLimit(1)
                     .layoutPriority(1)
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            ListRowWash(hovered: hovered)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -154,7 +150,7 @@ struct BranchGlyph: View {
     private var tint: Color {
         if item.dirty { return Theme.branchDirty }
         if !item.isDefault, item.merged || BranchPull.lead(item.pulls)?.status == .merged {
-            return Theme.link
+            return Theme.brand
         }
         return Theme.branchClean
     }
@@ -162,11 +158,11 @@ struct BranchGlyph: View {
     var body: some View {
         Group {
             if item.isDefault {
-                LucideIcon("house", size: 14)
+                LucideIcon("house", size: 16)
             } else if let pull = BranchPull.lead(item.pulls) {
-                LucideIcon(pull.status.icon, size: 14)
+                LucideIcon(pull.status.icon, size: 16)
             } else {
-                LucideIcon(item.merged ? "git-merge" : "git-branch", size: 14)
+                LucideIcon(item.merged ? "git-merge" : "git-branch", size: 16)
             }
         }
         .foregroundStyle(tint)
@@ -182,19 +178,18 @@ struct CreateRow: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 9) {
-            LucideIcon("plus", size: 14)
+        HStack(spacing: 8) {
+            LucideIcon("plus", size: 16)
                 .frame(width: 18, height: 18)
             Text(title)
                 .font(.system(size: fontSize, weight: .medium))
             Spacer(minLength: 0)
         }
-        .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+        .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
         .padding(.horizontal, 8)
-        .frame(height: 34)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            ListRowWash(hovered: hovered)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -221,29 +216,28 @@ private struct BranchMenuRow: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             if let dirty {
                 Circle()
-                    .fill(dirty ? Theme.dotDegraded : Theme.dotActive)
-                    .frame(width: 6, height: 6)
+                    .fill(dirty ? Theme.warning : Theme.success)
+                    .frame(width: 8, height: 8)
                     .help(dirty ? "Uncommitted changes" : "Clean")
             }
             Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(dirty == nil ? Theme.textSecondary : Theme.text)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(dirty == nil ? Theme.mutedForeground : Theme.foreground)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 0)
             if dirty != nil {
-                LucideIcon("chevrons-up-down", size: 12)
-                    .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+                LucideIcon("chevrons-up-down", size: 14)
+                    .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            ListRowWash(hovered: hovered)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -261,21 +255,21 @@ private struct WorktreeRow: View {
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 7) {
-            LucideIcon(tree.isMain ? "folder" : "git-branch", size: 13)
-                .foregroundStyle(Theme.textSecondary)
+        HStack(spacing: 8) {
+            LucideIcon(tree.isMain ? "folder" : "git-branch", size: 16)
+                .foregroundStyle(Theme.mutedForeground)
             Text(tree.label)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.foreground)
                 .lineLimit(1)
                 .truncationMode(.middle)
             if tree.dirty {
-                Circle().fill(Theme.dotDegraded).frame(width: 6, height: 6)
+                Circle().fill(Theme.warning).frame(width: 8, height: 8)
                     .help("Uncommitted changes")
             }
             Spacer(minLength: 0)
             if hovered, !tree.isMain {
-                HStack(spacing: 1) {
+                HStack(spacing: 2) {
                     RowActionIcon(
                         symbol: "git-merge", help: "Merge back and remove", size: 12,
                         action: onMerge
@@ -288,10 +282,9 @@ private struct WorktreeRow: View {
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(hovered ? Theme.rowHovered : .clear)
+            ListRowWash(hovered: hovered)
         )
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
@@ -386,5 +379,21 @@ extension GitInfo {
             parts.append(hasUpstream ? "Up to date" : "No remote yet")
         }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// A list row's hover fill: the chrome wash on a side panel's card, and
+/// the menu's `accent` at the item radius inside a floating list (the bar
+/// dropdown), where the rows are a menu's.
+struct ListRowWash: View {
+    let hovered: Bool
+    @Environment(\.floatingList) private var floatingList
+
+    var body: some View {
+        RoundedRectangle(
+            cornerRadius: floatingList ? Theme.Radius.item : Theme.Radius.md,
+            style: .continuous
+        )
+        .fill(hovered ? (floatingList ? Theme.accent : Theme.rowHovered) : .clear)
     }
 }

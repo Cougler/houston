@@ -3,6 +3,79 @@ import HoustonChatEngine
 import AppKit
 import SwiftUI
 
+/// The titlebar strip's geometry, shared by the traffic lights (placed
+/// here) and the collapse / gear cluster (`collapseToggleLayer`), so the
+/// two can't drift apart.
+enum TitlebarStrip {
+    /// The one centre line, measured down from the window's top edge.
+    static let centerY: CGFloat = 16
+    /// Where the cluster's first button starts.
+    static let clusterLeading: CGFloat = 78
+    /// The collapse glyph's left edge: a 14pt icon in a 24pt button.
+    static var iconLeading: CGFloat { clusterLeading + (Theme.Control.xs - 14) / 2 + 1 }
+    /// Two 24pt buttons and the 4pt between them.
+    static var clusterTrailing: CGFloat { clusterLeading + Theme.Control.xs * 2 + 4 }
+    /// The plate ends 10pt past the gear's button.
+    static var plateWidth: CGFloat { clusterTrailing + 10 }
+}
+
+/// Places the traffic lights on the strip's centre line, centred between
+/// the window's left edge and the collapse icon. AppKit puts them back
+/// whenever it lays the titlebar out, so this runs again on every frame
+/// change of a button, on resize and on leaving full screen. Sizes are
+/// read from the buttons, never assumed: this build draws them 14x16 at a
+/// 20pt pitch in a 28pt bar; a newer SDK draws 14x14 at 23 in 32.
+@MainActor
+enum TrafficLights {
+    private static var observers: [NSObjectProtocol] = []
+
+    static func install(on window: NSWindow) {
+        for button in buttons(of: window) {
+            button.postsFrameChangedNotifications = true
+            observers.append(NotificationCenter.default.addObserver(
+                forName: NSView.frameDidChangeNotification, object: button, queue: nil
+            ) { [weak window] _ in
+                MainActor.assumeIsolated {
+                    if let window { place(in: window) }
+                }
+            })
+        }
+        place(in: window)
+    }
+
+    static func place(in window: NSWindow) {
+        // In full screen the lights live in the system's own titlebar.
+        guard !window.styleMask.contains(.fullScreen) else { return }
+        let buttons = buttons(of: window)
+        guard buttons.count == 3, let bar = buttons[0].superview else { return }
+        let scale = max(window.backingScaleFactor, 1)
+        func snap(_ value: CGFloat) -> CGFloat { (value * scale).rounded() / scale }
+
+        let left = buttons.map(\.frame.minX).min() ?? 0
+        let right = buttons.map(\.frame.maxX).max() ?? 0
+        // Equal room either side of the group.
+        let shift = snap((TitlebarStrip.iconLeading - (right - left)) / 2) - left
+        // The centre line in the bar's own coordinates.
+        let line = bar.convert(
+            NSPoint(x: 0, y: window.frame.height - TitlebarStrip.centerY), from: nil
+        ).y
+        for button in buttons {
+            let origin = NSPoint(
+                x: button.frame.minX + shift,
+                y: snap(line - button.frame.height / 2)
+            )
+            if abs(origin.x - button.frame.minX) > 0.01 || abs(origin.y - button.frame.minY) > 0.01 {
+                button.setFrameOrigin(origin)
+            }
+        }
+    }
+
+    private static func buttons(of window: NSWindow) -> [NSButton] {
+        [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton]
+            .compactMap { window.standardWindowButton($0) }
+    }
+}
+
 /// The desktop window. Houston keeps its menubar item, but the main surface is
 /// now a normal app window (sidebar + terminal), which is also what gets us a
 /// real main menu — and therefore working ⌘C/⌘V inside the terminal.
@@ -27,14 +100,15 @@ enum MainWindowController {
             backing: .buffered,
             defer: false
         )
+        // The paradigm's `background` role (`Theme.background`).
         window.backgroundColor = NSColor(name: nil) { appearance in
-            NSColor(hex: appearance.isDark ? 0x1E1E1E : 0xFFFFFF)
+            NSColor(hex: appearance.isDark ? 0x1E1E1C : 0xFFFFFF)
         }
         // Own the whole window: content runs edge-to-edge under a transparent,
         // title-less title bar so the header and its controls are ours to place
-        // instead of being handed to `.toolbar`. The traffic lights stay in the
-        // standard position and float over the content — `MainWindowView`
-        // reserves `trafficLightInset` at the top of the sidebar for them.
+        // instead of being handed to `.toolbar`. The traffic lights float over
+        // the content, placed by `TrafficLights` — `MainWindowView` reserves
+        // `trafficLightInset` at the top of the sidebar for them.
         window.title = "Houston"
         window.titleVisibility = .hidden
         window.titlebarAppearsTransparent = true
@@ -84,6 +158,7 @@ enum MainWindowController {
         NSApp.activate(ignoringOtherApps: true)
         wc.showWindow(nil)
         window.makeKeyAndOrderFront(nil)
+        TrafficLights.install(on: window)
     }
 }
 
@@ -124,6 +199,14 @@ private final class WindowFrameSaver: NSObject, NSWindowDelegate {
               let editor = window.firstResponder as? NSTextView,
               editor.isFieldEditor else { return }
         FieldEditorDropGuard.apply(to: editor)
+    }
+
+    func windowDidResize(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { TrafficLights.place(in: window) }
+    }
+
+    func windowDidExitFullScreen(_ notification: Notification) {
+        if let window = notification.object as? NSWindow { TrafficLights.place(in: window) }
     }
 
     func windowDidEndLiveResize(_ notification: Notification) {

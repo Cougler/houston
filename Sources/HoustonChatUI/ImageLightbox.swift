@@ -39,7 +39,7 @@ public enum ImageLightbox {
         lightbox.makeKeyAndOrderFront(nil)
         window = lightbox
         NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.16
+            context.duration = 0.15
             lightbox.animator().alphaValue = 1
         }
         // A resize underneath would leave the box misfit: just close.
@@ -55,7 +55,7 @@ public enum ImageLightbox {
         resizeObserver = nil
         if animated {
             NSAnimationContext.runAnimationGroup({ context in
-                context.duration = 0.12
+                context.duration = 0.10
                 lightbox.animator().alphaValue = 0
             }, completionHandler: { MainActor.assumeIsolated { dismiss(lightbox) } })
         } else {
@@ -92,7 +92,9 @@ private struct LightboxView: View {
     public var body: some View {
         GeometryReader { geo in
             ZStack {
-                Color.black.opacity(0.72)
+                // The modal scrim. No surface: the picture itself takes
+                // the radius and the modal layer's `xl` shadow.
+                Theme.overlay
                     .contentShape(Rectangle())
                     .onTapGesture(perform: onClose)
                 let fitted = fit(image.size, in: CGSize(
@@ -102,8 +104,8 @@ private struct LightboxView: View {
                     .resizable()
                     .interpolation(.high)
                     .frame(width: fitted.width, height: fitted.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 10))
-                    .shadow(color: .black.opacity(0.5), radius: 30, y: 10)
+                    .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
+                    .elevation(.xl)
                     .onTapGesture(perform: onClose)
             }
             .overlay(alignment: .topTrailing) {
@@ -121,11 +123,13 @@ private struct LightboxView: View {
         }
     }
 
+    /// A round 32pt control on the scrim. White on a white wash: the
+    /// scrim is black in both appearances, so no page token fits here.
     private func corner(_ icon: String, help: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             LucideIcon(icon, size: 16)
                 .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
+                .frame(width: Theme.Control.sm, height: Theme.Control.sm)
                 .background(Circle().fill(Color.white.opacity(0.14)))
                 .contentShape(Circle())
         }

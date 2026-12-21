@@ -25,24 +25,29 @@ private enum DocPalette {
         NSColor(name: nil) { NSColor(hex: $0.isDark ? dark : light) }
     }
     static let text = dynamic(0x09090B, 0xE8E8EA)
-    static let secondary = dynamic(0x71717A, 0xA1A1AA)
+    /// `Theme.mutedForeground`.
+    static let secondary = dynamic(0x737373, 0xA1A1A1)
     static let link = dynamic(0x5B3FE0, 0xA99BFF)
-    static let codeFill = dynamic(0xF4F4F5, 0x1C1C20)
-    static let inlineCodeFill = dynamic(0xF4F4F5, 0x2D2D32)
-    static let quoteBar = dynamic(0xD4D4D8, 0x3F3F46)
-    static let rule = dynamic(0xE4E4E7, 0x333338)
+    /// A code block is `Theme.muted`.
+    static let codeFill = dynamic(0xF5F5F5, 0x2B2B29)
+    static let inlineCodeFill = dynamic(0xF4F4F5, 0x2E2E2B)
+    static let quoteBar = dynamic(0xD4D4D8, 0x42423E)
+    /// `Theme.border`.
+    static let rule = NSColor(name: nil) {
+        $0.isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor(hex: 0xE5E5E5)
+    }
     static let checkboxBorder = dynamic(0xA1A1AA, 0x71717A)
-    static let tableBorder = dynamic(0xE4E4E7, 0x2E2E33)
-    static let tableHeaderFill = dynamic(0xF4F4F5, 0x212125)
-    static let handleFill = dynamic(0xF4F4F5, 0x1F1F23)
-    static let handleHover = dynamic(0xE4E4E7, 0x34343A)
+    static let tableBorder = dynamic(0xE4E4E7, 0x31312E)
+    static let tableHeaderFill = dynamic(0xF4F4F5, 0x262624)
+    static let handleFill = dynamic(0xF4F4F5, 0x282826)
+    static let handleHover = dynamic(0xE4E4E7, 0x383835)
     static func calloutFill(_ type: String) -> NSColor {
         switch type {
         case "WARNING": dynamic(0xFEF3C7, 0x33290F)
         case "CAUTION": dynamic(0xFEE2E2, 0x351818)
         case "TIP": dynamic(0xDCFCE7, 0x132B1C)
         case "IMPORTANT": dynamic(0xEDE9FE, 0x231B3D)
-        default: dynamic(0xF4F4F5, 0x1C1C20)
+        default: dynamic(0xF4F4F5, 0x272725)
         }
     }
     static let selection = NSColor(name: nil) {
@@ -870,6 +875,8 @@ final class DocTextView: NSTextView, NSTextStorageDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
+        // A control-click in a table opens its menu, not a caret.
+        if event.modifierFlags.contains(.control), presentTableMenu(for: event) { return }
         closeSlash()
         formatPanel.hide()
         if handleBlockMouseDown(event) { return }
@@ -1726,10 +1733,18 @@ final class DocTextView: NSTextView, NSTextStorageDelegate {
         return true
     }
 
-    override func menu(for event: NSEvent) -> NSMenu? {
-        let menu = super.menu(for: event) ?? NSMenu()
+    /// The event whose table menu is already up: a control-click can reach
+    /// both `menu(for:)` and `mouseDown`.
+    private var tableMenuEvent: TimeInterval = -1
+
+    /// A right-click (or control-click) in a table cell: the row / column
+    /// commands above the text view's own items, drawn as Houston's menu.
+    /// False outside a table, where the text view's menu stays AppKit's.
+    private func presentTableMenu(for event: NSEvent) -> Bool {
+        if event.timestamp == tableMenuEvent, MenuPresenter.isOpen { return true }
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
-        guard kind(at: index).isCell else { return menu }
+        guard kind(at: index).isCell else { return false }
+        let menu = super.menu(for: event) ?? NSMenu()
         if !NSLocationInRange(index, selectedRange()) {
             setSelectedRange(NSRange(location: index, length: 0))
         }
@@ -1750,7 +1765,22 @@ final class DocTextView: NSTextView, NSTextStorageDelegate {
             item.target = self
             menu.insertItem(item, at: i)
         }
-        return menu
+        tableMenuEvent = event.timestamp
+        MenuPresenter.popUpContextMenu(menu)
+        return true
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        // Not passed on: AppKit would put its own menu up as well.
+        if presentTableMenu(for: event) { return }
+        super.rightMouseDown(with: event)
+    }
+
+    /// Nil in a table (Houston's menu is up instead); anywhere else the
+    /// text view's own menu, shown by AppKit.
+    override func menu(for event: NSEvent) -> NSMenu? {
+        if presentTableMenu(for: event) { return nil }
+        return super.menu(for: event)
     }
 
     // MARK: Images
@@ -2528,7 +2558,8 @@ private struct DocFormatBar: View {
     @ObservedObject var state: DocFormatState
 
     var body: some View {
-        HStack(spacing: 1) {
+        // The floating toolbar: padding 4, controls 4 apart.
+        HStack(spacing: 4) {
             block("pilcrow", "Text", state.kind == .paragraph) { $0.setKind(.paragraph) }
             block("heading-1", "Heading 1", state.kind == .heading(1)) { $0.setKind(.heading(1)) }
             block("heading-2", "Heading 2", state.kind == .heading(2)) { $0.setKind(.heading(2)) }
@@ -2546,13 +2577,15 @@ private struct DocFormatBar: View {
             block("text-quote", "Quote", state.kind == .quote) { $0.setDocQuote(nil) }
         }
         .padding(4)
-        .background(RoundedRectangle(cornerRadius: 9).fill(Theme.menuFill))
-        .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+        .floatingSurface()
+        // Room for the surface's shadow: the panel is sized to this view
+        // and a window clips whatever is drawn past its edge.
+        .padding(DocFloat.shadowPad)
         .fixedSize()
     }
 
     private var divider: some View {
-        Rectangle().fill(Theme.borderSidebar).frame(width: 1, height: 16).padding(.horizontal, 4)
+        Rectangle().fill(Theme.border).frame(width: 1, height: 16).padding(.horizontal, 2)
     }
 
     private func block(
@@ -2562,6 +2595,13 @@ private struct DocFormatBar: View {
             if let view = state.view { action(view) }
         }
     }
+}
+
+/// The floating panels draw the paradigm's own shadow, so each window is
+/// its surface plus this much clear margin on every side (and the system
+/// window shadow is off).
+private enum DocFloat {
+    static let shadowPad: CGFloat = 12
 }
 
 private final class DocFormatHostingView: NSHostingView<DocFormatBar> {
@@ -2584,7 +2624,7 @@ final class DocFormatPanel {
             )
             p.isOpaque = false
             p.backgroundColor = .clear
-            p.hasShadow = true
+            p.hasShadow = false
             p.isReleasedWhenClosed = false
             let host = DocFormatHostingView(rootView: DocFormatBar(state: state))
             p.contentView = host
@@ -2593,14 +2633,19 @@ final class DocFormatPanel {
             return p
         }()
         panel.appearance = window.effectiveAppearance
-        let size = host?.fittingSize ?? NSSize(width: 400, height: 34)
+        // `size` is the bar itself; the window adds the shadow margin.
+        let pad = DocFloat.shadowPad
+        let fitting = host?.fittingSize ?? NSSize(width: 520 + pad * 2, height: 40 + pad * 2)
+        let size = NSSize(width: fitting.width - pad * 2, height: fitting.height - pad * 2)
         var origin = NSPoint(x: anchor.minX - 6, y: anchor.maxY + 8)
         if let visible = (window.screen ?? NSScreen.main)?.visibleFrame {
             // No room above the selection: sit under it.
             if origin.y + size.height > visible.maxY { origin.y = anchor.minY - size.height - 8 }
             origin.x = min(max(origin.x, visible.minX + 4), visible.maxX - size.width - 4)
         }
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        panel.setFrame(
+            NSRect(origin: origin, size: size).insetBy(dx: -pad, dy: -pad), display: true
+        )
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
     }
 
@@ -2702,11 +2747,13 @@ final class DocSlashState: ObservableObject {
 private struct DocSlashMenuView: View {
     @ObservedObject var state: DocSlashState
     static let width: CGFloat = 268
-    static let rowHeight: CGFloat = 38
+    /// A two-line row: 14pt title over a 12pt line.
+    static let rowHeight: CGFloat = 44
     static let maxRows = 8
 
+    /// The list's own height: its rows plus the 4pt padding (360 at most).
     static func height(rows: Int) -> CGFloat {
-        CGFloat(min(max(rows, 1), maxRows)) * rowHeight + 12
+        CGFloat(min(max(rows, 1), maxRows)) * rowHeight + 8
     }
 
     var body: some View {
@@ -2720,7 +2767,7 @@ private struct DocSlashMenuView: View {
                             .onTapGesture { state.onPick?(item) }
                     }
                 }
-                .padding(6)
+                .padding(4)
             }
             .onChange(of: state.keyboardTick) { _, _ in
                 if state.items.indices.contains(state.index) {
@@ -2729,35 +2776,46 @@ private struct DocSlashMenuView: View {
             }
         }
         .frame(width: Self.width, height: Self.height(rows: state.items.count))
-        .background(RoundedRectangle(cornerRadius: 10).fill(Theme.menuFill))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.borderSidebar, lineWidth: 1))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        // The floating surface, hand-laid so the edge stays over the
+        // scrolling rows: `popover` fill, md shadow, 1pt border, radius lg.
+        .clipShape(Self.surface)
+        .background(Self.surface.fill(Theme.popover).elevation(.md))
+        .overlay(Self.surface.strokeBorder(Theme.border, lineWidth: 1))
+        .padding(DocFloat.shadowPad)
     }
 
+    private static let surface = RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+
+    /// A row of the floating list: padding 6 / 8, a 16pt muted icon, the
+    /// concentric 6pt radius, `accent` when highlighted.
     private func row(_ item: DocSlashCommand, selected: Bool) -> some View {
-        HStack(spacing: 10) {
-            LucideIcon(item.icon, size: 15)
-                .foregroundStyle(Theme.text)
-                .frame(width: 26, height: 26)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.controlChip))
-            VStack(alignment: .leading, spacing: 1) {
+        HStack(spacing: 8) {
+            LucideIcon(item.icon, size: 16)
+                .foregroundStyle(Theme.mutedForeground)
+                .frame(width: 16, height: 16)
+            VStack(alignment: .leading, spacing: 0) {
                 Text(item.title)
-                    .font(.system(size: 12.5, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
+                    .lineLimit(1)
                 Text(item.detail)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondary)
+                    .foregroundStyle(Theme.mutedForeground)
+                    .lineLimit(1)
             }
-            Spacer(minLength: 6)
+            Spacer(minLength: 8)
             if !item.hint.isEmpty {
                 Text(item.hint)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.monoSmall)
+                    .foregroundStyle(Theme.mutedForeground)
             }
         }
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 8)
         .frame(height: Self.rowHeight)
-        .background(RoundedRectangle(cornerRadius: 6).fill(selected ? Theme.rowHovered : Color.clear))
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.item, style: .continuous)
+                .fill(selected ? Theme.accent : Color.clear)
+        )
         .contentShape(Rectangle())
     }
 }
@@ -2783,7 +2841,7 @@ final class DocSlashPanel {
             )
             p.isOpaque = false
             p.backgroundColor = .clear
-            p.hasShadow = true
+            p.hasShadow = false
             p.isReleasedWhenClosed = false
             p.contentView = DocSlashHostingView(rootView: DocSlashMenuView(state: state))
             self.panel = p
@@ -2800,7 +2858,12 @@ final class DocSlashPanel {
             if origin.y < visible.minY { origin.y = anchor.maxY + 6 }
             origin.x = min(max(origin.x, visible.minX + 4), visible.maxX - size.width - 4)
         }
-        panel.setFrame(NSRect(origin: origin, size: size), display: true)
+        // `size` is the list itself; the window adds the shadow margin.
+        panel.setFrame(
+            NSRect(origin: origin, size: size)
+                .insetBy(dx: -DocFloat.shadowPad, dy: -DocFloat.shadowPad),
+            display: true
+        )
         if panel.parent == nil { window.addChildWindow(panel, ordered: .above) }
     }
 
@@ -3032,48 +3095,41 @@ struct DocumentEditorView: View {
         HStack(spacing: 8) {
             Spacer()
             Text(statusText)
-                .font(.system(size: 11.5))
-                .foregroundStyle(statusIsError ? Theme.textDanger : Theme.textSecondary)
+                .font(Theme.Fonts.secondary)
+                .foregroundStyle(statusIsError ? Theme.textDanger : Theme.mutedForeground)
                 .lineLimit(1)
-                .padding(.trailing, 2)
+                .padding(.trailing, 4)
             shareControl
             // Where the file lives, and what can be done with the file
             // itself — out of the page's way until asked for.
-            Menu {
-                Section(subtitle) {
-                    Button("Show in Finder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
-                    }
-                    Button("Copy File Path") { copyToPasteboard(path) }
-                    Button("Copy as Markdown") {
-                        model.saveNow()
-                        copyToPasteboard((try? String(contentsOfFile: path, encoding: .utf8)) ?? "")
-                    }
+            DropdownMenu(align: .trailing) {
+                .label(subtitle)
+                .item("Show in Finder") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: path)])
+                }
+                .item("Copy File Path") { copyToPasteboard(path) }
+                .item("Copy as Markdown") {
+                    model.saveNow()
+                    copyToPasteboard((try? String(contentsOfFile: path, encoding: .utf8)) ?? "")
                 }
                 // Room above and below everything that isn't running
                 // text: tables, callouts, code, images, dividers.
-                Picker("Space Around Blocks", selection: Binding(
-                    get: { blockSpacing },
-                    set: { setBlockSpacing($0) }
-                )) {
-                    Text("Small").tag("sm")
-                    Text("Medium").tag("md")
-                    Text("Large").tag("lg")
+                .separator
+                .label("Space Around Blocks")
+                for (name, value) in [("Small", "sm"), ("Medium", "md"), ("Large", "lg")] {
+                    .radio(name, selected: blockSpacing == value) { setBlockSpacing(value) }
                 }
-                .pickerStyle(.inline)
             } label: {
                 DocHeaderChip(icon: "settings-2")
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Document settings")
             Button(action: onClose) { DocHeaderChip(icon: "x") }
                 .buttonStyle(.plain)
                 .help("Close")
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .frame(height: 56)
     }
 
@@ -3093,24 +3149,22 @@ struct DocumentEditorView: View {
         if shares.busy.contains(path) {
             DocHeaderChip(icon: "share", label: "Sharing…")
         } else if let share = shares.share(for: path) {
-            Menu {
-                Section(share.url) {
-                    Button("Copy Link") {
-                        copyToPasteboard(share.url)
-                        note("Link copied")
-                    }
-                    Button("Open in Browser") {
-                        if let url = URL(string: share.url) { NSWorkspace.shared.open(url) }
-                    }
-                    Button("Update Shared Copy") { publish() }
+            DropdownMenu(align: .trailing) {
+                .label(share.url)
+                .item("Copy Link") {
+                    copyToPasteboard(share.url)
+                    note("Link copied")
                 }
-                Button("Stop Sharing") { unpublish() }
+                .item("Open in Browser") {
+                    if let url = URL(string: share.url) { NSWorkspace.shared.open(url) }
+                }
+                .item("Update Shared Copy") { publish() }
+                .separator
+                .item("Stop Sharing") { unpublish() }
             } label: {
                 DocHeaderChip(icon: "share", label: "Shared", dot: true)
             }
-            .menuStyle(.button)
             .buttonStyle(.plain)
-            .menuIndicator(.hidden)
             .fixedSize()
             .help("Shared on the web. Readers see the copy you last published.")
         } else {
@@ -3176,41 +3230,49 @@ struct DocumentEditorView: View {
     }
 }
 
-/// A header control's face: a 32pt rounded chip — an icon alone, or an
-/// icon and a word (Share). The fill is the page's ink at 5%: white on
-/// the dark theme, black on the light one.
+/// A header control's face, on the button recipe at the small size
+/// (32pt, radius md). An icon alone is a ghost square: clear at rest,
+/// `hoverBg` under the pointer. An icon and a word (Share) is the
+/// secondary button.
 private struct DocHeaderChip: View {
     let icon: String
     var label: String? = nil
-    /// The accent dot that marks a document as shared.
+    /// The dot that marks a document as shared.
     var dot = false
-    @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
 
     var body: some View {
-        HStack(spacing: 7) {
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+        HStack(spacing: 6) {
             LucideIcon(icon, size: 16)
             if let label {
                 Text(label)
-                    .font(.system(size: 13, weight: .medium))
+                    .font(Theme.Fonts.bodyMedium)
             }
             if dot {
-                Circle().fill(Theme.link).frame(width: 6, height: 6)
+                Circle().fill(Theme.brand).frame(width: 6, height: 6)
             }
         }
-        .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
-        .padding(.horizontal, label == nil ? 0 : 12)
-        .frame(minWidth: 32, minHeight: 32)
-        .frame(height: 32)
-        .background(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill((scheme == .dark ? Color.white : Color.black).opacity(hovered ? 0.1 : 0.05))
-        )
+        .foregroundStyle(label != nil || hovered ? Theme.foreground : Theme.mutedForeground)
+        .padding(.horizontal, label == nil ? 0 : 10)
+        .frame(minWidth: Theme.Control.sm, minHeight: Theme.Control.sm)
+        .frame(height: Theme.Control.sm)
+        .background {
+            if label == nil {
+                shape.fill(hovered ? Theme.hoverBg : .clear)
+            } else {
+                shape.fill(Theme.secondary)
+                    .overlay(shape.fill(Theme.foreground.opacity(hovered ? 0.08 : 0)))
+            }
+        }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
+        .animation(Theme.quick, value: hovered)
     }
 }
 
+/// A format-bar toggle: a 32pt square icon button, ghost at rest, a solid
+/// `primary` fill while its format is on.
 private struct DocToolButton: View {
     let icon: String
     let help: String
@@ -3220,19 +3282,12 @@ private struct DocToolButton: View {
 
     var body: some View {
         Button(action: action) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(active ? Theme.controlChip : Color.clear)
-                if hovered {
-                    RoundedRectangle(cornerRadius: 6).fill(Theme.rowHovered)
-                }
-                LucideIcon(icon, size: 14)
-                    .foregroundStyle(active ? Theme.text : Theme.textSecondary)
-            }
-            .frame(width: 26, height: 24)
-            .contentShape(Rectangle())
+            LucideIcon(icon, size: 16)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoustonButtonStyle(
+            variant: active ? .primary : .ghost, size: .sm,
+            hovered: hovered, square: true
+        ))
         .onHover { hovered = $0 }
         .help(help)
     }
@@ -3566,6 +3621,26 @@ enum DocumentSelfTest {
             expect("grid: a row shares a line", String(abs(a.y - b.y) < 1 && abs(c.y - d.y) < 1), "true")
             expect("grid: columns run left to right", String(b.x > a.x + 40 && abs(a.x - c.x) < 1 && abs(b.x - d.x) < 1), "true")
             expect("grid: rows stack", String(c.y > a.y + 8 && after.y > c.y + 8), "true")
+
+            // A right-click in a cell opens Houston's menu and hands AppKit
+            // none; outside the table the text view's own menu comes back.
+            func rightClick(_ spot: NSPoint) -> NSEvent? {
+                let inset = view.textContainerOrigin
+                let inView = NSPoint(x: spot.x + inset.x + 2, y: spot.y + inset.y + 4)
+                return NSEvent.mouseEvent(
+                    with: .rightMouseDown, location: view.convert(inView, to: nil), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1
+                )
+            }
+            if let inCell = rightClick(c), let outside = rightClick(after) {
+                view.rightMouseDown(with: inCell)
+                expect("right-click in a cell opens Houston's menu", String(MenuPresenter.isOpen), "true")
+                expect("and gives AppKit no menu", String(view.menu(for: inCell) == nil), "true")
+                MenuPresenter.dismiss()
+                expect("outside a table the text menu is AppKit's",
+                       String(view.menu(for: outside) != nil && !MenuPresenter.isOpen), "true")
+            }
         }
 
         // Column widths ride in the delimiter row's dash counts.

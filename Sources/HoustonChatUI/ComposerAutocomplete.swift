@@ -361,7 +361,10 @@ public final class ProjectFileIndex {
     }
 }
 
-/// The completion list rendered above the composer's input.
+/// The completion list rendered above the composer's input: a floating
+/// list (`popover` fill, 1pt border, radius lg, `md` shadow, padding 4)
+/// of rows at padding 6 / 8 on the concentric 6pt radius, the selected
+/// one on `accent`.
 public struct CompletionListView: View {
     public let items: [ComposerCompletion]
     public let selected: Int
@@ -372,30 +375,31 @@ public struct CompletionListView: View {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 Button { onPick(item) } label: {
                     HStack(spacing: 8) {
-                        LucideIcon(item.kind == .command ? "zap" : "file", size: 12)
-                            .foregroundStyle(Theme.textSecondary)
+                        LucideIcon(item.kind == .command ? "zap" : "file", size: 16)
+                            .foregroundStyle(Theme.mutedForeground)
                         Text(item.title)
                             .font(item.kind == .command ? Theme.Fonts.mono : Theme.Fonts.body)
-                            .foregroundStyle(Theme.text)
+                            .foregroundStyle(Theme.foreground)
                             .lineLimit(1)
                         if !item.detail.isEmpty {
                             Text(item.detail)
                                 .font(Theme.Fonts.secondary)
-                                .foregroundStyle(Theme.textSecondary)
+                                .foregroundStyle(Theme.mutedForeground)
                                 .lineLimit(1)
                                 .truncationMode(.head)
                         }
                         Spacer(minLength: 0)
                         if index == selected {
-                            LucideIcon("corner-down-left", size: 11)
-                                .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                            LucideIcon("corner-down-left", size: 12)
+                                .foregroundStyle(Theme.mutedForeground)
                         }
                     }
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 6)
+                    .frame(minHeight: Theme.Control.sm)
                     .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .fill(index == selected ? Theme.rowHovered : .clear)
+                        RoundedRectangle(cornerRadius: Theme.Radius.item, style: .continuous)
+                            .fill(index == selected ? Theme.accent : .clear)
                     )
                     .contentShape(Rectangle())
                 }
@@ -403,11 +407,7 @@ public struct CompletionListView: View {
             }
         }
         .padding(4)
-        .background(ChromeGlass(shape: RoundedRectangle(cornerRadius: Theme.radiusSurface)))
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .strokeBorder(Theme.buttonStroke, lineWidth: 1)
-        )
+        .floatingSurface()
         .frame(maxWidth: 520, alignment: .leading)
     }
 

@@ -36,9 +36,10 @@ public struct MessageToolbar: View {
     public let actions: MessageActions
     public var visible: Bool
 
-    /// The row's height (one `ToolbarIcon`). Copy is always present, so
-    /// every toolbar is exactly this tall — what a live message reserves.
-    public static let height: CGFloat = 22
+    /// The row's height (one `ToolbarIcon`, the 24pt control). Copy is
+    /// always present, so every toolbar is exactly this tall — what a
+    /// live message reserves.
+    public static let height: CGFloat = Theme.Control.xs
 
     @State private var copied = false
 
@@ -54,14 +55,14 @@ public struct MessageToolbar: View {
     }
 
     public var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
             ToolbarIcon(icon: copied ? "check" : "copy", help: "Copy") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(Self.copyText(message), forType: .string)
-                withAnimation(.easeOut(duration: 0.12)) { copied = true }
+                withAnimation(Theme.quick) { copied = true }
                 Task { @MainActor in
                     try? await Task.sleep(for: .seconds(1.2))
-                    withAnimation(.easeOut(duration: 0.2)) { copied = false }
+                    withAnimation(Theme.slow) { copied = false }
                 }
             }
             if let onEdit = actions.onEdit {
@@ -79,7 +80,7 @@ public struct MessageToolbar: View {
             }
         }
         .opacity(visible || copied ? 1 : 0)
-        .animation(.easeOut(duration: 0.12), value: visible)
+        .animation(Theme.quick, value: visible)
         .accessibilityHidden(!visible)
     }
 
@@ -90,7 +91,8 @@ public struct MessageToolbar: View {
     }
 }
 
-/// One toolbar glyph with the hover wash.
+/// One toolbar glyph: a 24pt ghost icon button (radius sm, 14pt glyph),
+/// `hoverBg` under the pointer.
 public struct ToolbarIcon: View {
     public let icon: String
     public let help: String
@@ -100,12 +102,12 @@ public struct ToolbarIcon: View {
 
     public var body: some View {
         Button(action: action) {
-            LucideIcon(icon, size: 13)
-                .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
-                .frame(width: 24, height: 22)
+            LucideIcon(icon, size: 14)
+                .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
+                .frame(width: MessageToolbar.height, height: MessageToolbar.height)
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .fill(hovered ? Theme.rowHovered : .clear)
+                    RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                        .fill(hovered ? Theme.hoverBg : .clear)
                 )
                 .contentShape(Rectangle())
         }

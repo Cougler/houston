@@ -55,12 +55,14 @@ struct ChatBrowserView: View {
     /// The earliest rollover segment currently expanded into the
     /// transcript (nil = only the chain head is shown).
     @State private var chainEarliest: String?
-    /// Right-click interceptor for the transcript: right-clicks over
-    /// SELECTED text are handled by the selection's own AppKit layer,
-    /// which shows the system text menu — SwiftUI's .contextMenu never
-    /// fires there. The monitor steps in front: with a valid selection
-    /// it pops Houston's menu and swallows the event; without one it
-    /// passes through untouched (paragraph menu, composer, code cards).
+    /// Right-click interceptor for the transcript: a right-click over
+    /// SELECTED text gets its own menu ("Ask About …" + Copy), which
+    /// the selection's AppKit layer (the system text menu) would never
+    /// offer. The monitor steps in front: with a valid selection it
+    /// opens Houston's menu and swallows the event, so the paragraph's
+    /// own right-click menu can't open for the same click; without one
+    /// it passes through untouched (paragraph menu, composer, code
+    /// cards).
     @State private var contextMonitor: Any?
     /// Scroll-wheel monitor: a scroll UP over the transcript ends the
     /// tail-follow (see `installContextMonitor`).
@@ -365,21 +367,19 @@ struct ChatBrowserView: View {
                                 // sealed segment back per click, like
                                 // "load earlier messages" anywhere else.
                                 if meta.continuations[chainEarliest ?? ref.filePath] != nil {
-                                    Button("Show earlier conversation") {
+                                    HoustonButton(
+                                        title: "Show earlier conversation", variant: .ghost
+                                    ) {
                                         expandChain(ref)
                                     }
-                                    .buttonStyle(.plain)
-                                    .font(Theme.Fonts.body)
-                                    .foregroundStyle(Theme.link)
                                     .frame(maxWidth: .infinity)
                                 }
                                 if flow.count > historyShown {
-                                    Button("Show earlier messages") {
+                                    HoustonButton(
+                                        title: "Show earlier messages", variant: .ghost
+                                    ) {
                                         historyShown += 200
                                     }
-                                    .buttonStyle(.plain)
-                                    .font(Theme.Fonts.body)
-                                    .foregroundStyle(Theme.link)
                                     .frame(maxWidth: .infinity)
                                 }
                                 // EAGER rows, on purpose (2026-12-21). Lazy
@@ -392,14 +392,21 @@ struct ChatBrowserView: View {
                                 // small scroll up, a pull-back on the way
                                 // down, 15–26ms hitches. Eager is ~5ms a
                                 // frame. `historyShown` bounds the count.
-                                ForEach(Array(visible.enumerated()), id: \.element.id) { index, _ in
-                                    messageRow(ref, visible, index)
+                                ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
+                                    if index == visible.count - 1,
+                                       ChatChoices.prompt(for: message) != nil {
+                                        askingRow(ref, visible, index)
+                                    } else {
+                                        messageRow(ref, visible, index)
+                                    }
                                 }
-                                // Answer buttons for the question the last
-                                // reply ends on (`ChatChoices`); gone once
-                                // anything is sent.
+                                // The question the last reply ends on, in
+                                // a card with its answers (`ChatChoices`);
+                                // gone once anything is sent. The reply
+                                // above drops the question while the card
+                                // shows (`askingRow`).
                                 if let last = visible.last,
-                                   let labels = ChatChoices.choices(for: last) {
+                                   let prompt = ChatChoices.prompt(for: last) {
                                     let pick: (String) -> Void = { label in
                                         let session = hub.session(for: ref, project: activeProject)
                                         handleSend(ref, text: label, model: .resolvedForSend(
@@ -407,9 +414,15 @@ struct ChatBrowserView: View {
                                         ))
                                     }
                                     if let session = hub.sessions[ref.filePath] {
-                                        SessionChoiceButtons(session: session, labels: labels, onPick: pick)
+                                        SessionChoiceCard(
+                                            session: session, question: prompt.question,
+                                            labels: prompt.labels, onPick: pick
+                                        )
                                     } else {
-                                        ChatChoiceButtons(labels: labels, onPick: pick)
+                                        ChatChoiceCard(
+                                            question: prompt.question, labels: prompt.labels,
+                                            onPick: pick
+                                        )
                                     }
                                 }
                                 // Only the chat ON SCREEN renders its live
@@ -460,8 +473,8 @@ struct ChatBrowserView: View {
                                     })
                             }
                             .padding(.horizontal, 32)
-                            .padding(.top, 22)
-                            .padding(.bottom, 18)
+                            .padding(.top, 24)
+                            .padding(.bottom, 16)
                             .frame(maxWidth: 800)
                             .frame(maxWidth: .infinity)
                             // Stretched to at least the visible viewport
@@ -534,7 +547,7 @@ struct ChatBrowserView: View {
                                 .padding(.bottom, 12)
                             }
                         }
-                        .animation(.easeOut(duration: 0.15), value: stickToBottom && showJump)
+                        .animation(Theme.quick, value: stickToBottom && showJump)
                         .onPreferenceChange(ChatBottomYKey.self) { y in
                             // Distance of the sentinel below the viewport
                             // bottom. Following turns back ON only when
@@ -635,10 +648,32 @@ struct ChatBrowserView: View {
     /// nothing about this message (a hub or meta publish, composer growth,
     /// a scroll-state flip) skips its body entirely, instead of re-running
     /// every paragraph's parse lookups, anchors and layout.
-    private func messageRow(
+    /// The last reply when it ends on a question with answers: while the
+    /// chat waits on the user, the question lives in the card under the
+    /// reply, so the reply shows without it (nothing at all when the
+    /// question was the whole reply). The moment a turn starts the card
+    /// goes and the reply is whole again.
+    @ViewBuilder
+    private func askingRow(
         _ ref: ChatSessionRef, _ visible: [ChatMessage], _ index: Int
     ) -> some View {
-        let message = visible[index]
+        let trimmed = ChatChoices.withoutQuestion(visible[index])
+        if let session = hub.sessions[ref.filePath] {
+            WaitingOnUserGate(session: session) {
+                if let trimmed { messageRow(ref, visible, index, showing: trimmed) }
+            } busy: {
+                messageRow(ref, visible, index)
+            }
+        } else if let trimmed {
+            messageRow(ref, visible, index, showing: trimmed)
+        }
+    }
+
+    private func messageRow(
+        _ ref: ChatSessionRef, _ visible: [ChatMessage], _ index: Int,
+        showing shown: ChatMessage? = nil
+    ) -> some View {
+        let message = shown ?? visible[index]
         return MessageView(
             message: message, harness: ref.harness,
             blockThreads: derived.threadsByMessage[message.id] ?? [:],
@@ -694,7 +729,7 @@ struct ChatBrowserView: View {
                 Text(activeProject == NSHomeDirectory()
                     ? "What's the mission?"
                     : "What's the mission for \(projectName)?")
-                    .font(.system(size: 22, weight: .semibold))
+                    .font(.system(size: 24, weight: .semibold))
                     .foregroundStyle(Theme.skyText)
                     .opacity(skyRevealed ? 1 : 0)
                     .offset(y: skyRevealed ? 0 : 8)
@@ -760,8 +795,8 @@ struct ChatBrowserView: View {
                     }
                 }
                 .padding(.horizontal, 32)
-                .padding(.top, 22)
-                .padding(.bottom, 18)
+                .padding(.top, 24)
+                .padding(.bottom, 16)
                 .frame(maxWidth: 800)
                 .frame(maxWidth: .infinity)
                 .frame(
@@ -886,7 +921,11 @@ struct ChatBrowserView: View {
         contextMonitor = NSEvent.addLocalMonitorForEvents(
             matching: [.rightMouseDown]
         ) { event in
-            guard let content = event.window?.contentView else { return event }
+            // A right-click inside an open menu belongs to that menu (its
+            // window has its own coordinates, which would read as a point
+            // in the transcript here).
+            guard let window = event.window, window.level != .popUpMenu,
+                  let content = window.contentView else { return event }
             // Window coords (bottom-left, y up) → SwiftUI global
             // (top-left, y down).
             let location = event.locationInWindow
@@ -903,21 +942,25 @@ struct ChatBrowserView: View {
                   let ref = selected
             else { return event }
             let anchor = ChatThread.anchorKey(for: selection)
-            let menu = NSMenu()
             let excerpt = String(anchor.prefix(28))
-            menu.addItem(ClosureMenuItem(
-                "Ask About \u{201C}\(excerpt)\(anchor.count > 28 ? "…" : "")\u{201D}"
-            ) {
-                openThread(ref: ref, anchor: anchor)
-            })
-            menu.addItem(.separator())
-            menu.addItem(ClosureMenuItem("Copy") {
-                NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(selection, forType: .string)
-            })
-            NSMenu.popUpContextMenu(menu, with: event, for: content)
-            // Swallowed: the selection layer would have shown the system
-            // text menu over ours.
+            let rows: [MenuEntry] = [
+                .item("Ask About \u{201C}\(excerpt)\(anchor.count > 28 ? "…" : "")\u{201D}") {
+                    openThread(ref: ref, anchor: anchor)
+                },
+                .separator,
+                .item("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(selection, forType: .string)
+                },
+            ]
+            let point = window.convertPoint(toScreen: location)
+            // Opened once this click is over: the menu watches clicks
+            // itself, and must not take the one that opens it for a click
+            // outside.
+            DispatchQueue.main.async { MenuPresenter.show(rows, at: point) }
+            // Swallowed: neither the selection layer's system text menu
+            // nor the paragraph's own right-click menu sees this click, so
+            // one click opens one menu.
             return nil
         }
     }
@@ -1104,7 +1147,7 @@ struct ChatBrowserView: View {
                     GitActions.changedFiles(in: project).count
                 }.value
                 if count > 0, hub.sessions[ref.filePath]?.running != true {
-                    withAnimation(.easeOut(duration: 0.2)) { changesCard = (count, hint) }
+                    withAnimation(Theme.quick) { changesCard = (count, hint) }
                 }
             }
         }
@@ -1675,7 +1718,7 @@ private struct ChatScrollDots: View {
             // fades in while the pointer is in it.
             Capsule()
                 .fill(Theme.text.opacity(active ? 0.92 : (mouseY == nil ? 0 : 0.32)))
-                .animation(.easeOut(duration: 0.15), value: mouseY == nil)
+                .animation(Theme.quick, value: mouseY == nil)
                 .frame(width: dotSize + 15 * f, height: dotSize + 2 * f)
                 // The row band is fixed; the pill grows out of its
                 // left edge.
@@ -1693,22 +1736,16 @@ private struct ChatScrollDots: View {
     /// text until the model answers). Never hit-testable — it must not
     /// steal the rail's hover.
     private func previewPill(_ target: (id: String, source: String)) -> some View {
+        // A floating label: the floating surface as a pill, 12 / 500.
         Text(previewer.text(for: target.id, source: target.source))
-            .font(.system(size: 12.5, weight: .medium))
-            .foregroundStyle(Theme.text)
+            .font(Theme.Fonts.secondaryMedium)
+            .foregroundStyle(Theme.foreground)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(
-                Capsule()
-                    .fill(Theme.menuFill)
-                    .shadow(
-                        color: Theme.floatShadowColor,
-                        radius: 8, x: 0, y: 2
-                    )
-            )
-            .overlay(Capsule().strokeBorder(Theme.borderSidebar, lineWidth: 1))
+            .padding(.vertical, 6)
+            .background(Capsule().fill(Theme.popover).elevation(.md))
+            .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
             .frame(maxWidth: 320, alignment: .leading)
             .fixedSize()
             .allowsHitTesting(false)
@@ -1718,30 +1755,26 @@ private struct ChatScrollDots: View {
 
 
 
-/// The composer's "+": a rounded-square wash on hover and an instant
-/// "Add" tip above it (the system tooltip waits about a second).
+/// The composer's "+": a 32pt ghost icon button (`hoverBg` under the
+/// pointer, `accent` pressed) and an instant "Add" tip above it (the
+/// system tooltip waits about a second).
 private struct ComposerAddButton: View {
     let action: () -> Void
     @State private var hovered = false
 
     var body: some View {
         Button(action: action) {
-            LucideIcon("plus", size: 17)
-                .foregroundStyle(Theme.text)
-                .frame(width: 30, height: 30)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(hovered ? Theme.rowHovered : .clear)
-                )
-                .contentShape(Rectangle())
+            LucideIcon("plus", size: 16)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoustonButtonStyle(
+            variant: .ghost, size: .sm, hovered: hovered, square: true
+        ))
         .onHover { hovered = $0 }
         .overlay(alignment: .top) {
             if hovered {
                 TipCard(text: "Add")
                     .fixedSize()
-                    .offset(y: -30)
+                    .offset(y: -32)
                     .allowsHitTesting(false)
             }
         }
@@ -1771,20 +1804,23 @@ private struct ContextMeter: View {
     /// Below this the meter stays hidden (the composer shows it from 50%:
     /// rollover at 80% is automatic, so an early meter is only noise).
     var minFraction: Double = 0
+    /// The small one under the composer: a shorter, thinner bar and 11pt
+    /// digits.
+    var compact = false
 
     var body: some View {
         if let tokens = session.contextTokens, session.contextWindow > 0,
            Double(tokens) / Double(session.contextWindow) >= minFraction {
             let fraction = min(1, Double(tokens) / Double(session.contextWindow))
-            HStack(spacing: 6) {
+            HStack(spacing: compact ? 5 : 6) {
                 ContextBar(
                     pct: fraction,
                     color: Theme.Context.color(for: fraction),
-                    trackWidth: 56,
-                    trackHeight: 4
+                    trackWidth: compact ? 32 : 56,
+                    trackHeight: compact ? 3 : 4
                 )
                 Text("\(Int((fraction * 100).rounded()))%")
-                    .font(Theme.Fonts.meta)
+                    .font(compact ? .system(size: 11) : Theme.Fonts.meta)
                     .monospacedDigit()
                     .foregroundStyle(Theme.textSecondary)
             }
@@ -1941,7 +1977,7 @@ private struct ChatComposer: View {
     @State private var pasteMonitor: Any?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 8) {
             // The task list Claude pinned (`HoustonMCP` update_task_list,
             // or TodoWrite) rides above the input like the attachments:
             // in the composer, not the transcript, so it never shifts
@@ -1958,15 +1994,9 @@ private struct ChatComposer: View {
                     .modifier(AboveInputRow(attached: attached))
             }
             if let dropError {
-                HStack(spacing: 5) {
-                    LucideIcon("triangle-alert", size: 12)
-                    Text(dropError)
-                        .font(Theme.Fonts.secondary)
-                        .lineLimit(2)
-                }
-                .foregroundStyle(Theme.textDanger)
-                .modifier(AboveInputRow(attached: attached))
-                .transition(.opacity)
+                InlineNotice(kind: .error, title: dropError, message: "")
+                    .modifier(AboveInputRow(attached: attached))
+                    .transition(.opacity)
             }
             // Not connected / signed out: its own view, so the stores it
             // reads don't re-render the composer. The completion list is
@@ -1982,33 +2012,27 @@ private struct ChatComposer: View {
             } else {
                 // The new-chat sky: the taller text-area card with send
                 // at the bottom-right, the picker strip in its own bar
-                // below.
+                // below. The card is the field box at radius xl (opaque
+                // fill, 1pt input edge, xs shadow). NO focus ring: the
+                // composer always has the keyboard, so a ring was a
+                // permanent coloured glow. A text drag over it darkens
+                // the edge a step.
                 inputArea
-                    // Frosted glass: the sky reads through the blur. The
-                    // sidebarFill wash on top keeps the text at full
-                    // contrast.
-                    .background(
-                        barFill(RoundedRectangle(cornerRadius: cardRadius))
-                            .shadow(color: .black.opacity(0.1), radius: 10, x: 0, y: 3)
+                    .fieldSurface(
+                        radius: Theme.Radius.xl,
+                        hovered: dropTargeted,
+                        fill: Theme.inputFill
                     )
-                    // Borderless (2026-09-23 mock); only a drag-target ring.
-                    .overlay {
-                        if dropTargeted {
-                            RoundedRectangle(cornerRadius: cardRadius)
-                                .strokeBorder(Theme.link, lineWidth: 1.5)
-                        }
-                    }
                     .overlay(alignment: .topLeading) { completionOverlay }
 
                 // The bar under the card, CENTERED: the attach "+" as its
-                // own frosted square, then the picker pill (project +
+                // own raised square, then the picker strip (project +
                 // model, effort riding in the model chip) beside it.
-                HStack(alignment: .center, spacing: 6) {
+                HStack(alignment: .center, spacing: 8) {
                     attachButton
                         .background(pickerFill)
-                    HStack(alignment: .center, spacing: 6) { pickers }
-                        .padding(.horizontal, 9)
-                        .frame(height: 30)
+                    HStack(alignment: .center, spacing: 4) { pickers }
+                        .frame(height: Theme.Control.sm)
                         .background(pickerFill)
                 }
                 .frame(maxWidth: .infinity)
@@ -2116,9 +2140,9 @@ private struct ChatComposer: View {
             } else if let text = note.userInfo?["text"] as? String {
                 stageText(text)
             } else if let error = note.userInfo?["error"] as? String {
-                withAnimation(.easeOut(duration: 0.15)) { dropError = error }
+                withAnimation(Theme.quick) { dropError = error }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    withAnimation(.easeOut(duration: 0.3)) { dropError = nil }
+                    withAnimation(Theme.fast) { dropError = nil }
                 }
             }
         }
@@ -2142,33 +2166,58 @@ private struct ChatComposer: View {
         .onAppear { LocalModelStore.shared.refresh() }
     }
 
-    /// A transcript's composer (2026-12-19): ONE rounded input card
-    /// floating over the page, "+" at its left, then the field, then the
-    /// model chip (effort inside it), the context meter once it matters,
-    /// and send. No second row under the card, like Claude desktop and
-    /// ChatGPT.
+    /// A transcript's composer (2026-12-21): the rounded input card
+    /// ("+" at its left, the field, send), and UNDER it, at the right, a
+    /// quiet row with a small context meter and the model chip (effort
+    /// inside it). That row is also what lifts the card off the window's
+    /// bottom edge. The card is the field box at radius xl: opaque
+    /// `inputFill`, a 1pt input edge and the xs shadow. NO focus ring:
+    /// the composer always has the keyboard, so a ring was a permanent
+    /// coloured glow; a text drag over it darkens the edge a step.
     private var dockedBar: some View {
-        let card = RoundedRectangle(cornerRadius: 18, style: .continuous)
-        return HStack(spacing: 0) {
-            attachButton
-                .padding(.leading, 10)
-            inputArea
-        }
-        .background(card.fill(Theme.inputFill))
-        .overlay(card.strokeBorder(Theme.inputBorder, lineWidth: 1))
-        .overlay {
-            if dropTargeted {
-                card.strokeBorder(Theme.link, lineWidth: 1.5)
+        VStack(spacing: 2) {
+            HStack(spacing: 0) {
+                attachButton
+                    .padding(.leading, 6)
+                inputArea
             }
+            .fieldSurface(
+                radius: Theme.Radius.xl,
+                hovered: dropTargeted,
+                fill: Theme.inputFill
+            )
+            .overlay(alignment: .topLeading) { completionOverlay }
+            HStack(spacing: 10) {
+                Spacer(minLength: 0)
+                if let runningSession {
+                    ContextMeter(session: runningSession, compact: true)
+                }
+                pickers
+            }
+            .padding(.horizontal, 4)
+            .frame(height: Theme.Control.sm)
         }
-        .overlay(alignment: .topLeading) { completionOverlay }
         // The transcript's column width (800), centered under it.
         .frame(maxWidth: 800)
         .padding(.horizontal, 14)
         .padding(.top, 6)
-        .padding(.bottom, 8)
+        .padding(.bottom, 10)
         .frame(maxWidth: .infinity)
+        // The transcript scrolls BEHIND the composer. The page colour
+        // from the card's middle down, so text slides under the card and
+        // never shows through the row beneath it.
+        .background {
+            GeometryReader { geo in
+                Theme.emptyStateBackground
+                    .frame(height: max(0, geo.size.height - Self.cardMiddle))
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+            }
+        }
     }
+
+    /// From the composer's top to the middle of the resting card: its 6pt
+    /// top padding plus half of 44.
+    private static let cardMiddle: CGFloat = 28
 
     /// The `/` and `@` list, floating ABOVE the input card (its bottom on
     /// the card's top) over the transcript, so it never changes the
@@ -2201,18 +2250,10 @@ private struct ChatComposer: View {
             onSelectProject: onSelectProject,
             onPick: { picked = $0 },
             onEffort: { effort = $0 },
-            onPermission: { permission = $0 }
+            onPermission: { permission = $0 },
+            compact: attached
         )
         .equatable()
-    }
-
-    /// Frosted glass + the sidebarFill wash that keeps text at full
-    /// contrast over whatever scrolls behind.
-    private func barFill<S: Shape>(_ shape: S) -> some View {
-        ZStack {
-            shape.fill(.ultraThinMaterial)
-            shape.fill(Theme.sidebarFill.opacity(0.6))
-        }
     }
 
     /// The text field with the controls riding inside: vertically
@@ -2221,12 +2262,15 @@ private struct ChatComposer: View {
     /// sit in the pill under the card).
     private var inputArea: some View {
         HStack(alignment: attached ? .center : .bottom, spacing: 0) {
+            // The textarea: 12 / 16 around the text (8 from the "+" on a
+            // transcript's bar), 44 tall at rest docked, 88 on the
+            // new-chat card.
             inputField
-                .padding(.leading, 16)
-                .padding(.trailing, attached ? 4 : 16)
+                .padding(.leading, attached ? 8 : 16)
+                .padding(.trailing, 4)
                 .padding(.vertical, 12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .frame(minHeight: attached ? 42 : 64)
+                .frame(minHeight: attached ? 44 : 88)
                 // The WHOLE padded area is the input: a click anywhere
                 // on the card — the padding around the text, the empty
                 // lines under it — focuses the field (only the inner
@@ -2241,14 +2285,7 @@ private struct ChatComposer: View {
                 // set() just flickered. pointerStyle is the
                 // system-managed way.
                 .modifier(IBeamCursor())
-            HStack(spacing: 10) {
-                if attached {
-                    pickers
-                    // Only once it matters: rollover at 80% is automatic.
-                    if let runningSession {
-                        ContextMeter(session: runningSession, minFraction: 0.5)
-                    }
-                }
+            HStack(spacing: 8) {
                 SendSlot(
                     blank: draft.blank,
                     hasStaged: !attachments.isEmpty || !stagedCapsules.isEmpty
@@ -2257,7 +2294,9 @@ private struct ChatComposer: View {
                     onSend: send
                 )
             }
-            .padding(attached ? 9 : 10)
+            // The actions at the end: 6 in on the 44pt bar (concentric
+            // with its radius), 12 from the new-chat card's corner.
+            .padding(attached ? 6 : 12)
         }
     }
 
@@ -2283,10 +2322,6 @@ private struct ChatComposer: View {
         }
     }
 
-    /// The card's corner radius: 12 on a transcript's compact bar
-    /// (Figma 778:1713), 16 on the taller new-chat card.
-    private var cardRadius: CGFloat { attached ? 12 : 16 }
-
     private var effectiveProject: String {
         selectedProject ?? NSHomeDirectory()
     }
@@ -2297,17 +2332,15 @@ private struct ChatComposer: View {
         @ObservedObject var session: ChatAgentSession
         let sendDisabled: Bool
         let onSendTap: () -> Void
+        @State private var hovered = false
 
         var body: some View {
             if session.running {
                 Button(action: { session.interrupt() }) {
-                    LucideIcon("square", size: 13)
-                        .foregroundStyle(Theme.ctaText)
-                        .frame(width: 32, height: 32)
-                        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.ctaFill))
-                        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+                    LucideIcon("square", size: 14)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ComposerRoundButtonStyle(hovered: hovered))
+                .onHover { hovered = $0 }
                 .help("Stop this turn")
             } else {
                 SendGlyphButton(disabled: sendDisabled, action: onSendTap)
@@ -2318,24 +2351,17 @@ private struct ChatComposer: View {
     private struct SendGlyphButton: View {
         let disabled: Bool
         let action: () -> Void
-        @Environment(\.colorScheme) private var scheme
+        @State private var hovered = false
 
         var body: some View {
-            // Nothing to send: a quiet ink wash (black on light, white
-            // on dark) at 5%, the arrow at 20%. Not the accent dimmed.
-            let ink: Color = scheme == .dark ? .white : .black
+            // Nothing to send: disabled, at 50%.
             Button(action: action) {
-                LucideIcon("arrow-up", size: 14)
-                    .foregroundStyle(disabled ? ink.opacity(0.2) : Theme.ctaText)
-                    .frame(width: 32, height: 32)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                            .fill(disabled ? ink.opacity(0.05) : Theme.ctaFill)
-                    )
-                    .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+                LucideIcon("arrow-up", size: 16)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(ComposerRoundButtonStyle(hovered: hovered && !disabled))
             .disabled(disabled)
+            .opacity(disabled ? 0.5 : 1)
+            .onHover { hovered = $0 }
         }
     }
 
@@ -2346,16 +2372,13 @@ private struct ChatComposer: View {
             draftKey: draftKey, runningSession: runningSession,
             onSubmit: send, onStage: stage
         )
-        // Transcript bar: a single centered line (the card's 42px
+        // Transcript bar: a single centered line (the card's 44pt
         // minHeight sets the resting height); more lines grow it, to 10.
         // New-chat card: a text AREA — the line sits at the top of the
-        // well with open space under it. The whole well is the click
-        // target for focus. No horizontal inset — the text's left edge
-        // lines up with the + circle below it.
-        .padding(.top, attached ? 0 : 10)
-        .padding(.bottom, attached ? 0 : 8)
-        .padding(.horizontal, 2)
-        .frame(minHeight: attached ? nil : 58, alignment: .topLeading)
+        // well with open space under it (64 + the 12pt padding above and
+        // below = the composer's 88). The whole well is the click target
+        // for focus.
+        .frame(minHeight: attached ? nil : 64, alignment: .topLeading)
     }
 
     /// Focus the field, and keep trying: right after a click on a sidebar
@@ -2410,15 +2433,14 @@ private struct ChatComposer: View {
         ))
     }
 
-    /// The bar's frosted fill — 8px radius, not a capsule; the same
-    /// glass as the input card above, not the recessed tile gray. Shared
-    /// by the attach square and the picker pill so they read as a set.
+    /// The bar's surface: the input card's own (opaque field fill, 1pt
+    /// input edge, xs shadow) at a control's radius. Shared by the attach
+    /// square and the picker strip so they read as a set with the card.
     private var pickerFill: some View {
-        ZStack {
-            RoundedRectangle(cornerRadius: 8).fill(.ultraThinMaterial)
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Theme.sidebarFill.opacity(0.6))
-        }
+        SurfaceShape(
+            fill: Theme.inputFill, stroke: Theme.inputBorder,
+            radius: Theme.Radius.md, elevation: .xs
+        )
     }
 
     private func attachImage() {
@@ -2500,8 +2522,13 @@ private struct ChatComposer: View {
                         Button {
                             attachments.removeAll { $0 == url }
                         } label: {
-                            LucideIcon("circle-x", size: 14)
-                                .foregroundStyle(.white, .black.opacity(0.6))
+                            // The inverse surface, so it reads on any
+                            // picture: a `foreground` dot, `background` ✕.
+                            LucideIcon("x", size: 12)
+                                .foregroundStyle(Theme.background)
+                                .frame(width: 16, height: 16)
+                                .background(Circle().fill(Theme.foreground))
+                                .contentShape(Circle())
                         }
                         .buttonStyle(.plain)
                         .padding(2)
@@ -2639,10 +2666,10 @@ private struct ChatComposer: View {
                 }
             }
             .frame(width: 48, height: 48)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                    .stroke(Theme.buttonStroke, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                    .strokeBorder(Theme.border, lineWidth: 1)
             )
             .help((url.path as NSString).abbreviatingWithTildeInPath)
         }
@@ -2730,9 +2757,13 @@ private struct ComposerInputField: View {
     let onStage: (URL) -> Void
 
     var body: some View {
-        TextField(placeholder, text: $draft.text, axis: .vertical)
+        TextField(
+            placeholder, text: $draft.text,
+            prompt: Text(placeholder).foregroundStyle(Theme.mutedForeground),
+            axis: .vertical
+        )
             .textFieldStyle(.plain)
-            .font(.system(size: 16))
+            .font(Theme.Fonts.body)
             .lineLimit(1...10)
             .focused(focus)
             .onSubmit(onSubmit)
@@ -2854,45 +2885,49 @@ private struct ComposerNotices: View {
         // signed in: say so before the send, with the way in.
         if let service = connections.blocked(for: model),
            service != .claude || connections.isInstalled(service) == false {
-            HStack(spacing: 10) {
-                LucideIcon("key", size: 13)
-                    .foregroundStyle(Theme.textWarning)
+            // The alert shape (`InlineNotice`'s) with its action at the
+            // end: card fill, 1pt border, radius lg, the 3pt tone bar.
+            HStack(spacing: 12) {
+                LucideIcon("key", size: 16)
+                    .foregroundStyle(Theme.warning)
                 Text(connections.isInstalled(service) == false
                     ? "\(service.name) isn\u{2019}t installed."
                     : "\(service.name) isn\u{2019}t connected.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
                 Spacer(minLength: 8)
-                HoustonButton(title: "Set up \(service.name)") {
+                HoustonButton(title: "Set up \(service.name)", variant: .outline) {
                     ConnectionStore.present(project: project, service: service)
                 }
             }
-            .padding(.leading, 14)
-            .padding(.trailing, 8)
+            .padding(.leading, 16)
+            .padding(.trailing, 12)
             .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.inputFill.opacity(0.5)))
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.inputBorder, lineWidth: 1))
+            .cardSurface(radius: Theme.Radius.lg, flat: true)
+            .accentBar(Theme.warning, radius: Theme.Radius.lg)
             .modifier(AboveInputRow(attached: attached))
             .transition(.opacity)
         }
         // Signed out of Claude (the CLI's own `auth status` says so):
         // say it before the send fails, with the way back in.
         if model.harness == .claude, claudeAuth.loggedIn == false {
-            HStack(spacing: 8) {
-                LucideIcon("key", size: 12)
+            HStack(spacing: 12) {
+                LucideIcon("key", size: 16)
+                    .foregroundStyle(Theme.warning)
                 Text("Claude is signed out.")
-                    .font(Theme.Fonts.secondary)
-                Button {
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
+                LinkButton(title: "Sign in again") {
                     claudeAuth.signIn(project: projectPath ?? NSHomeDirectory())
-                } label: {
-                    Text("Sign in again")
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.link)
                 }
-                .buttonStyle(.plain)
                 .help("Opens the project's terminal and runs claude /login")
+                Spacer(minLength: 0)
             }
-            .foregroundStyle(Theme.textWarning)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardSurface(radius: Theme.Radius.lg, flat: true)
+            .accentBar(Theme.warning, radius: Theme.Radius.lg)
             .modifier(AboveInputRow(attached: attached))
             .transition(.opacity)
         }
@@ -2903,8 +2938,9 @@ private struct ComposerNotices: View {
 /// chip ONLY when the model runs on a CLI that isn't its own (Pi), and
 /// ONE model chip ("Opus 5.5 · High") whose menu carries the providers,
 /// effort, which CLI runs it, permissions and the project default.
-/// Equatable on the picks, so a composer re-render skips it; only a
-/// changed pick or a store it reads rebuilds the menus.
+/// Equatable on the picks, so a composer re-render skips it. The menus'
+/// rows are built when a menu opens (`DropdownMenu`), from the picks and
+/// the stores as they are then.
 private struct ComposerPickers: View, Equatable {
     let model: ChatModelChoice
     let permission: ChatPermissionMode
@@ -2917,10 +2953,13 @@ private struct ComposerPickers: View, Equatable {
     let onPick: (ChatModelChoice) -> Void
     let onEffort: (String) -> Void
     let onPermission: (ChatPermissionMode) -> Void
+    /// Under a transcript's input: quiet 24pt chips in 12pt muted text.
+    /// The new-chat strip keeps the 32pt ones.
+    var compact = false
 
     @ObservedObject private var localModels = LocalModelStore.shared
     @ObservedObject private var providerAuth = ProviderAuthStore.shared
-    /// Observed so a refreshed model list rebuilds the menu in place.
+    /// Read when the model menu opens (the refreshed list, "Refreshing…").
     @ObservedObject private var modelCatalog = ModelCatalog.shared
 
     nonisolated static func == (a: Self, b: Self) -> Bool {
@@ -2928,11 +2967,11 @@ private struct ComposerPickers: View, Equatable {
             && a.effort == b.effort && a.effortLabel == b.effortLabel
             && a.projectChoices == b.projectChoices
             && a.effectiveProject == b.effectiveProject
-            && a.projectPath == b.projectPath
+            && a.projectPath == b.projectPath && a.compact == b.compact
     }
 
     var body: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             if let projectChoices { projectMenu(projectChoices) }
             if model.harness == .pi { harnessMenu }
             modelMenu
@@ -2945,170 +2984,167 @@ private struct ComposerPickers: View, Equatable {
         model.provider == nil ? ChatModelChoice.efforts(for: model.harness) : []
     }
 
-    private static func chip(_ text: String, tint: Color? = nil) -> some View {
-        HStack(spacing: 3) {
+    /// A menu's trigger as a 32pt ghost control: 14 / 500, a 12pt muted
+    /// chevron, `hoverBg` under the pointer (`ChipHoverWash`).
+    private func chip(_ text: String, tint: Color? = nil) -> some View {
+        HStack(spacing: 4) {
             Text(text)
-                .font(.system(size: 13))
+                .font(compact ? Theme.Fonts.secondaryMedium : Theme.Fonts.bodyMedium)
+                .foregroundStyle(tint ?? (compact ? Theme.mutedForeground : Theme.foreground))
                 .lineLimit(1)
-            LucideIcon("chevrons-up-down", size: 10)
+            LucideIcon("chevrons-up-down", size: compact ? 11 : 12)
+                .foregroundStyle(tint ?? Theme.mutedForeground)
         }
-        .foregroundStyle(tint ?? Theme.text)
-        .padding(.horizontal, 4)
-        .padding(.vertical, 5)
-        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
+        .padding(.horizontal, 8)
+        .frame(height: compact ? Theme.Control.xs : Theme.Control.sm)
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
     }
 
     /// Where the chat runs — the leading chip on a new chat. Home stands
     /// in for "no project".
     private func projectMenu(_ choices: [String]) -> some View {
-        Menu {
-            Toggle("No project", isOn: Binding(
-                get: { effectiveProject == NSHomeDirectory() },
-                set: { _ in onSelectProject?(NSHomeDirectory()) }
-            ))
-            Divider()
-            ForEach(choices, id: \.self) { path in
-                Toggle((path as NSString).lastPathComponent, isOn: Binding(
-                    get: { effectiveProject == path },
-                    set: { _ in onSelectProject?(path) }
-                ))
+        DropdownMenu {
+            .radio("No project", selected: effectiveProject == NSHomeDirectory()) {
+                onSelectProject?(NSHomeDirectory())
             }
-        } label: {
-            Self.chip(effectiveProject == NSHomeDirectory()
+            .separator
+            for path in choices {
+                .radio((path as NSString).lastPathComponent, selected: effectiveProject == path) {
+                    onSelectProject?(path)
+                }
+            }
+        } label: { open in
+            chip(effectiveProject == NSHomeDirectory()
                 ? "No project"
                 : (effectiveProject as NSString).lastPathComponent)
+                .background(ChipHoverWash(lit: open))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("Project this chat runs in")
     }
 
     /// The one chip: every model across the harnesses (picking one
     /// selects its harness), with effort, the CLI choice, the permission
-    /// modes and the project default riding along.
+    /// modes and the project default riding along. The rows are built
+    /// when the menu opens, so they read the stores and settings as they
+    /// are then.
     private var modelMenu: some View {
         let levels = effortLevels
         let label = levels.isEmpty || effortLabel == nil
             ? model.label : "\(model.label) \u{00B7} \(effortLabel!)"
-        return Menu {
+        return DropdownMenu {
             // One submenu per provider, each carrying its own sign-in
             // path at the bottom.
-            Menu("Claude") {
-                ForEach(ChatModelChoice.claude, id: \.self) { choice in
+            .submenu("Claude") {
+                for choice in ChatModelChoice.claude {
                     modelItem(choice)
                 }
-                Divider()
-                Button("Sign in to Claude…") { providerAuth.signInClaude() }
+                .separator
+                .item("Sign in to Claude…") { providerAuth.signInClaude() }
             }
-            Menu("OpenAI") {
-                ForEach(ChatModelChoice.openAI, id: \.self) { choice in
+            .submenu("OpenAI") {
+                for choice in ChatModelChoice.openAI {
                     modelItem(choice)
                 }
-                Divider()
+                .separator
                 if providerAuth.codexSignedIn {
-                    Button("Sign out of OpenAI…") { providerAuth.signOutOpenAI() }
+                    .item("Sign out of OpenAI…") { providerAuth.signOutOpenAI() }
                 } else {
-                    Button("Sign in to OpenAI…") { providerAuth.signInOpenAI() }
+                    .item("Sign in to OpenAI…") { providerAuth.signInOpenAI() }
                 }
             }
-            ForEach(ChatProvider.cloud) { provider in
+            for provider in ChatProvider.cloud {
                 cloudProviderMenu(provider)
             }
             // Only with models to pick: a disabled "not installed" row
             // is a dead end.
             if !localModels.mlxModels.isEmpty {
-                Menu("MLX Core") {
-                    ForEach(localModels.mlxModels, id: \.self) { name in
+                .submenu("MLX Core") {
+                    for name in localModels.mlxModels {
                         modelItem(.mlx(name))
                     }
                 }
             }
+            // Effort, the CLI and the permission modes each sit one level
+            // down: flat, the menu ran to about 700pt against the menu's
+            // 360pt cap, and scrolled.
+            .separator
             if !levels.isEmpty {
                 // No "Default" entry — the chip always names a real level
                 // (activeEffort resolves the CLI's default), so an opaque
                 // "whatever the CLI decides" option would only hide it.
-                Section("Effort") {
-                    ForEach(levels, id: \.arg) { level in
-                        Toggle(level.label, isOn: Binding(
-                            get: { effort == level.arg },
-                            set: { _ in onEffort(level.arg) }
-                        ))
+                .submenu("Effort") {
+                    for level in levels {
+                        .radio(level.label, selected: effort == level.arg) {
+                            onEffort(level.arg)
+                        }
                     }
                 }
             }
             // Only when the model CAN hop (to Pi, or from Pi back home);
             // a model with one possible CLI has nothing to choose here.
             if harnessOptions.count > 1, model.harness != .pi {
-                Section("Run with") { harnessItems }
+                .submenu("Run with") { harnessItems }
             }
-            Section("Permissions") {
+            .submenu("Permissions") {
                 if model.harness == .claude {
                     // Spawn-time flag: a change respawns the warm process
                     // on the next pick (it's part of `claudeKey`).
-                    Toggle(isOn: Binding(
-                        get: { HoustonSettings.read().chatChrome },
-                        set: { on in
-                            var settings = HoustonSettings.read()
-                            settings.chatChrome = on
-                            HoustonSettings.write(settings)
-                            onPermission(permission)
-                        }
-                    )) {
-                        Text("Claude in Chrome")
-                        Text("Lets Claude use your Chrome through its extension")
+                    .check(
+                        "Claude in Chrome",
+                        subtitle: "Lets Claude use your Chrome through its extension",
+                        isOn: HoustonSettings.read().chatChrome
+                    ) {
+                        var settings = HoustonSettings.read()
+                        settings.chatChrome.toggle()
+                        HoustonSettings.write(settings)
+                        onPermission(permission)
                     }
+                    .separator
                 }
-                ForEach(ChatPermissionMode.offered(for: model.harness), id: \.self) { mode in
-                    Toggle(isOn: Binding(
-                        get: { permission == mode },
-                        set: { _ in onPermission(mode) }
-                    )) {
-                        Text(mode.label)
-                        Text(mode.detail)
+                for mode in ChatPermissionMode.offered(for: model.harness) {
+                    .radio(mode.label, subtitle: mode.detail, selected: permission == mode) {
+                        onPermission(mode)
                     }
                 }
             }
-            if let projectPath {
-                Divider()
-                // The picked model becomes what NEW chats in this project
-                // open on. Unchecking clears it (back to the harness
-                // default). Reads settings on each menu build, which is
-                // only when a pick changes (this view is equatable).
-                Toggle(isOn: Binding(
-                    get: {
-                        ChatModelChoice.projectDefault(for: projectPath)
-                            .map { $0.matchesDefault(model) } ?? false
-                    },
-                    set: { on in
-                        ChatModelChoice.setProjectDefault(on ? model : nil, for: projectPath)
+            .separator
+            .submenu("Manage") {
+                if let projectPath {
+                    // The picked model becomes what NEW chats in this
+                    // project open on. Unchecking clears it (back to the
+                    // harness default). (Named in full: a leading dot
+                    // here would chain onto the `let` above it.)
+                    let isDefault = ChatModelChoice.projectDefault(for: projectPath)
+                        .map { $0.matchesDefault(model) } ?? false
+                    MenuEntry.check(
+                        "Default for \((projectPath as NSString).lastPathComponent)",
+                        subtitle: "New chats here start on \(model.label)",
+                        isOn: isDefault
+                    ) {
+                        ChatModelChoice.setProjectDefault(isDefault ? nil : model, for: projectPath)
                     }
-                )) {
-                    Text("Default for \((projectPath as NSString).lastPathComponent)")
-                    Text("New chats here start on \(model.label)")
+                    MenuEntry.separator
                 }
-            }
-            Divider()
-            Menu("Manage") {
-                Button("Connections…") {
+                .item("Connections…") {
                     ConnectionStore.present(project: effectiveProject)
                 }
                 // Pulls models.json from the repo and overlays the Claude /
                 // OpenAI lists — how a new model arrives without an app
                 // update.
-                Button(modelCatalog.refreshing
-                    ? "Refreshing model list…" : "Refresh Model List") {
+                .item(
+                    modelCatalog.refreshing ? "Refreshing model list…" : "Refresh Model List",
+                    enabled: !modelCatalog.refreshing
+                ) {
                     modelCatalog.refresh()
                 }
-                .disabled(modelCatalog.refreshing)
             }
-        } label: {
-            Self.chip(label, tint: permission == .full ? Theme.textWarning : nil)
+        } label: { open in
+            chip(label, tint: permission == .full ? Theme.textWarning : nil)
+                .background(ChipHoverWash(lit: open))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("Model, effort, and what it may do without asking")
     }
@@ -3117,65 +3153,63 @@ private struct ComposerPickers: View, Equatable {
     /// speaks the Responses wire codex needs), with sign-in / sign-out at
     /// the bottom. Sign-in opens the provider's console in the browser;
     /// the key pastes back into Houston.
-    private func cloudProviderMenu(_ provider: ChatProvider) -> some View {
-        Menu(provider.name) {
-            ForEach(provider.models, id: \.arg) { m in
-                modelItem(ChatModelChoice(
-                    label: m.label, harness: provider.harness, arg: m.arg,
-                    provider: provider.id
-                ))
+    private func cloudProviderMenu(_ provider: ChatProvider) -> MenuEntry {
+        .submenu(provider.name) {
+            for m in provider.models {
                 // Signed out is NOT a reason to disable: picking it opens
                 // the Connections dialog instead of dead-ending.
-                .disabled(!provider.compatible)
+                modelItem(
+                    ChatModelChoice(
+                        label: m.label, harness: provider.harness, arg: m.arg,
+                        provider: provider.id
+                    ),
+                    enabled: provider.compatible
+                )
             }
-            Divider()
+            .separator
             if providerAuth.signedIn(provider.id) {
-                Button("Sign out of \(provider.name)") {
+                .item("Sign out of \(provider.name)") {
                     providerAuth.clearKey(for: provider.id)
                 }
             } else if provider.harness == .gemini {
                 // Gemini: real browser OAuth through its CLI's ACP surface;
                 // the key console stays as the fallback.
-                Button("Sign in with Google…") { providerAuth.signInGemini() }
-                Button("Use an API Key…") { providerAuth.beginSignIn(provider) }
+                .item("Sign in with Google…") { providerAuth.signInGemini() }
+                .item("Use an API Key…") { providerAuth.beginSignIn(provider) }
             } else if provider.harness == .grok {
                 // Grok Build owns its own browser OAuth (`grok login`).
-                Button("Sign in to Grok…") {
+                .item("Sign in to Grok…") {
                     PromptDelivery.login(.grok, project: effectiveProject)
                 }
             } else {
-                Button("Sign in to \(provider.name)…") {
+                .item("Sign in to \(provider.name)…") {
                     providerAuth.beginSignIn(provider)
                 }
             }
         }
     }
 
-    /// A menu row that carries the native checkmark on the current pick.
-    private func modelItem(_ choice: ChatModelChoice) -> some View {
-        Toggle(choice.label, isOn: Binding(
-            get: { model == choice },
-            set: { _ in
-                onPick(choice)
-                // A model whose service is signed out opens the way in.
-                if let service = ConnectionStore.shared.blocked(for: choice) {
-                    ConnectionStore.present(project: effectiveProject, service: service)
-                }
+    /// A model's row: the dot sits on the current pick.
+    private func modelItem(_ choice: ChatModelChoice, enabled: Bool = true) -> MenuEntry {
+        .radio(choice.label, selected: model == choice, enabled: enabled) {
+            onPick(choice)
+            // A model whose service is signed out opens the way in.
+            if let service = ConnectionStore.shared.blocked(for: choice) {
+                ConnectionStore.present(project: effectiveProject, service: service)
             }
-        ))
+        }
     }
 
     /// The chip shown only while the model runs on Pi: back to its own
     /// CLI, or Pi's setup.
     private var harnessMenu: some View {
-        Menu {
+        DropdownMenu {
             harnessItems
-        } label: {
-            Self.chip(Self.harnessLabel(model.harness))
+        } label: { open in
+            chip(Self.harnessLabel(model.harness))
+                .background(ChipHoverWash(lit: open))
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize()
         .help("Which CLI runs this chat (Pi runs any model it carries)")
     }
@@ -3188,18 +3222,17 @@ private struct ComposerPickers: View, Equatable {
         }
     }
 
-    @ViewBuilder
-    private var harnessItems: some View {
-        ForEach(harnessOptions, id: \.harness) { option in
-            Toggle(Self.harnessLabel(option.harness), isOn: Binding(
-                get: { model.harness == option.harness },
-                set: { _ in onPick(option.model) }
-            ))
+    @MenuBuilder
+    private var harnessItems: [MenuEntry] {
+        for option in harnessOptions {
+            .radio(Self.harnessLabel(option.harness), selected: model.harness == option.harness) {
+                onPick(option.model)
+            }
         }
-        Divider()
+        .separator
         // Pi's auth is its own TUI (API keys or provider OAuth,
         // stored in ~/.pi) — the setup runs in a terminal pane.
-        Button("Set up Pi…") {
+        .item("Set up Pi…") {
             PromptDelivery.login(.pi, project: effectiveProject)
         }
     }
@@ -3226,6 +3259,46 @@ private struct ComposerPickers: View, Equatable {
         case .grok: "Grok Build"
         case .pi: "Pi"
         }
+    }
+}
+
+/// The hover wash behind a picker chip. Its own view behind the chip's
+/// label, with its own state: hovering re-renders only this, never the
+/// pickers it backs (`ComposerPickers` is equatable to stay out of the
+/// composer's re-renders). `lit` keeps it on while the chip's menu is
+/// open: one wash, never two stacked.
+private struct ChipHoverWash: View {
+    var lit = false
+    @State private var hovered = false
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+            .fill(hovered || lit ? Theme.hoverBg : .clear)
+            .contentShape(Rectangle())
+            .onHover { hovered = $0 }
+    }
+}
+
+/// The composer's round 32pt action (send, stop) on the accent fill: it
+/// mixes toward the page under the pointer and when pressed, and moves
+/// 1pt down pressed, like every solid button.
+private struct ComposerRoundButtonStyle: ButtonStyle {
+    var hovered = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        let pressed = configuration.isPressed
+        return configuration.label
+            .foregroundStyle(Theme.ctaText)
+            .frame(width: Theme.Control.sm, height: Theme.Control.sm)
+            .background(
+                Circle().fill(Theme.ctaFill)
+                    .overlay(Circle().fill(
+                        Theme.background.opacity(pressed ? 0.22 : hovered ? 0.12 : 0)
+                    ))
+            )
+            .offset(y: pressed ? 1 : 0)
+            .contentShape(Circle())
+            .animation(Theme.quick, value: hovered)
     }
 }
 
@@ -3454,6 +3527,14 @@ enum ChatRenderSelfTest {
                ChatChoices.choices(for: reply("Should I use A or B?")) == nil, true)
         expect("choices: not a question",
                ChatChoices.choices(for: reply("All done.")) == nil, true)
+        let asked = reply("Built it.\n\n- one\n- two\n\n**Should I commit these?**\n<!-- houston-choices: Commit | Not yet -->")
+        expect("choices: the card's question", ChatChoices.prompt(for: asked)?.question ?? "", "Should I commit these?")
+        if case let .text(rest)? = ChatChoices.withoutQuestion(asked)?.blocks.last {
+            expect("choices: reply without its question", rest, "Built it.\n\n- one\n- two")
+        } else {
+            expect("choices: reply without its question", "missing", "Built it.\n\n- one\n- two")
+        }
+        expect("choices: a reply that is only the question", ChatChoices.withoutQuestion(reply("Should I commit these?")) == nil, true)
         expect("choices: ends in code, no buttons", ChatChoices.choices(for: ChatMessage(
             id: "r", role: .assistant, blocks: [.text("Run this?"), .code("ls", lang: "bash")]
         )) == nil, true)

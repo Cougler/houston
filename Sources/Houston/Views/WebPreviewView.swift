@@ -9,6 +9,7 @@ import WebKit
 /// annotations list (trailing, when toggled).
 struct WebPreviewView: View {
     @ObservedObject var model: WebPreviewModel
+    @State private var inspectHovered = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -67,17 +68,17 @@ struct WebPreviewView: View {
             }
             Text(model.currentURL.replacingOccurrences(of: "http://", with: ""))
                 .font(Theme.Fonts.body)
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.mutedForeground)
                 .lineLimit(1)
                 .truncationMode(.middle)
             if let error = model.loadError {
-                HStack(spacing: 4) {
+                HStack(spacing: 6) {
                     Circle()
-                        .fill(Theme.dotDegraded)
-                        .frame(width: 6, height: 6)
+                        .fill(Theme.warning)
+                        .frame(width: 8, height: 8)
                     Text("Not loading")
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textDanger)
+                        .foregroundStyle(Theme.destructive)
                 }
                 .help(error)
             }
@@ -97,37 +98,28 @@ struct WebPreviewView: View {
             }
             inspectToggle
         }
-        .padding(.horizontal, 10)
-        .frame(height: 38)
-        .background(Theme.panelFill)
+        .padding(.horizontal, 8)
+        .frame(height: Theme.Control.lg)
+        .background(Theme.card)
     }
 
     private var inspectToggle: some View {
         Button {
             model.inspectMode.toggle()
         } label: {
-            HStack(spacing: 5) {
-                LucideIcon("mouse-pointer-click", size: 13)
+            HStack(spacing: 6) {
+                LucideIcon("mouse-pointer-click", size: 16)
                 Text("Inspect")
                     .font(Theme.Fonts.bodyMedium)
+                    .lineLimit(1)
             }
-            .foregroundStyle(model.inspectMode ? Theme.buttonActiveStroke : Theme.text)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 4)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(model.inspectMode ? Theme.buttonActiveFill : Theme.buttonFill)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .stroke(
-                        model.inspectMode ? Theme.buttonActiveStroke : Color.clear,
-                        lineWidth: 1
-                    )
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        // A toggle: the raised outline at rest, a solid `primary` fill on.
+        .buttonStyle(HoustonButtonStyle(
+            variant: model.inspectMode ? .primary : .outline, size: .sm,
+            hovered: inspectHovered, hasIcon: true
+        ))
+        .onHover { inspectHovered = $0 }
         .help("Click an element on the page to see where it lives, then describe a change")
     }
 }
@@ -160,7 +152,7 @@ private struct InspectorPopover: View {
     @FocusState private var fieldFocused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             header
             if let element = model.selection {
                 sourceRow(
@@ -182,7 +174,7 @@ private struct InspectorPopover: View {
             }
             promptField
         }
-        .padding(14)
+        .padding(16)
         .frame(width: 460, alignment: .leading)
         .onAppear {
             // One async hop — focusing during popover presentation is
@@ -196,12 +188,12 @@ private struct InspectorPopover: View {
             if let element = model.selection {
                 Text("<\(element.summary)>")
                     .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(Theme.text)
+                    .foregroundStyle(Theme.foreground)
                     .lineLimit(1)
                 if let text = element.text, !text.isEmpty {
                     Text("“\(text.prefix(60))\(text.count > 60 ? "…" : "")”")
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(1)
                 }
             }
@@ -217,35 +209,35 @@ private struct InspectorPopover: View {
     ) -> some View {
         HStack(spacing: 8) {
             Text(label)
-                .font(Theme.Fonts.label)
-                .kerning(0.5)
-                .foregroundStyle(Theme.heading)
+                .sectionLabelStyle()
                 .frame(width: 72, alignment: .leading)
             if let resolved {
                 Text(resolved.display)
                     .font(Theme.Fonts.mono)
-                    .foregroundStyle(Theme.link)
+                    .foregroundStyle(Theme.foreground)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if extra > 0 {
                     Text("+\(extra) more")
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
                 CopyIconButton(text: resolved.absolutePath, help: "Copy path")
             } else if let raw, !raw.isEmpty {
                 Text(raw)
                     .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.mutedForeground)
                     .lineLimit(1)
                     .truncationMode(.middle)
             } else {
                 Text("not detected")
                     .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.mutedForeground)
             }
             Spacer(minLength: 0)
         }
+        // Every row the height of its copy button, found or not.
+        .frame(minHeight: Theme.Control.xs)
     }
 
     /// Something honest when no script file resolved: the first attributed
@@ -268,18 +260,20 @@ private struct InspectorPopover: View {
     private var promptField: some View {
         HStack(spacing: 8) {
             TextField("Describe a change to this element…", text: $instruction)
-                .textFieldStyle(.roundedBorder)
+                .textFieldStyle(.plain)
                 .font(Theme.Fonts.body)
                 .focused($fieldFocused)
                 .onSubmit { sendNow() }
-            Button("Send to Claude") { sendNow() }
-                .font(Theme.Fonts.body)
-                .controlSize(.small)
-                .disabled(!canPrompt)
-            Button("Save for Later") { saveToList() }
-                .font(Theme.Fonts.body)
-                .controlSize(.small)
-                .disabled(!canPrompt || model.annotations == nil)
+                .padding(.horizontal, 10)
+                .frame(height: Theme.Control.sm)
+                .fieldSurface(focused: fieldFocused)
+            HoustonButton(
+                title: "Send to Claude", variant: .primary, size: .sm, enabled: canPrompt
+            ) { sendNow() }
+            HoustonButton(
+                title: "Save for Later", variant: .outline, size: .sm,
+                enabled: canPrompt && model.annotations != nil
+            ) { saveToList() }
         }
     }
 
@@ -310,19 +304,17 @@ private struct AnnotationsPanel: View {
         VStack(spacing: 0) {
             HStack {
                 Text("TASKS")
-                    .font(Theme.Fonts.label)
-                    .kerning(0.5)
-                    .foregroundStyle(Theme.heading)
+                    .sectionLabelStyle()
                 Spacer()
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 10)
+            .padding(.vertical, 12)
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     if store.items.isEmpty {
                         Text("Click an element in inspect mode and “Save for Later” to queue up changes.")
-                            .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.textSecondary)
+                            .font(Theme.Fonts.body)
+                            .foregroundStyle(Theme.mutedForeground)
                             .padding(.horizontal, 12)
                             .padding(.top, 4)
                     }
@@ -331,12 +323,10 @@ private struct AnnotationsPanel: View {
                     }
                     if !store.doneItems.isEmpty {
                         Text("DONE")
-                            .font(Theme.Fonts.label)
-                            .kerning(0.5)
-                            .foregroundStyle(Theme.heading)
+                            .sectionLabelStyle()
                             .padding(.horizontal, 12)
-                            .padding(.top, 10)
-                            .padding(.bottom, 2)
+                            .padding(.top, 12)
+                            .padding(.bottom, 4)
                         ForEach(store.doneItems) { item in
                             row(item, pin: nil).opacity(0.55)
                         }
@@ -347,18 +337,18 @@ private struct AnnotationsPanel: View {
             .frame(maxHeight: .infinity)
             if !unsentOpen.isEmpty {
                 Rectangle()
-                    .fill(Theme.borderFooter)
+                    .fill(Theme.border)
                     .frame(height: 1)
-                Button("Send all open (\(unsentOpen.count))") {
+                HoustonButton(
+                    title: "Send all open (\(unsentOpen.count))", variant: .primary,
+                    size: .sm, enabled: model.server.cwd != nil
+                ) {
                     model.sendAllOpen()
                 }
-                .font(Theme.Fonts.body)
-                .controlSize(.small)
-                .disabled(model.server.cwd == nil)
-                .padding(.vertical, 10)
+                .padding(.vertical, 12)
             }
         }
-        .background(Theme.panelFill)
+        .background(Theme.card)
     }
 
     private var unsentOpen: [Annotation] {
@@ -392,29 +382,22 @@ private struct ToolbarIconButton: View {
 
     var body: some View {
         Button(action: action) {
-            LucideIcon(icon, size: 14)
-                .foregroundStyle(
-                    active ? Theme.buttonActiveStroke : hovered ? Theme.text : Theme.textSecondary
-                )
-                .frame(width: 24, height: 24)
-                .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .fill(hovered ? Theme.rowHovered : .clear)
-                )
+            LucideIcon(icon, size: 16)
                 .overlay(alignment: .topTrailing) {
                     if badge > 0 {
-                        Text(String(badge))
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 3)
-                            .frame(minWidth: 12, minHeight: 12)
-                            .background(Capsule().fill(Theme.buttonActiveStroke))
-                            .offset(x: 4, y: -3)
+                        // Pinned 4pt past the button's corner with a 2pt
+                        // ring in the bar's own colour.
+                        CountBubble(count: badge)
+                            .background(Capsule().fill(Theme.card).padding(-2))
+                            .offset(x: 12, y: -12)
                     }
                 }
-                .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        // A square sm icon button: ghost at rest, a solid `primary` fill
+        // while its toggle is on.
+        .buttonStyle(HoustonButtonStyle(
+            variant: active ? .primary : .ghost, size: .sm, hovered: hovered, square: true
+        ))
         .onHover { hovered = $0 }
         .help(help)
     }

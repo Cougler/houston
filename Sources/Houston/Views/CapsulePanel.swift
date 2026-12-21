@@ -31,7 +31,7 @@ struct CapsulePanel: View {
                 emptyState
             } else {
                 ScrollView(showsIndicators: false) {
-                    VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 2) {
                         ForEach(capsules) { capsule in
                             CapsuleShelfRow(
                                 capsule: capsule,
@@ -65,20 +65,29 @@ struct CapsulePanel: View {
     }
 
     private var emptyState: some View {
+        // The empty state: a 40pt media tile, the 18pt title, a muted
+        // 14pt line, text no wider than 384.
         VStack(spacing: 8) {
             LucideIcon("pill", size: 20)
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.foreground)
+                .frame(width: 40, height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .fill(Theme.attachedWellFill)
+                )
+                .padding(.bottom, 8)
             Text("No capsules yet")
-                .font(Theme.Fonts.bodyMedium)
-                .foregroundStyle(Theme.text)
+                .font(.system(size: 18, weight: .medium))
+                .foregroundStyle(Theme.foreground)
             Text("Chats seal into capsules once they go quiet. Click one "
                 + "to open it, then add the entire capsule to a chat or "
                 + "select the pieces you want as fragments.")
-                .font(Theme.Fonts.secondary)
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.mutedForeground)
                 .multilineTextAlignment(.center)
+                .frame(maxWidth: 384)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -96,28 +105,31 @@ private struct CapsuleShelfRow: View {
     @State private var viewHovered = false
 
     var body: some View {
-        HStack(spacing: 8) {
-            LucideIcon("pill", size: 13)
-                .foregroundStyle(Theme.textSecondary)
-                .frame(width: 16)
-            VStack(alignment: .leading, spacing: 1) {
+        // An item row on the sheet (the shape `SheetListRow` has): 48
+        // tall, a 16pt muted icon, title 14 / 500 over 12pt metadata, the
+        // chrome's hover wash at radius md.
+        HStack(spacing: 12) {
+            LucideIcon("pill", size: 16)
+                .foregroundStyle(Theme.mutedForeground)
+                .frame(width: 24, height: 24)
+            VStack(alignment: .leading, spacing: 2) {
                 Text(capsule.title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
                     .lineLimit(1)
                 Text(subtitle)
                     .font(Theme.Fonts.meta)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.mutedForeground)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             if hovered {
                 Button(action: onView) {
                     LucideIcon("eye", size: 12)
-                        .foregroundStyle(viewHovered ? Theme.text : Theme.textSecondary)
-                        .frame(width: 22, height: 22)
+                        .foregroundStyle(viewHovered ? Theme.foreground : Theme.mutedForeground)
+                        .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                         .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusControl)
+                            RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
                                 .fill(viewHovered ? Theme.controlHovered : Theme.rowHovered)
                         )
                         .contentShape(Rectangle())
@@ -127,32 +139,28 @@ private struct CapsuleShelfRow: View {
                 .help("Open capsule view — the full transcript")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 12)
+        .frame(height: 48)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .fill(Theme.buttonFill)
-                .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                        .fill(hovered ? Theme.rowHovered : .clear)
-                )
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(hovered ? Theme.rowHovered : .clear)
         )
-        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
         .onHover { hovered = $0 }
         .onTapGesture { onView() }
         .onDrag { NSItemProvider(object: capsule.referenceText as NSString) }
         .help("Open the capsule — attach the whole chat or drag a piece of it in")
-        .contextMenu {
-            Button("Open Capsule View") { onView() }
-            Button("New Chat with Capsule") { onAttach() }
-            Button("Reopen Chat") { onReopen() }
-            Button("Reveal Transcript in Finder") {
+        .dropdownContextMenu {
+            MenuEntry.item("Open Capsule View") { onView() }
+            MenuEntry.item("New Chat with Capsule") { onAttach() }
+            MenuEntry.item("Reopen Chat") { onReopen() }
+            MenuEntry.item("Reveal Transcript in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting(
                     [URL(fileURLWithPath: capsule.sourceFile)]
                 )
             }
-            Divider()
-            Button("Delete Chat and Capsule") { onDelete() }
+            MenuEntry.separator
+            MenuEntry.item("Delete Chat and Capsule") { onDelete() }
         }
     }
 
@@ -207,21 +215,10 @@ struct CapsuleDialog: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Same surface as the chat itself (near-black in dark) so the
-        // capsule reads as the conversation it was, not a panel.
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .fill(Theme.gitPanelFill)
-                .shadow(
-                    color: Theme.floatShadowColor,
-                    radius: Theme.floatShadowRadius,
-                    x: 0, y: Theme.floatShadowY
-                )
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-        )
+        // The dialog surface: `background` (the chat page's own fill, so
+        // the capsule reads as the conversation it was), 1pt border,
+        // radius xl, the modal shadow.
+        .dialogSurface()
         .onExitCommand { onClose() }
         .task(id: capsule.sourceFile) {
             let ref = ChatSessionRef(
@@ -251,30 +248,36 @@ struct CapsuleDialog: View {
     /// "Introducing Capsules" — a traditional first-run dialog, centered
     /// copy, buttons at the bottom.
     private var introView: some View {
-        VStack(spacing: 14) {
-            LucideIcon("pill", size: 21)
+        // The dialog recipe: 24 padding, a 16 stack, a 40pt media tile
+        // over the 18pt title, 6 to the muted 14pt description, the
+        // footer's primary at the end.
+        VStack(spacing: 16) {
+            LucideIcon("pill", size: 20)
                 .foregroundStyle(Theme.buttonActiveStroke)
-                .frame(width: 44, height: 44)
-                .background(Circle().fill(Theme.buttonActiveFill))
-            Text("Introducing Capsules")
-                .font(.system(size: 17, weight: .semibold))
-                .foregroundStyle(Theme.text)
-            Text("A finished chat seals into a capsule: the whole "
-                + "conversation, ready to reuse. Select the pieces you "
-                + "want and add them to a chat as fragments, or add the "
-                + "entire capsule as context. To pick up where it left "
-                + "off, right-click the capsule and choose Reopen Chat.")
-                .font(.system(size: 13))
-                .lineSpacing(3)
-                .foregroundStyle(Theme.textSecondary)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: 10) {
+                .frame(width: 40, height: 40)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .fill(Theme.buttonActiveFill)
+                )
+            VStack(spacing: 6) {
+                Text("Introducing Capsules")
+                    .font(Theme.Fonts.dialogTitle)
+                    .foregroundStyle(Theme.foreground)
+                Text("A finished chat seals into a capsule: the whole "
+                    + "conversation, ready to reuse. Select the pieces you "
+                    + "want and add them to a chat as fragments, or add the "
+                    + "entire capsule as context. To pick up where it left "
+                    + "off, right-click the capsule and choose Reopen Chat.")
+                    .font(Theme.Fonts.body)
+                    .lineSpacing(3)
+                    .foregroundStyle(Theme.mutedForeground)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 8) {
                 Toggle("Don't show this again", isOn: $hintSuppress)
-                    .toggleStyle(.checkbox)
-                    .font(Theme.Fonts.secondary)
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer(minLength: 4)
+                    .toggleStyle(CheckboxStyle())
+                Spacer(minLength: 8)
                 DialogButton(title: "Got it", primary: true) {
                     if hintSuppress {
                         var settings = HoustonSettings.read()
@@ -284,7 +287,7 @@ struct CapsuleDialog: View {
                     withAnimation(Theme.quick) { showIntro = false }
                 }
             }
-            .padding(.top, 6)
+            .padding(.top, 8)
         }
         .padding(24)
     }
@@ -293,31 +296,36 @@ struct CapsuleDialog: View {
 
     private var capsuleContent: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 10) {
-                LucideIcon("pill", size: 15)
+            // Header: a 32pt tile, the 18pt title over its metadata, and
+            // the corner close 12 from the dialog's corner.
+            HStack(alignment: .top, spacing: 12) {
+                LucideIcon("pill", size: 16)
                     .foregroundStyle(Theme.buttonActiveStroke)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Theme.buttonActiveFill))
-                VStack(alignment: .leading, spacing: 1) {
+                    .frame(width: 32, height: 32)
+                    .background(
+                        RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                            .fill(Theme.buttonActiveFill)
+                    )
+                    .padding(.top, 12)
+                VStack(alignment: .leading, spacing: 2) {
                     Text(capsule.title)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.dialogTitle)
+                        .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
                     Text(sealedLine)
                         .font(Theme.Fonts.meta)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
+                .padding(.top, 10)
                 Spacer(minLength: 8)
-                // Own hover state (CircleIconButton) — a dialog-level
-                // hover flag re-diffed the whole transcript per enter/leave.
-                CircleIconButton(
-                    icon: "x", size: 24,
-                    help: "Close", action: onClose
-                )
+                // Own hover state — a dialog-level hover flag re-diffed
+                // the whole transcript per enter/leave.
+                CornerCloseButton(action: onClose)
             }
-            .padding(.horizontal, 20)
-            .padding(.top, 18)
-            .padding(.bottom, 14)
+            .padding(.leading, 24)
+            .padding(.trailing, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 16)
 
             hairline
 
@@ -336,7 +344,7 @@ struct CapsuleDialog: View {
                         }
                     }
                     .padding(.horizontal, 24)
-                    .padding(.vertical, 20)
+                    .padding(.vertical, 24)
                     // Chat-width reading column: agent prose gets a max
                     // width, no min, and centers in the wider dialog.
                     .frame(maxWidth: 780)
@@ -356,12 +364,12 @@ struct CapsuleDialog: View {
 
             // Traditional dialog footer: status on the left, actions
             // bottom-right, primary on the outside.
-            HStack(spacing: 12) {
+            HStack(spacing: 8) {
                 if !selected.isEmpty {
                     Text("\(selected.count) selected")
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
-                    LinkButton(title: "Clear", size: 11) { selected = [] }
+                        .foregroundStyle(Theme.mutedForeground)
+                    LinkButton(title: "Clear", size: 12) { selected = [] }
                 }
                 Spacer(minLength: 8)
                 DialogButton(
@@ -379,8 +387,8 @@ struct CapsuleDialog: View {
                     )
                 }
             }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 14)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
         }
     }
 
@@ -487,8 +495,8 @@ private struct CapsuleMessageRow: View {
                 if hovered { addButton }
                 selectToggle
             }
-            .frame(width: 48, alignment: .trailing)
-            .padding(.top, 12)
+            .frame(width: 52, alignment: .trailing)
+            .padding(.top, 10)
             .opacity(hovered || isSelected ? 1 : 0)
             MessageView(message: message, harness: harness, showTools: false)
                 .padding(.horizontal, 10)
@@ -496,10 +504,10 @@ private struct CapsuleMessageRow: View {
                 // The message is the fragment's surface: it washes under
                 // the pointer; a selected one holds a quiet accent tint.
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                         .fill(isSelected
-                            ? Theme.buttonActiveFill
-                            : hovered ? Theme.cardHovered : .clear)
+                            ? Theme.accent
+                            : hovered ? Theme.hoverBg : .clear)
                 )
         }
         .contentShape(Rectangle())
@@ -508,24 +516,10 @@ private struct CapsuleMessageRow: View {
 
     private var selectToggle: some View {
         Button(action: onToggle) {
-            ZStack {
-                if isSelected {
-                    Circle().fill(Theme.buttonActiveStroke)
-                    LucideIcon("check", size: 11)
-                        .foregroundStyle(.white)
-                } else {
-                    Circle()
-                        .fill(Theme.controlChip)
-                    Circle()
-                        .strokeBorder(
-                            toggleHovered
-                                ? Theme.buttonActiveStroke : Theme.buttonStroke,
-                            lineWidth: 1.5
-                        )
-                }
-            }
-            .frame(width: 20, height: 20)
-            .contentShape(Circle())
+            // A checkbox: 16pt visual in a 24pt target.
+            Checkbox(checked: isSelected, hovered: toggleHovered)
+                .frame(width: Theme.Control.xs, height: Theme.Control.xs)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { toggleHovered = $0 }
@@ -542,3 +536,4 @@ private struct CapsuleMessageRow: View {
         )
     }
 }
+

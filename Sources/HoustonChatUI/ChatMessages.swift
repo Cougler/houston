@@ -2,29 +2,33 @@ import HoustonChatEngine
 import AppKit
 import SwiftUI
 
-/// The floating "Scroll to bottom" pill, shown over a transcript (or a
+/// The floating "Scroll to bottom" button, shown over a transcript (or a
 /// thread) once the user has scrolled away from a followed stream.
-/// Clicking it is the one way back into following.
+/// Clicking it is the one way back into following. A round 32pt outline
+/// icon button on the floating layer: opaque (`popover`, the transcript
+/// scrolls under it), 1pt edge, `md` shadow.
 public struct ScrollToBottomButton: View {
     public let action: () -> Void
     @State private var hovered = false
 
     public var body: some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                LucideIcon("chevron-down", size: 13)
-                Text("Scroll to bottom")
-                    .font(.system(size: 12, weight: .medium))
-            }
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(Capsule().fill(hovered ? Theme.rowHovered : Theme.menuFill))
-            .overlay(Capsule().strokeBorder(Theme.buttonStroke, lineWidth: 1))
-            .shadow(color: .black.opacity(0.18), radius: 8, y: 2)
+            LucideIcon("chevron-down", size: 16)
+                .foregroundStyle(Theme.foreground)
+                .frame(width: Theme.Control.sm, height: Theme.Control.sm)
+                .background(
+                    Circle()
+                        .fill(Theme.popover)
+                        .elevation(.md)
+                        .overlay(Circle().fill(hovered ? Theme.hoverBg : .clear))
+                )
+                .overlay(Circle().strokeBorder(Theme.raisedBorder, lineWidth: 1))
+                .contentShape(Circle())
         }
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
+        .help("Scroll to bottom")
+        .accessibilityLabel("Scroll to bottom")
         .transition(.opacity.combined(with: .offset(y: 6)))
     }
 
@@ -233,16 +237,27 @@ public struct LiveTurnView: View {
                 if session.needsLogin {
                     LoginFailureNotice(session: session, error: error)
                 } else {
-                    HStack(spacing: 10) {
+                    // The alert shape (the same surface as `InlineNotice`),
+                    // hand-laid so the error keeps its three-line clamp
+                    // and Dismiss sits on the row.
+                    HStack(alignment: .top, spacing: 12) {
+                        LucideIcon("triangle-alert", size: 16)
+                            .foregroundStyle(Theme.destructive)
+                            .padding(.top, 4)
                         Text(error)
                             .font(Theme.Fonts.body)
-                            .foregroundStyle(Theme.textDanger)
+                            .foregroundStyle(Theme.foreground)
                             .lineLimit(3)
-                        Button("Dismiss") { session.dismissError() }
-                            .buttonStyle(.plain)
-                            .font(Theme.Fonts.body)
-                            .foregroundStyle(Theme.link)
+                            .padding(.top, 3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HoustonButton(title: "Dismiss", variant: .ghost, size: .xs) {
+                            session.dismissError()
+                        }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 12)
+                    .cardSurface(radius: Theme.Radius.lg, flat: true)
+                    .accentBar(Theme.destructive, radius: Theme.Radius.lg)
                 }
             }
         }
@@ -261,7 +276,7 @@ public struct LiveTurnView: View {
         // Only when the turn ENDS: animating the start too eased the
         // fresh bubble and activity row in while the send's scroll ran,
         // and the view moved under the user's eyes.
-        .animation(activityShowing ? nil : .easeInOut(duration: 0.22), value: activityShowing)
+        .animation(activityShowing ? nil : Theme.slow, value: activityShowing)
         .task(id: session.completedTurns) {
             guard session.completedTurns > 0, session.hasUnabsorbedTurn
             else { return }
@@ -366,8 +381,8 @@ public struct TurnActivityRow: View {
             HStack(spacing: 10) {
                 OrbitIndicator(size: indicatorSize)
                 activityText
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.ai)
+                    .foregroundStyle(Theme.mutedForeground)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .monospacedDigit()
@@ -379,14 +394,20 @@ public struct TurnActivityRow: View {
                 }
                 Spacer(minLength: 0)
             }
+            // The steps toggle is a 24pt control: hold its height so the
+            // row doesn't step when the first trailing step arrives.
+            .frame(minHeight: Theme.Control.xs)
             if stepsOpen, !steps.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 6) {
                     ForEach(steps) { call in
                         ToolCallView(call: call)
                     }
                 }
-                // Under the words, not the indicator.
-                .padding(.leading, indicatorSize + 10)
+                // Under the words, not the indicator: the disclosure's
+                // 2pt rule (brand, the turn is still running) sits in the
+                // 12pt indent, the steps where they always were.
+                .disclosureContent(rule: Theme.brand)
+                .padding(.leading, max(0, indicatorSize + 10 - 12))
             }
         }
     }
@@ -404,7 +425,7 @@ public struct TurnActivityRow: View {
             // rides beside it as progress.
             Text(thinkingName + "…")
                 + Text(tokens > 0 ? "  \(formatTokens(tokens)) tokens" : "")
-                    .foregroundColor(Theme.textSecondary.opacity(0.7))
+                    .foregroundColor(Theme.mutedForeground.opacity(0.7))
         } else {
             // What it's doing now: the running tool in plain
             // words, "Writing" while the reply streams. Before
@@ -417,24 +438,20 @@ public struct TurnActivityRow: View {
     private var stepsToggle: some View {
         let failed = steps.filter { $0.status == .failed }.count
         return Button {
-            withAnimation(.easeOut(duration: 0.15)) { stepsOpen.toggle() }
+            withAnimation(Theme.slow) { stepsOpen.toggle() }
         } label: {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Text(steps.count == 1 ? "1 step" : "\(steps.count) steps")
                 if failed > 0 {
                     Text("· \(failed) failed").foregroundStyle(Theme.textDanger)
                 }
-                LucideIcon("chevron-down", size: 11)
+                LucideIcon("chevron-down", size: 12)
                     .rotationEffect(.degrees(stepsOpen ? 180 : 0))
             }
-            .font(Theme.Fonts.secondary)
-            .foregroundStyle(stepsHovered ? Theme.text : Theme.textSecondary)
-            .padding(.horizontal, 8)
-            .frame(height: 22)
-            .background(Capsule().fill(Theme.text.opacity(stepsHovered ? 0.09 : 0.05)))
-            .contentShape(Capsule())
+            .font(Theme.Fonts.ai)
+            .foregroundStyle(stepsHovered || stepsOpen ? Theme.foreground : Theme.mutedForeground)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(DisclosureButtonStyle(hovered: stepsHovered, open: stepsOpen))
         .onHover { stepsHovered = $0 }
         .help(stepsOpen ? "Hide the steps" : "Show the steps")
     }
@@ -446,8 +463,9 @@ public struct TurnActivityRow: View {
     }
 }
 /// The agent asked for something — the same decision the terminal would
-/// prompt for, rendered in the chat. Deliberately light (2026-09-28): no
-/// border, just the composer's own wash behind it. Three shapes
+/// prompt for, rendered in the chat. A tool call that needs approval: the
+/// tool-call surface (`card`, 1pt border, radius lg) with the brand accent
+/// bar on its leading edge; a plan draws its own card. Three shapes
 /// (2026-10-21): a permission (the typed call — diff, command — with
 /// Allow / Auto / Deny; "Auto" allows this one and moves the chat to
 /// Full access), a question (options as buttons, multi-select, an Other
@@ -474,7 +492,9 @@ public struct ApprovalCard: View {
                     onAnswer: onAnswer ?? { _ in },
                     onDismiss: onDeny
                 )
+                .modifier(ApprovalSurface())
             case .plan where onReject != nil:
+                // The plan is a full card of its own (radius xl, 24pt).
                 PlanCard(
                     plan: request.call?.content ?? "",
                     onApprove: onAllow,
@@ -482,23 +502,17 @@ public struct ApprovalCard: View {
                 )
             default:
                 permissionBody
+                    .modifier(ApprovalSurface())
             }
         }
-        .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // The composer's wash, no stroke — it reads as part of the turn,
-        // not a dialog dropped into it.
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .fill(Theme.sidebarFill.opacity(0.6))
-        )
     }
 
     private var permissionBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(request.title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.bodyMedium)
+                .foregroundStyle(Theme.foreground)
             if let call = request.call {
                 // The typed call: an edit's diff, a command, a path —
                 // what the terminal's prompt would print.
@@ -514,56 +528,41 @@ public struct ApprovalCard: View {
                 default:
                     if !call.detail.isEmpty {
                         Text(call.detail)
-                            .font(Theme.Fonts.monoSmall)
-                            .foregroundStyle(Theme.textSecondary)
+                            .font(Theme.Fonts.mono)
+                            .foregroundStyle(Theme.mutedForeground)
+                            .lineSpacing(4)
                             .lineLimit(6)
                             .textSelection(.enabled)
                     } else if let path = call.filePath {
                         Text((path as NSString).abbreviatingWithTildeInPath)
-                            .font(Theme.Fonts.monoSmall)
-                            .foregroundStyle(Theme.textSecondary)
+                            .font(Theme.Fonts.mono)
+                            .foregroundStyle(Theme.mutedForeground)
+                            .lineSpacing(4)
                             .lineLimit(2)
                             .textSelection(.enabled)
                     }
                 }
             } else if !request.detail.isEmpty {
                 Text(request.detail)
-                    .font(Theme.Fonts.monoSmall)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.mono)
+                    .foregroundStyle(Theme.mutedForeground)
+                    .lineSpacing(4)
                     .lineLimit(6)
                     .textSelection(.enabled)
             }
-            HStack(spacing: 6) {
-                ApprovalButton(label: "Allow", primary: true, action: onAllow)
+            HStack(spacing: 8) {
+                HoustonButton(title: "Allow", variant: .primary, size: .sm, action: onAllow)
                 if let onAuto {
-                    Button(action: onAuto) {
-                        HStack(spacing: 4) {
-                            LucideIcon("zap", size: 11)
-                            Text("Allow all")
-                        }
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.text)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                .fill(Theme.rowHovered)
-                        )
-                    }
-                    .buttonStyle(.plain)
+                    HoustonButton(
+                        title: "Allow all", variant: .outline, size: .sm,
+                        icon: "zap", action: onAuto
+                    )
                     .help("Allow, and switch this chat to \(ChatPermissionMode.full.label): "
                         + "nothing asks again")
                 }
-                Button(action: onDeny) {
-                    Text("Deny")
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.plain)
+                HoustonButton(title: "Deny", variant: .ghost, size: .sm, action: onDeny)
             }
-            .padding(.top, 2)
+            .padding(.top, 4)
         }
     }
 
@@ -577,7 +576,22 @@ public struct ApprovalCard: View {
     }
 }
 
-/// A filled or quiet action button for the approval cards.
+/// The surface under a permission prompt or a question: a tool call that
+/// needs the user (paradigm §4.3): `card` fill, 1pt border, radius lg,
+/// no shadow, and the 3pt brand bar on the leading edge.
+struct ApprovalSurface: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .cardSurface(radius: Theme.Radius.lg, flat: true)
+            .accentBar(Theme.brand, radius: Theme.Radius.lg)
+    }
+}
+
+/// A filled or quiet action button for the approval cards: `HoustonButton`
+/// at the small size, primary or secondary.
 public struct ApprovalButton: View {
     public let label: String
     public var primary = false
@@ -588,7 +602,7 @@ public struct ApprovalButton: View {
 
     public var body: some View {
         HoustonButton(
-            title: label, variant: primary ? .primary : .secondary,
+            title: label, variant: primary ? .primary : .secondary, size: .sm,
             enabled: enabled, fullWidth: fullWidth, action: action
         )
     }
@@ -613,6 +627,9 @@ public struct QuestionCard: View {
     /// question text → picked labels.
     @State private var picks: [String: Set<String>] = [:]
     @State private var other: [String: String] = [:]
+    /// The question whose "Other" field has the keyboard (the field box's
+    /// focus ring).
+    @FocusState private var otherFocus: String?
 
     private func answer(for question: ToolCall.Question) -> String? {
         let typed = (other[question.text] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -626,18 +643,16 @@ public struct QuestionCard: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             ForEach(questions) { question in
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 8) {
                     if !question.header.isEmpty {
                         Text(question.header.uppercased())
-                            .font(Theme.Fonts.label)
-                            .kerning(0.5)
-                            .foregroundStyle(Theme.heading)
+                            .sectionLabelStyle()
                     }
                     Text(question.text)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.bodyMedium)
+                        .foregroundStyle(Theme.foreground)
                         .fixedSize(horizontal: false, vertical: true)
                     ForEach(question.options) { option in
                         let on = picks[question.text]?.contains(option.label) == true
@@ -650,29 +665,36 @@ public struct QuestionCard: View {
                             }
                             picks[question.text] = set
                         } label: {
+                            // A choice card: padding 12, radius lg, 1pt
+                            // border; picked = `primary` border + a 5%
+                            // primary wash. A multi-select wears the 16pt
+                            // checkbox; a single pick is the card itself.
                             HStack(alignment: .top, spacing: 8) {
-                                LucideIcon(
-                                    on ? "circle-check" : "circle", size: 13
-                                )
-                                .foregroundStyle(on ? Theme.link : Theme.textSecondary.opacity(0.6))
-                                .padding(.top, 1)
-                                VStack(alignment: .leading, spacing: 1) {
+                                if question.multiSelect {
+                                    Checkbox(checked: on)
+                                        .padding(.top, 1)
+                                }
+                                VStack(alignment: .leading, spacing: 2) {
                                     Text(option.label)
                                         .font(Theme.Fonts.bodyMedium)
-                                        .foregroundStyle(Theme.text)
+                                        .foregroundStyle(Theme.foreground)
                                     if !option.description.isEmpty {
                                         Text(option.description)
-                                            .font(Theme.Fonts.secondary)
-                                            .foregroundStyle(Theme.textSecondary)
+                                            .font(Theme.Fonts.body)
+                                            .foregroundStyle(Theme.mutedForeground)
                                             .fixedSize(horizontal: false, vertical: true)
                                     }
                                 }
                                 Spacer(minLength: 0)
                             }
-                            .padding(8)
+                            .padding(12)
                             .background(
-                                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                    .fill(on ? Theme.link.opacity(0.1) : Theme.rowHovered.opacity(0.6))
+                                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                                    .fill(on ? Theme.primary.opacity(0.05) : .clear)
+                            )
+                            .overlay(
+                                RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                                    .strokeBorder(on ? Theme.primary : Theme.border, lineWidth: 1)
                             )
                             .contentShape(Rectangle())
                         }
@@ -689,30 +711,25 @@ public struct QuestionCard: View {
                     .textFieldStyle(.plain)
                     .font(Theme.Fonts.body)
                     .lineLimit(1...4)
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .fill(Theme.attachedWellFill)
-                    )
+                    .focused($otherFocus, equals: question.text)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: Theme.Control.md)
+                    .fieldSurface(focused: otherFocus == question.text)
                 }
             }
-            HStack(spacing: 6) {
-                ApprovalButton(label: "Submit", primary: true, enabled: complete) {
+            HStack(spacing: 8) {
+                HoustonButton(
+                    title: "Submit", variant: .primary, size: .sm, enabled: complete
+                ) {
                     var answers: [String: String] = [:]
                     for question in questions {
                         answers[question.text] = answer(for: question) ?? ""
                     }
                     onAnswer(answers)
                 }
-                Button(action: onDismiss) {
-                    Text("Skip")
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 5)
-                }
-                .buttonStyle(.plain)
-                .help("Decline to answer; the agent continues without it")
+                HoustonButton(title: "Skip", variant: .ghost, size: .sm, action: onDismiss)
+                    .help("Decline to answer; the agent continues without it")
             }
         }
     }
@@ -725,7 +742,8 @@ public struct QuestionCard: View {
 }
 
 /// ExitPlanMode: the plan as markdown, Approve to let the agent start,
-/// Reject with a note on what to change.
+/// Reject with a note on what to change. A full card: radius xl, 24pt
+/// padding, the card surface.
 public struct PlanCard: View {
     public let plan: String
     public let onApprove: () -> Void
@@ -733,60 +751,54 @@ public struct PlanCard: View {
 
     @State private var feedback = ""
     @State private var rejecting = false
+    @FocusState private var feedbackFocused: Bool
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 6) {
-                LucideIcon("list-ordered", size: 13)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(spacing: 8) {
+                LucideIcon("list-ordered", size: 16)
+                    .foregroundStyle(Theme.mutedForeground)
                 Text("Plan")
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(Theme.Fonts.title)
+                    .foregroundStyle(Theme.foreground)
             }
-            .foregroundStyle(Theme.text)
             if plan.isEmpty {
                 Text("The agent is ready to start work.")
                     .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.mutedForeground)
             } else {
+                // Straight on the card: a muted well here would swallow
+                // the plan's own code blocks and inline code.
                 MarkdownBlockView(text: plan, color: Theme.chatProse)
-                    .padding(10)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                            .fill(Theme.attachedWellFill)
-                    )
             }
             if rejecting {
                 TextField("What should change?", text: $feedback, axis: .vertical)
                     .textFieldStyle(.plain)
                     .font(Theme.Fonts.body)
                     .lineLimit(1...5)
-                    .padding(8)
-                    .background(
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .fill(Theme.attachedWellFill)
-                    )
+                    .focused($feedbackFocused)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                    .frame(minHeight: Theme.Control.md)
+                    .fieldSurface(focused: feedbackFocused)
             }
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 if rejecting {
-                    ApprovalButton(label: "Send feedback", primary: true) { onReject(feedback) }
-                    Button("Back") { rejecting = false }
-                        .buttonStyle(.plain)
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.textSecondary)
-                } else {
-                    ApprovalButton(label: "Approve", primary: true, action: onApprove)
-                    Button {
-                        withAnimation(.easeOut(duration: 0.15)) { rejecting = true }
-                    } label: {
-                        Text("Reject…")
-                            .font(Theme.Fonts.secondaryMedium)
-                            .foregroundStyle(Theme.textSecondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
+                    HoustonButton(title: "Send feedback", variant: .primary, size: .sm) {
+                        onReject(feedback)
                     }
-                    .buttonStyle(.plain)
+                    HoustonButton(title: "Back", variant: .ghost, size: .sm) { rejecting = false }
+                } else {
+                    HoustonButton(title: "Approve", variant: .primary, size: .sm, action: onApprove)
+                    HoustonButton(title: "Reject…", variant: .outline, size: .sm) {
+                        withAnimation(Theme.slow) { rejecting = true }
+                    }
                 }
             }
         }
+        .padding(24)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(radius: Theme.Radius.xl)
     }
 
     public init(plan: String, onApprove: @escaping () -> Void, onReject: @escaping (String) -> Void) {
@@ -813,7 +825,11 @@ public final class ChatStyleStore: ObservableObject {
     }
 
     public var bubble: Color { Self.color(bubbleHex) ?? Theme.chatUserFill }
-    public var text: Color { Self.color(textHex) ?? .white }
+    /// On a picked bubble with no picked text, white (as before); with
+    /// nothing picked, the neutral primary's own text color.
+    public var text: Color {
+        Self.color(textHex) ?? (bubbleHex.isEmpty ? Theme.primaryForeground : .white)
+    }
     public var isDefault: Bool { bubbleHex.isEmpty && textHex.isEmpty }
 
     public func setBubble(_ color: Color) {
@@ -932,8 +948,11 @@ public struct MessageView: View {
     @ViewBuilder
     private var content: some View {
         if message.role == .user {
-            // The user's turn: a quiet neutral card pushed right
+            // The user's turn: a quiet `muted` bubble pushed right
             // (2026-12-17; it wore the accent color before), body text.
+            // Radius xl with a small bottom-trailing corner as the tail.
+            // Padding 8 / 12: SwiftUI adds no half-leading around a line,
+            // so 8 gives a one-line bubble the paradigm's 34pt (22 + 6 + 6).
             VStack(alignment: .trailing, spacing: 4) {
                 HStack {
                     Spacer(minLength: 0)
@@ -941,8 +960,19 @@ public struct MessageView: View {
                         blocksView
                     }
                     .padding(.horizontal, 12)
-                    .padding(.vertical, 13)
-                    .background(RoundedRectangle(cornerRadius: Theme.radiusFloat).fill(Theme.chatUserBubble))
+                    .padding(.vertical, 8)
+                    .background(
+                        UnevenRoundedRectangle(
+                            cornerRadii: RectangleCornerRadii(
+                                topLeading: Theme.Radius.xl,
+                                bottomLeading: Theme.Radius.xl,
+                                bottomTrailing: Theme.Radius.sm,
+                                topTrailing: Theme.Radius.xl
+                            ),
+                            style: .continuous
+                        )
+                        .fill(Theme.chatUserBubble)
+                    )
                     .frame(maxWidth: 500, alignment: .trailing)
                 }
                 if let actions {
@@ -1127,10 +1157,10 @@ public struct MessageView: View {
     private func blockView(index: Int, block: ChatMessage.Block, narration: Bool) -> some View {
         switch block {
         case let .text(text):
-            let proseColor = narration ? Theme.textSecondary : Theme.chatProse
+            let proseColor = narration ? Theme.mutedForeground : Theme.chatProse
             let prose = MarkdownBlockView(
                 text: text,
-                color: message.role == .user ? Theme.text : proseColor,
+                color: message.role == .user ? Theme.foreground : proseColor,
                 accent: message.role == .user,
                 cacheable: !(streamingTail && index == message.blocks.count - 1)
             )
@@ -1176,20 +1206,22 @@ public struct MessageView: View {
                 // hover button is gone): the selection survives into the
                 // menu action, where the responder-chain capture reads it.
                 // (A custom menu does replace the system text menu, so
-                // Copy rides along.)
-                .contextMenu {
-                    Button("Ask About Selected Text") {
+                // Copy rides along.) Houston's menu never takes the
+                // keyboard, so the selection is still there when the pick
+                // runs.
+                .dropdownContextMenu {
+                    MenuEntry.item("Ask About Selected Text") {
                         askAboutSelection(
                             blockText: text,
                             blockAnchor: ChatThread.anchorKey(for: text),
                             onThread: onThread
                         )
                     }
-                    Button("Ask About This Paragraph") {
+                    MenuEntry.item("Ask About This Paragraph") {
                         onThread(ChatThread.anchorKey(for: text))
                     }
-                    Divider()
-                    Button("Copy") {
+                    MenuEntry.separator
+                    MenuEntry.item("Copy") {
                         let copied = ChatThread.capturedSelection() ?? text
                         NSPasteboard.general.clearContents()
                         NSPasteboard.general.setString(copied, forType: .string)
@@ -1199,7 +1231,7 @@ public struct MessageView: View {
                 prose
             }
         case let .code(code, lang):
-            CodeCard(code: code, lang: lang)
+            CodeCard(code: code, lang: lang, onBubble: message.role == .user)
                 .opacity(narration ? 0.7 : 1)
         case .tool:
             // Folded into a run above; never reaches here.
@@ -1217,7 +1249,6 @@ public struct MessageView: View {
             ChatImageBlock(source: .data(data, id: block.id))
         }
     }
-
 
     public init(message: ChatMessage, harness: ChatHarness, showTools: Bool = true, showsHeader: Bool = true, blockThreads: [String: [(anchor: String, count: Int)]] = [:], onThread: ((String) -> Void)? = nil, actions: MessageActions? = nil, reservesToolbar: Bool = false, foldsWork: Bool = false, streamingTail: Bool = false, actionsKey: String = "") {
         self.message = message
@@ -1372,20 +1403,22 @@ public struct QuotedThreadSegment: View {
     @State private var hovered = false
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             MarkdownBlockView(text: text, color: color)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 6)
+                // A brand tint (10%, 14% under the pointer) with the 2pt
+                // brand rule: the thread is the info mark here.
                 .background(
-                    RoundedRectangle(cornerRadius: Theme.radiusControl)
-                        .fill(Theme.link.opacity(hovered ? 0.15 : 0.09))
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .fill(Theme.brand.opacity(hovered ? 0.14 : 0.10))
                 )
                 .overlay(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 1)
-                        .fill(Theme.link.opacity(0.7))
+                    Capsule()
+                        .fill(Theme.brand)
                         .frame(width: 2)
-                        .padding(.vertical, 5)
-                        .padding(.leading, 3)
+                        .padding(.vertical, 6)
+                        .padding(.leading, 4)
                 }
                 // The whole quoted block opens its thread. A clear layer
                 // on top takes the click (selectable text underneath
@@ -1403,7 +1436,6 @@ public struct QuotedThreadSegment: View {
                 }
                 .help("Open this thread")
             ThreadReplyChip(anchor: anchor, count: count, onOpen: onOpen)
-                .padding(.leading, 10)
         }
     }
 
@@ -1429,18 +1461,27 @@ public struct ThreadReplyChip: View {
         Button {
             onOpen(anchor)
         } label: {
+            // The chip recipe: 24pt pill, 12pt medium, the raised fill
+            // with a 1pt border. The glyph keeps the brand as the
+            // thread's mark; the words are plain text.
             HStack(spacing: 4) {
-                LucideIcon("message-square-text", size: 11)
+                LucideIcon("message-square-text", size: 14)
+                    .foregroundStyle(Theme.brand)
                 if sliver {
                     Text("\u{201C}\(String(anchor.prefix(22)))…\u{201D}")
-                        .font(.system(size: 11))
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(1)
                 }
                 Text("\(count) \(count == 1 ? "reply" : "replies")")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(Theme.Fonts.secondaryMedium)
             }
-            .foregroundStyle(Theme.link)
-            .contentShape(Rectangle())
+            .foregroundStyle(Theme.foreground)
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Control.xs)
+            .background(Capsule().fill(Theme.raisedBg))
+            .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
+            .contentShape(Capsule())
         }
         .buttonStyle(.plain)
         .help("Open this thread")
@@ -1464,10 +1505,10 @@ public struct ThreadableBlock<Content: View>: View {
     @ViewBuilder public let content: () -> Content
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             content()
             if !threads.isEmpty {
-                HStack(spacing: 8) {
+                HStack(spacing: 6) {
                     ForEach(threads, id: \.anchor) { thread in
                         chip(thread)
                     }
@@ -1623,10 +1664,10 @@ public struct ChatImageBlock: View {
             }
         }
         .frame(width: fitted.width, height: fitted.height)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .strokeBorder(Color.black.opacity(0.15), lineWidth: 1)
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
         )
         .onTapGesture {
             guard let full = fullImage() ?? image else { return }
@@ -1645,19 +1686,18 @@ public struct ChatImageBlock: View {
             let _ = Self.remember(image, for: key)
             picture(size: image.size, image: image)
         } else {
-            HStack(spacing: 5) {
-                LucideIcon("image", size: 12)
+            // The chip recipe (24pt pill, 12pt medium, raised + border).
+            HStack(spacing: 4) {
+                LucideIcon("image", size: 14)
                 Text((path as NSString).lastPathComponent)
-                    .font(Theme.Fonts.bodyMedium)
+                    .font(Theme.Fonts.secondaryMedium)
                     .lineLimit(1)
             }
-            .foregroundStyle(Theme.textSecondary)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(Theme.onUserBubbleFill)
-            )
+            .foregroundStyle(Theme.subtleForeground)
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Control.xs)
+            .background(Capsule().fill(Theme.raisedBg))
+            .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
             .help("The image file is no longer on disk")
         }
     }
@@ -1669,40 +1709,54 @@ public struct ChatImageBlock: View {
 /// The stylized snippet every piece of code rides in: a header strip with
 /// the language and a copy button, monospace body scrolling sideways
 /// instead of wrapping into soup.
+///
+/// The paradigm's code block: `muted` fill, radius lg, no border and no
+/// shadow; a 36pt header (the label in `subtleForeground`, the secondary
+/// text colour that holds on `muted`), body padding 12 / 14, mono 13 on a
+/// 20pt line.
 public struct CodeCard: View {
     public let code: String
     public var lang: String? = nil
+    /// Inside the user's bubble, which is `muted` itself: the block steps
+    /// one wash past it instead of vanishing.
+    public var onBubble = false
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 Text((lang ?? "code").lowercased())
-                    .font(.system(size: 10, weight: .semibold))
-                    .kerning(0.6)
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(Theme.subtleForeground)
                 Spacer(minLength: 8)
                 CopyIconButton(text: code, help: "Copy code")
             }
-            .padding(.leading, 12)
-            .padding(.trailing, 5)
-            .padding(.vertical, 3)
-            Rectangle().fill(Theme.buttonStroke).frame(height: 1)
+            .padding(.leading, 14)
+            // The 24pt copy button sits 6pt from the top, the bottom and
+            // the edge.
+            .padding(.trailing, 6)
+            .frame(minHeight: Theme.Control.md)
+            Rectangle().fill(Theme.border).frame(height: 1)
             ScrollView(.horizontal, showsIndicators: false) {
                 Text(code)
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.mono)
+                    .foregroundStyle(Theme.foreground)
                     .lineSpacing(4)
                     .textSelection(.enabled)
-                    .padding(12)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
             }
         }
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .fill(onBubble ? Theme.onUserBubbleFill : Theme.muted)
+        )
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    public init(code: String, lang: String? = nil) {
+    public init(code: String, lang: String? = nil, onBubble: Bool = false) {
         self.code = code
         self.lang = lang
+        self.onBubble = onBubble
     }
 }
 
@@ -1751,6 +1805,38 @@ public struct MarkdownBlockView: View {
         }
     }
 
+    /// Chat prose is 15pt on a 21pt line: the Claude desktop app's reply
+    /// text (`--cds-font-size-prose` .9375rem on `--cds-leading-prose`
+    /// 1.3125rem, read from its stylesheet 2026-12-21), one step above
+    /// the 14pt UI so a long answer reads as a page, not as chrome. SF's
+    /// own line at 15pt is 18pt, so 3pt of extra leading reaches 21.
+    /// Change the reading size here: paragraphs, list items, quotes and
+    /// table cells all follow it.
+    public static let proseSize: CGFloat = 15
+    public static let proseLineGap: CGFloat = 3
+
+    /// Headings step 20 / 18 / 16 / 14, all semibold.
+    private static func headingSize(_ level: Int) -> CGFloat {
+        switch level {
+        case ...1: 20
+        case 2: 18
+        case 3: 16
+        default: 14
+        }
+    }
+
+    /// List markers and quote rules: the muted text colour, or its
+    /// stand-in on the user's `muted` bubble.
+    private var markerColor: Color {
+        accent ? Theme.subtleForeground : Theme.mutedForeground
+    }
+
+    /// Hairlines inside prose (rules, table edges). `border` disappears
+    /// on the bubble's own fill, so there it steps up.
+    private var hairline: Color {
+        accent ? Theme.fieldBorderHover : Theme.border
+    }
+
     public var body: some View {
         let parts = ChatRenderCache.parts(text, store: cacheable)
         VStack(alignment: .leading, spacing: 4) {
@@ -1773,61 +1859,63 @@ public struct MarkdownBlockView: View {
     /// get their own smaller air so a list breathes without falling apart.
     /// The user bubble skips it entirely — a return in the input reads as
     /// a line break, not a paragraph; only agent prose gets paragraph air.
+    /// (The stack's own 4pt rides on top of each: paragraphs land 16
+    /// apart, which with SwiftUI adding no half-leading around a line is
+    /// the paradigm's 12pt block gap on a 22pt line; list items 12.)
     private func gap(after part: Part) -> CGFloat {
         if accent { return 2 }
         switch part {
         case .bullet, .numbered: return 8
         case .heading: return 6
         case .rule: return 4
-        default: return 16
+        default: return 12
         }
     }
 
-    /// Extra points between lines. The user bubble (`accent`) sits at a
-    /// tight ~1.2 line height — 16pt SF's natural leading is already
-    /// ~1.2×, so barely any extra; assistant prose keeps its airier 1.4×.
-    private var proseGap: CGFloat { accent ? 1 : 8 }
+    /// Extra points between lines: 14pt on a 22pt line, in the reply and
+    /// in the user's bubble alike.
+    private var proseGap: CGFloat { Self.proseLineGap }
 
     @ViewBuilder
     private func partView(_ part: Part, store: Bool) -> some View {
         switch part {
         case let .paragraph(body):
-            styled(body, size: 16, spacing: proseGap, store: store)
+            styled(body, size: Self.proseSize, spacing: proseGap, store: store)
         case let .heading(level, body):
-            styled(body, size: level <= 1 ? 20 : (level == 2 ? 18 : 16), weight: .semibold, store: store)
+            styled(body, size: Self.headingSize(level), weight: .semibold, store: store)
                 .padding(.top, 4)
         case let .bullet(indent, body):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text("•")
-                    .font(.system(size: 16))
-                    .foregroundStyle(color.opacity(0.65))
-                styled(body, size: 16, spacing: proseGap, store: store)
+                    .font(.system(size: Self.proseSize))
+                    .foregroundStyle(markerColor)
+                styled(body, size: Self.proseSize, spacing: proseGap, store: store)
             }
-            .padding(.leading, 12 + CGFloat(indent) * 18)
+            .padding(.leading, 8 + CGFloat(indent) * 20)
         case let .numbered(indent, marker, body):
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Text(marker)
-                    .font(.system(size: 15))
+                    .font(.system(size: Self.proseSize))
                     .monospacedDigit()
-                    .foregroundStyle(color.opacity(0.65))
-                styled(body, size: 16, spacing: proseGap, store: store)
+                    .foregroundStyle(markerColor)
+                styled(body, size: Self.proseSize, spacing: proseGap, store: store)
             }
-            .padding(.leading, 12 + CGFloat(indent) * 18)
+            .padding(.leading, 8 + CGFloat(indent) * 20)
         case let .quote(body):
-            HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 1.5)
-                    .fill(color.opacity(0.3))
-                    .frame(width: 3)
-                styled(body, size: 15, spacing: accent ? 1 : 6, store: store)
+            HStack(alignment: .top, spacing: 12) {
+                Rectangle()
+                    .fill(hairline)
+                    .frame(width: 2)
+                styled(body, size: Self.proseSize, spacing: proseGap, store: store)
                     .opacity(0.85)
             }
         case let .shell(commands):
-            CodeCard(code: commands, lang: "shell")
+            CodeCard(code: commands, lang: "shell", onBubble: accent)
         case let .table(header, aligns, rows):
             tableView(header: header, aligns: aligns, rows: rows, store: store)
         case .rule:
             Rectangle()
-                .fill(color.opacity(0.18))
+                .fill(hairline)
                 .frame(height: 1)
                 .padding(.vertical, 6)
         }
@@ -1846,19 +1934,22 @@ public struct MarkdownBlockView: View {
             // Memoized like paragraphs; spacing -1 is a sentinel no prose
             // key uses (cells are plain inline, no selection paragraph style).
             let attr = ChatRenderCache.styled(
-                text, size: 14, weight: header ? .semibold : .regular,
+                text, size: Self.proseSize, weight: header ? .semibold : .regular,
                 spacing: -1, accent: accent, store: store
-            ) { Self.inline(text, onAccent: accent) }
+            ) { Self.inline(text, onAccent: accent, size: Self.proseSize) }
+            // Header cells are medium (the paradigm's table header); the
+            // cache key above only tells header from body.
             return Text(attr)
-                .font(.system(size: 14, weight: header ? .semibold : .regular))
+                .font(.system(size: Self.proseSize, weight: header ? .medium : .regular))
                 .foregroundStyle(color)
-                .tint(accent ? color : Theme.link)
+                // Links are underlined in the text colour, never tinted.
+                .tint(color)
                 .modifier(GatedSelection())
                 .multilineTextAlignment(align)
                 .lineLimit(nil)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .frame(
                     maxWidth: .infinity,
                     alignment: align == .center ? .center
@@ -1870,10 +1961,10 @@ public struct MarkdownBlockView: View {
                 GridRow {
                     ForEach(0..<columns, id: \.self) { column in
                         cell(column < header.count ? header[column] : "", column, header: true)
-                            .background(color.opacity(accent ? 0.1 : 0.05))
+                            .background(accent ? Theme.onUserBubbleFill : Theme.muted)
                     }
                 }
-                Rectangle().fill(color.opacity(0.18)).frame(height: 1)
+                Rectangle().fill(hairline).frame(height: 1)
                     .gridCellUnsizedAxes(.horizontal)
             }
             ForEach(rows.indices, id: \.self) { row in
@@ -1883,15 +1974,15 @@ public struct MarkdownBlockView: View {
                     }
                 }
                 if row < rows.count - 1 {
-                    Rectangle().fill(color.opacity(0.1)).frame(height: 1)
+                    Rectangle().fill(hairline).frame(height: 1)
                         .gridCellUnsizedAxes(.horizontal)
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .strokeBorder(color.opacity(0.18), lineWidth: 1)
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(hairline, lineWidth: 1)
         )
         .frame(maxWidth: accent ? nil : .infinity, alignment: .leading)
     }
@@ -1911,14 +2002,17 @@ public struct MarkdownBlockView: View {
             body, size: size, weight: weight, spacing: spacing, accent: accent, store: store
         ) {
             Self.selectionStable(
-                Self.inline(body, onAccent: accent), size: size, weight: weight, spacing: spacing
+                Self.inline(body, onAccent: accent, size: size),
+                size: size, weight: weight, spacing: spacing
             )
         }
         return Text(attr)
             .font(.system(size: size, weight: weight))
             .lineSpacing(spacing)
             .foregroundStyle(color)
-            .tint(accent ? color : Theme.link)
+            // Links are underlined in the text colour (`inline`), never
+            // tinted.
+            .tint(color)
             .modifier(GatedSelection())
             // Chat prose NEVER truncates: nil overrides any lineLimit
             // inherited through the environment, and the vertical
@@ -1949,19 +2043,38 @@ public struct MarkdownBlockView: View {
     }
 
     /// Inline markdown, with bare URLs promoted to tappable links and
-    /// `code` spans tinted monospace so they read as code inline.
-    private static func inline(_ text: String, onAccent: Bool) -> AttributedString {
+    /// `code` spans tinted monospace so they read as code inline: mono at
+    /// 0.875em, medium, on `muted`. Links are underlined in the text
+    /// colour (the underline at 40%, the paradigm's resting link; hover
+    /// here is tracked by reference and re-renders nothing, so it has no
+    /// lit state). An inline run can carry a fill but no padding or
+    /// corner radius.
+    private static func inline(_ text: String, onAccent: Bool, size: CGFloat) -> AttributedString {
         let linked = promotingURLs(text)
         guard var attr = try? AttributedString(
             markdown: linked,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)
         ) else { return AttributedString(text) }
-        for run in attr.runs
-        where run.inlinePresentationIntent?.contains(.code) == true {
-            attr[run.range].font = .system(size: 13.5, design: .monospaced)
-            attr[run.range].backgroundColor = onAccent
-                ? Theme.onUserBubbleFill
-                : Theme.attachedWellFill
+        let codeSize = (size * 0.875).rounded()
+        for run in attr.runs {
+            if run.inlinePresentationIntent?.contains(.code) == true {
+                attr[run.range].font = .system(size: codeSize, weight: .medium, design: .monospaced)
+                attr[run.range].backgroundColor = onAccent
+                    ? Theme.onUserBubbleFill
+                    : Theme.muted
+            } else if let intent = run.inlinePresentationIntent,
+                      intent.contains(.stronglyEmphasized) {
+                // Bold in a reply is SEMIBOLD, as in the Claude app
+                // (weight 601): full bold shouts in a paragraph of
+                // regular. `LinkLayout` mirrors this weight.
+                let font = Font.system(size: size, weight: .semibold)
+                attr[run.range].font = intent.contains(.emphasized) ? font.italic() : font
+            }
+            if run.link != nil {
+                attr[run.range].swiftUI.underlineStyle = Text.LineStyle(
+                    pattern: .solid, color: Theme.foreground.opacity(0.4)
+                )
+            }
         }
         return attr
     }
@@ -2219,7 +2332,6 @@ public enum ChatRenderCache {
     }
 }
 
-
 /// A hover bit held by reference: the view that owns it doesn't observe
 /// it, only the small `HoverGate` / `HoverToolbar` children do.
 public final class HoverFlag: ObservableObject {
@@ -2272,37 +2384,45 @@ public struct PinnedTaskRow: View {
         if !items.isEmpty,
            session.running || items.contains(where: { $0.state != .completed }) {
             let done = items.filter { $0.state == .completed }.count
-            VStack(alignment: .leading, spacing: 8) {
+            // The tool-call surface, pinned: a 36pt summary row (padding
+            // 6 / 12) over the checklist (padding 12), `card` fill, 1pt
+            // border, radius lg, no shadow.
+            VStack(alignment: .leading, spacing: 0) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+                    withAnimation(Theme.slow) { expanded.toggle() }
                 } label: {
-                    HStack(spacing: 6) {
-                        LucideIcon("list-checks", size: 13)
+                    HStack(spacing: 8) {
+                        LucideIcon("list-checks", size: 16)
+                            .foregroundStyle(Theme.mutedForeground)
                         Text("Tasks · \(done) of \(items.count) done")
-                            .font(Theme.Fonts.secondaryMedium)
+                            .font(Theme.Fonts.aiMedium)
+                            .foregroundStyle(Theme.foreground)
                         if !expanded, let current = items.first(where: { $0.state == .inProgress }) {
                             Text(current.content)
-                                .font(Theme.Fonts.secondary)
+                                .font(Theme.Fonts.ai)
+                                .foregroundStyle(Theme.mutedForeground)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                         }
                         Spacer(minLength: 0)
-                        LucideIcon(expanded ? "chevron-down" : "chevron-up", size: 12)
+                        LucideIcon(expanded ? "chevron-down" : "chevron-up", size: 14)
+                            .foregroundStyle(Theme.mutedForeground)
                     }
-                    .foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
+                    .frame(minHeight: Theme.Control.md)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 if expanded {
                     TodoListView(items: items)
+                        .padding(.horizontal, 12)
+                        .padding(.bottom, 12)
+                        .padding(.top, 2)
                 }
             }
-            .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                    .fill(Theme.sidebarFill.opacity(0.6))
-            )
+            .cardSurface(radius: Theme.Radius.lg, flat: true)
             .modifier(AboveInputRow(attached: attached))
         }
     }
@@ -2312,7 +2432,6 @@ public struct PinnedTaskRow: View {
         self.attached = attached
     }
 }
-
 
 /// Which messages have SELECTABLE prose (2026-12-21). A selectable
 /// SwiftUI `Text` carries an AppKit selection view, and the system
@@ -2383,5 +2502,4 @@ public struct GatedSelection: ViewModifier {
     public init() {
     }
 }
-
 

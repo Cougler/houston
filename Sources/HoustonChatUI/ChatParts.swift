@@ -29,39 +29,23 @@ public struct LoginFailureNotice: View {
                     message: error
                 )
             }
-            HStack(spacing: Theme.Space.s) {
+            // Sign in is the notice's one main action; without it (the
+            // composer's row owns sign-in) nothing here is primary.
+            HStack(spacing: Theme.Space.xs) {
                 if !composerOwnsSignIn {
-                    Button {
+                    HoustonButton(title: "Sign in again", variant: .primary, size: .sm) {
                         if session.harness == .claude {
                             ClaudeAuthStore.shared.signIn(project: session.projectPath)
                         } else {
                             ChatEngine.signIn(session.harness, session.projectPath)
                         }
-                    } label: {
-                        Text("Sign in again")
-                            .font(Theme.Fonts.secondaryMedium)
-                            .foregroundStyle(Theme.text)
-                            .padding(.horizontal, Theme.Space.s)
-                            .padding(.vertical, 5)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                    .fill(Theme.buttonFill)
-                            )
-                            .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
                     .help("Opens the project's terminal and runs the "
                         + "provider's sign-in; retry once you're in")
                 }
-                Button("Retry") { session.retryLast() }
-                    .buttonStyle(.plain)
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.link)
+                HoustonButton(title: "Retry", variant: .outline, size: .sm) { session.retryLast() }
                     .help("Send the last message again")
-                Button("Dismiss") { session.dismissError() }
-                    .buttonStyle(.plain)
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.link)
+                HoustonButton(title: "Dismiss", variant: .ghost, size: .sm) { session.dismissError() }
             }
         }
     }
@@ -82,24 +66,25 @@ public struct QueuedMessageRow: View {
 
     public var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            HStack(spacing: 6) {
-                LucideIcon("clock", size: 12)
-                    .foregroundStyle(Theme.textSecondary)
+            // An item row on the `muted` fill: padding 8 / 12, radius md.
+            HStack(alignment: .top, spacing: 8) {
+                LucideIcon("clock", size: 16)
+                    .foregroundStyle(Theme.subtleForeground)
                 Text(text)
-                    .font(.system(size: 14))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.foreground)
                     // No clamp — a clipped queued message read as the
                     // input being truncated (it never was on the wire).
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                    .fill(Theme.attachedWellFill)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                    .fill(Theme.muted)
             )
             .opacity(0.65)
             .help("Queued. Sends when the current turn finishes.")
-            HStack(spacing: 2) {
+            HStack(spacing: 4) {
                 QueuedAction(
                     title: "Send Now", keys: showsShortcuts ? "⌘↩" : nil,
                     help: "Stop the current turn and send this now",
@@ -132,25 +117,21 @@ public struct QueuedAction: View {
     @State private var hovered = false
 
     public var body: some View {
+        // An xs ghost button (24pt, radius sm, 12pt medium); the key
+        // hint rides in the label as shortcut text.
         Button(action: action) {
-            HStack(spacing: 5) {
+            HStack(spacing: 4) {
                 Text(title)
-                    .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
+                    .font(Theme.Fonts.secondaryMedium)
+                    .foregroundStyle(hovered ? Theme.foreground : Theme.mutedForeground)
                 if let keys {
                     Text(keys)
-                        .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             }
-            .font(.system(size: 12))
-            .padding(.horizontal, 6)
-            .frame(height: 22)
-            .background(
-                RoundedRectangle(cornerRadius: 6)
-                    .fill(hovered ? Theme.rowHovered : .clear)
-            )
-            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HoustonButtonStyle(variant: .ghost, size: .xs, hovered: hovered))
         .onHover { hovered = $0 }
         .help(help)
     }
@@ -176,34 +157,40 @@ public struct CapsuleChip: View {
     @State private var hovered = false
 
     public var body: some View {
-        HStack(spacing: 5) {
-            LucideIcon("pill", size: 12)
+        // The chip recipe: 24pt pill, 12pt medium, the raised fill with a
+        // 1pt border (one wash past the bubble when it rides on it); the
+        // hover wash layers on top.
+        HStack(spacing: 4) {
+            LucideIcon("pill", size: 14)
             Text(title)
-                .font(Theme.Fonts.bodyMedium)
+                .font(Theme.Fonts.secondaryMedium)
                 .lineLimit(1)
             if let onRemove {
                 Button(action: onRemove) {
-                    LucideIcon("x", size: 10)
-                        .opacity(0.7)
+                    LucideIcon("x", size: 12)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .frame(width: 16, height: Theme.Control.xs)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Remove")
             }
         }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
+        .foregroundStyle(Theme.foreground)
+        .padding(.leading, 10)
+        .padding(.trailing, onRemove == nil ? 10 : 6)
+        .frame(height: Theme.Control.xs)
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(accent
-                    ? (hovered ? Theme.rowHovered : Theme.onUserBubbleFill)
-                    : (hovered ? Theme.rowHovered : Theme.panelFill))
+            Capsule()
+                .fill(accent ? Theme.onUserBubbleFill : Theme.raisedBg)
+                .overlay(Capsule().fill(hovered ? Theme.hoverBg : .clear))
         )
-        .contentShape(RoundedRectangle(cornerRadius: Theme.radiusControl))
+        .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
+        .contentShape(Capsule())
         .onHover { hovered = $0 }
         .onTapGesture { openCapsuleView() }
-        .contextMenu {
-            Button("Open Capsule View") { openCapsuleView() }
+        .dropdownContextMenu {
+            MenuEntry.item("Open Capsule View") { openCapsuleView() }
         }
         .help("Open the capsule view — the sealed chat's full transcript")
     }
@@ -230,27 +217,29 @@ public struct FragmentChip: View {
     public var onRemove: (() -> Void)? = nil
 
     public var body: some View {
-        HStack(spacing: 5) {
-            LucideIcon("text-quote", size: 12)
+        // The chip recipe, as `CapsuleChip`.
+        HStack(spacing: 4) {
+            LucideIcon("text-quote", size: 14)
             Text(title)
-                .font(Theme.Fonts.bodyMedium)
+                .font(Theme.Fonts.secondaryMedium)
                 .lineLimit(1)
             if let onRemove {
                 Button(action: onRemove) {
-                    LucideIcon("x", size: 10)
-                        .opacity(0.7)
+                    LucideIcon("x", size: 12)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .frame(width: 16, height: Theme.Control.xs)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help("Remove")
             }
         }
-        .foregroundStyle(Theme.text)
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusControl)
-                .fill(accent ? Theme.onUserBubbleFill : Theme.panelFill)
-        )
+        .foregroundStyle(Theme.foreground)
+        .padding(.leading, 10)
+        .padding(.trailing, onRemove == nil ? 10 : 6)
+        .frame(height: Theme.Control.xs)
+        .background(Capsule().fill(accent ? Theme.onUserBubbleFill : Theme.raisedBg))
+        .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
         .help("A quoted piece of an earlier chat, attached as context")
     }
 

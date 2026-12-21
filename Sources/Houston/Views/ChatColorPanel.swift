@@ -18,6 +18,7 @@ struct ChatColorPanel: View {
     @State private var hue: Double = 0.6
     /// 0 = white, 0.5 = the pure hue, 1 = its darkest.
     @State private var shade: Double = 0.5
+    @State private var closeHovered = false
 
     /// How far the shade bar's dark end drops the brightness.
     private static let darkDrop = 0.41
@@ -27,24 +28,33 @@ struct ChatColorPanel: View {
     ]
 
     var body: some View {
-        VStack(spacing: 13) {
-            HStack(spacing: 13) {
-                HStack(spacing: 0) {
+        VStack(spacing: 12) {
+            HStack(spacing: 8) {
+                // A track: 36 tall, 3pt padding, radius lg, `muted`.
+                HStack(spacing: 2) {
                     segment("Accent", .bubble)
                     segment("Text", .text)
                 }
-                .padding(4)
-                .background(Capsule().fill(Theme.background))
-                .overlay(Capsule().strokeBorder(Theme.buttonStroke.opacity(0.6), lineWidth: 1))
+                .padding(3)
+                .frame(height: Theme.Control.md)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .fill(Theme.muted)
+                )
 
+                // The corner close: 28 square, radius sm, muted glyph.
                 Button(action: onClose) {
-                    LucideIcon("x", size: 16)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 30, height: 30)
-                        .background(Circle().fill(Theme.text.opacity(0.05)))
-                        .contentShape(Circle())
+                    LucideIcon("x", size: 14)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .frame(width: 28, height: 28)
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                                .fill(closeHovered ? Theme.hoverBg : .clear)
+                        )
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { closeHovered = $0 }
                 .help("Close")
             }
 
@@ -84,52 +94,42 @@ struct ChatColorPanel: View {
             // Back to the defaults, both colors.
             HStack {
                 Spacer(minLength: 0)
-                Button {
+                HoustonButton(
+                    title: "Revert", variant: .ghost, size: .sm,
+                    enabled: !style.isDefault, icon: "undo-2"
+                ) {
                     style.reset()
                     sync()
-                } label: {
-                    HStack(spacing: 4) {
-                        LucideIcon("undo-2", size: 17)
-                        Text("Revert")
-                            .font(.system(size: 12))
-                    }
-                    .foregroundStyle(Theme.textSecondary)
-                    .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .opacity(style.isDefault ? 0.4 : 1)
-                .disabled(style.isDefault)
                 .help("Back to the default colors")
             }
         }
-        .padding(12)
+        // A popover: 16 padding on the floating surface.
+        .padding(16)
         .frame(width: 260)
-        .background(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .fill(Theme.menuFill)
-                .shadow(color: Theme.floatShadowColor, radius: Theme.floatShadowRadius, x: 0, y: Theme.floatShadowY)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-        )
+        .floatingSurface()
         .onAppear(perform: sync)
     }
 
     private func segment(_ title: String, _ value: Target) -> some View {
         let selected = target == value
+        let shape = RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+        // A segment: 14 / 500; selected is the raised surface.
         return Text(title)
-            .font(.system(size: 12))
-            .foregroundStyle(selected ? Theme.text : Theme.textSecondary)
-            .frame(maxWidth: .infinity)
-            .padding(.vertical, 9)
-            .background(Capsule().fill(selected ? Theme.menuFill : .clear))
-            .overlay(
-                Capsule().strokeBorder(
-                    selected ? Theme.buttonStroke.opacity(0.6) : .clear, lineWidth: 1
-                )
-            )
-            .contentShape(Capsule())
+            .font(Theme.Fonts.bodyMedium)
+            .foregroundStyle(selected ? Theme.foreground : Theme.subtleForeground)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background {
+                if selected {
+                    shape.fill(Theme.raisedBg).elevation(.xs)
+                }
+            }
+            .overlay {
+                if selected {
+                    shape.strokeBorder(Theme.raisedBorder, lineWidth: 1)
+                }
+            }
+            .contentShape(Rectangle())
             .onTapGesture {
                 target = value
                 sync()
@@ -188,7 +188,7 @@ private struct ColorTrack: View {
                     .fill(.white)
                     .overlay(Circle().fill(knob).padding(5))
                     .frame(width: Self.knobSize, height: Self.knobSize)
-                    .shadow(color: .black.opacity(0.35), radius: 3, x: 0, y: 2)
+                    .elevation(.sm)
                     .offset(x: 1 + value * travel)
             }
             .contentShape(Capsule())

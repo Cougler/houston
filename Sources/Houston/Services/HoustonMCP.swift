@@ -356,6 +356,7 @@ enum HoustonChatSetup {
         }
         TerminalKit.onSurfaceAttached = { TerminalSessionManager.shared.noteSurfaceAttached($0) }
         TerminalKit.onTeardown = { StatusLineFeed.removeSnapshot(paneID: $0) }
+        TerminalKit.presentContextMenu = { menu, _, _ in MenuPresenter.popUpContextMenu(menu) }
         // Vite (≥6.1) blocks non-localhost Host headers, which breaks the
         // share proxy's `<project>.local` tier ("Blocked request"). This is
         // Vite's official escape hatch: any Vite dev server started from a

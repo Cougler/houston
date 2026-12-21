@@ -35,7 +35,7 @@ struct SkillsPanel: View {
                 SkillDetail(
                     skill: selected,
                     onBack: {
-                        withAnimation(.easeOut(duration: 0.18)) { self.selected = nil }
+                        withAnimation(Theme.quick) { self.selected = nil }
                     },
                     onRun: { onRun(selected) },
                     onInsert: { onInsert(selected) }
@@ -88,33 +88,31 @@ struct SkillsPanel: View {
             skill: skill,
             onRun: { onRun(skill) },
             onOpen: {
-                withAnimation(.easeOut(duration: 0.18)) { selected = skill }
+                withAnimation(Theme.quick) { selected = skill }
             }
         )
     }
 
     private func sectionLabel(_ title: String) -> some View {
         Text(title)
-            .font(Theme.Fonts.label)
-            .kerning(0.5)
-            .foregroundStyle(Theme.heading)
+            .sectionLabelStyle()
             .padding(.leading, 2)
-            .padding(.top, 6)
+            .padding(.top, 8)
     }
 
     private var emptyState: some View {
         VStack(spacing: 8) {
             Text("No skills found")
                 .font(Theme.Fonts.bodyMedium)
-                .foregroundStyle(Theme.text)
+                .foregroundStyle(Theme.foreground)
             Text("Skills live in ~/.claude/skills — one folder per skill with a SKILL.md inside.")
-                .font(Theme.Fonts.secondary)
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.mutedForeground)
                 .multilineTextAlignment(.center)
-            Button("Open Skills Folder") {
+            HoustonButton(title: "Open Skills Folder", variant: .outline, size: .sm) {
                 Actions.openFolder(path: "~/.claude/skills".expandingTildePath)
             }
-            .font(Theme.Fonts.secondary)
+            .padding(.top, 8)
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -133,14 +131,14 @@ private struct SkillRow: View {
         HStack(spacing: 8) {
             Button(action: onRun) {
                 SVGIcon(name: "rocket", size: 12)
-                    .foregroundStyle(playHovered ? Theme.text : Theme.textSecondary)
-                    .frame(width: 22, height: 22)
+                    .foregroundStyle(playHovered ? Theme.foreground : Theme.mutedForeground)
+                    .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                     .background(
-                        // Resting on the row-hover tint, dropping to the
+                        // Resting on the chip wash, stepping to the
                         // control tint under the pointer — rowSelected was
                         // indistinguishable on an already-tinted row.
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .fill(playHovered ? Theme.controlHovered : Theme.rowHovered)
+                        RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                            .fill(playHovered ? Theme.controlHovered : Theme.controlChip)
                     )
                     .contentShape(Rectangle())
             }
@@ -152,20 +150,20 @@ private struct SkillRow: View {
                 HStack(spacing: 6) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("/" + skill.name)
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(Theme.text)
+                            .font(Theme.Fonts.bodyMedium)
+                            .foregroundStyle(Theme.foreground)
                             .lineLimit(1)
                         if !skill.description.isEmpty {
                             Text(skill.description)
                                 .font(Theme.Fonts.secondary)
-                                .foregroundStyle(Theme.textSecondary)
+                                .foregroundStyle(Theme.mutedForeground)
                                 .lineLimit(1)
                         }
                     }
                     Spacer(minLength: 0)
                     if hovered {
-                        LucideIcon("chevron-right", size: 11)
-                            .foregroundStyle(Theme.heading)
+                        LucideIcon("chevron-right", size: 14)
+                            .foregroundStyle(Theme.mutedForeground)
                     }
                 }
                 .contentShape(Rectangle())
@@ -173,13 +171,15 @@ private struct SkillRow: View {
             .buttonStyle(.plain)
         }
         .padding(.leading, 8)
-        .padding(.trailing, 10)
+        .padding(.trailing, 12)
         .padding(.vertical, 8)
+        // The muted item row: a quiet wash at radius md, the hover wash
+        // layered on top.
         .background(
-            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                .fill(Theme.buttonFill)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(Theme.attachedWellFill)
                 .overlay(
-                    RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                         .fill(hovered ? Theme.rowHovered : .clear)
                 )
         )
@@ -197,67 +197,69 @@ private struct SkillDetail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            // A ghost xs button; its 6pt gutter lands the glyph on the
+            // page's 16pt margin.
             Button(action: onBack) {
                 HStack(spacing: 4) {
-                    LucideIcon("chevron-left", size: 11)
+                    LucideIcon("chevron-left", size: 12)
                     Text("Skills")
                         .font(Theme.Fonts.secondaryMedium)
                 }
-                .foregroundStyle(backHovered ? Theme.text : Theme.textSecondary)
-                .contentShape(Rectangle())
             }
-            .buttonStyle(.plain)
+            .buttonStyle(HoustonButtonStyle(
+                variant: .ghost, size: .xs, hovered: backHovered, hasIcon: true
+            ))
             .onHover { backHovered = $0 }
-            .padding(.horizontal, 16)
-            .padding(.top, 14)
+            .padding(.horizontal, 10)
+            .padding(.top, 12)
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(spacing: 8) {
                     Text("/" + skill.name)
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.title)
+                        .foregroundStyle(Theme.foreground)
                     if HoustonSkills.isHouston(skill.name) {
+                        // The badge shape (pill, padding 2 / 8) around the
+                        // label type: the 12pt badge text would not fit
+                        // beside the title in the sheet.
                         Text("COMES WITH HOUSTON")
                             .font(Theme.Fonts.label)
-                            .kerning(0.5)
-                            .foregroundStyle(Theme.heading)
-                            .padding(.horizontal, 5)
+                            .kerning(Theme.Fonts.labelKerning)
+                            .foregroundStyle(Theme.subtleForeground)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8)
                             .padding(.vertical, 2)
-                            .background(
-                                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                                    .fill(Theme.buttonFill)
-                            )
+                            .background(Capsule().fill(Theme.controlChip))
                     }
                 }
 
                 if !skill.description.isEmpty {
                     Text(skill.description)
                         .font(Theme.Fonts.body)
-                        .foregroundStyle(Theme.text)
+                        .foregroundStyle(Theme.foreground)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 if let details = HoustonSkills.details(for: skill.name) {
                     Text(details)
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.mutedForeground)
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
                 HStack(spacing: 8) {
-                    DetailActionButton(title: "Run Skill", icon: "rocket", action: onRun)
-                        .help("Types /\(skill.name) into the session and runs it")
+                    DetailActionButton(
+                        title: "Run Skill", icon: "rocket", variant: .primary, action: onRun
+                    )
+                    .help("Types /\(skill.name) into the session and runs it")
                     DetailActionButton(title: "Type Command", icon: "text-cursor", action: onInsert)
                         .help("Types /\(skill.name) and leaves the prompt open for arguments")
                 }
                 .padding(.top, 4)
 
-                Button("Reveal in Finder") {
+                LinkButton(title: "Reveal in Finder", size: 12, tint: Theme.mutedForeground) {
                     Actions.openFolder(path: skill.path)
                 }
-                .buttonStyle(.plain)
-                .font(Theme.Fonts.secondary)
-                .foregroundStyle(Theme.textSecondary)
                 .padding(.top, 2)
             }
             .padding(.horizontal, 16)
@@ -267,41 +269,18 @@ private struct SkillDetail: View {
     }
 }
 
-/// A detail-page action: same chrome family as the header buttons, panel
-/// sized.
+/// A detail-page action: THE button at the xs size (the sheet is too
+/// narrow for two sm buttons side by side). The page's one main action
+/// is `.primary`, the other the outline.
 private struct DetailActionButton: View {
     let title: String
     let icon: String
+    var variant: HoustonButton.Variant = .outline
     let action: () -> Void
-    @State private var hovered = false
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                if icon == "rocket" {
-                    SVGIcon(name: "rocket", size: 11)
-                        .foregroundStyle(Theme.text.opacity(0.75))
-                } else {
-                    LucideIcon(icon, size: 11)
-                        .foregroundStyle(Theme.text.opacity(0.75))
-                }
-                Text(title)
-                    .font(Theme.Fonts.secondaryMedium)
-                    .foregroundStyle(Theme.text)
-            }
-            .padding(.horizontal, 10)
-            .frame(height: 26)
-            .background(
-                RoundedRectangle(cornerRadius: Theme.radiusControl)
-                    .fill(Theme.buttonFill)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Theme.radiusControl)
-                            .fill(hovered ? Theme.rowHovered : .clear)
-                    )
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { hovered = $0 }
+        // `LucideIcon` falls back to the bundled art, so "rocket" still
+        // resolves to Houston's own glyph.
+        HoustonButton(title: title, variant: variant, size: .xs, icon: icon, action: action)
     }
 }

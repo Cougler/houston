@@ -82,17 +82,17 @@ struct OnboardingView: View {
         VStack(spacing: 0) {
             VStack(spacing: 12) {
                 Text("Welcome to Houston")
-                    .font(.system(size: 32, weight: .semibold))
-                    .tracking(-0.6)
+                    .font(.system(size: 24, weight: .semibold))
+                    .tracking(-0.48)
                     .foregroundStyle(Theme.skyText)
                 Text("Mission control for your coding agents.")
-                    .font(.system(size: 15))
+                    .font(.system(size: 16))
                     .foregroundStyle(Theme.skyTextSecondary)
             }
             .rise(appeared, delay: 0.35)
 
-            VStack(spacing: 14) {
-                OnbButton("Get Started", primary: true, wide: true) { go(to: 0) }
+            VStack(spacing: 8) {
+                OnbButton("Get Started", primary: true) { go(to: 0) }
                 OnbQuiet("Skip setup", action: onDismiss)
             }
             .padding(.top, 32)
@@ -178,20 +178,20 @@ struct OnboardingView: View {
 
     private func stepText(stacked: Bool) -> some View {
         let step = steps[max(0, min(page, steps.count - 1))]
-        return VStack(alignment: .leading, spacing: stacked ? 8 : 14) {
+        return VStack(alignment: .leading, spacing: stacked ? 8 : 12) {
             Text("STEP \(page + 1) OF \(steps.count)")
-                .font(.system(size: stacked ? 10.5 : 11.5, weight: .semibold))
-                .kerning(1)
-                .foregroundStyle(Theme.link)
+                .font(Theme.Fonts.label)
+                .kerning(Theme.Fonts.labelKerning)
+                .foregroundStyle(Theme.skyTextSecondary)
             Text(step.title)
-                .font(.system(size: stacked ? 26 : 38, weight: .semibold))
-                .tracking(stacked ? -0.6 : -1)
+                .font(.system(size: stacked ? 20 : 24, weight: .semibold))
+                .tracking(stacked ? -0.4 : -0.48)
                 .foregroundStyle(Theme.skyText)
                 .fixedSize(horizontal: false, vertical: true)
             Text(step.copy)
-                .font(.system(size: stacked ? 13.5 : 15.5))
+                .font(.system(size: stacked ? 14 : 16))
                 .foregroundStyle(Theme.skyTextSecondary)
-                .lineSpacing(stacked ? 3 : 5)
+                .lineSpacing(stacked ? 4 : 6)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: stacked ? 620 : .infinity, alignment: .leading)
                 .padding(.top, stacked ? 0 : 4)
@@ -206,15 +206,16 @@ struct OnboardingView: View {
         let (layout, scale) = Self.stageLayout(size)
         return OnboardingStage(step: step, onDismiss: onDismiss)
             .frame(width: layout.width, height: layout.height)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 16)
-                    .strokeBorder(Theme.borderSidebar, lineWidth: 1)
+                RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                    .strokeBorder(Theme.border, lineWidth: 1)
             )
+            // A panel floating over the sky: the modal layer's shadow.
             .background(
-                RoundedRectangle(cornerRadius: 16)
-                    .fill(Theme.panelFill)
-                    .shadow(color: Color.black.opacity(0.4), radius: 48, x: 0, y: 24)
+                RoundedRectangle(cornerRadius: Theme.Radius.xl, style: .continuous)
+                    .fill(Theme.card)
+                    .elevation(.xl)
             )
             .scaleEffect(scale, anchor: .topLeading)
             .frame(width: layout.width * scale, height: layout.height * scale,
@@ -237,18 +238,18 @@ struct OnboardingView: View {
         }
     }
 
-    /// Active step: a wide pill in the accent; the rest quiet.
+    /// Active step: a wide pill in solid `primary`; the rest quiet.
     private var dots: some View {
         HStack(spacing: 6) {
             ForEach(steps.indices, id: \.self) { index in
                 Capsule()
-                    .fill(index == page ? Theme.link : Theme.skyTextSecondary.opacity(0.35))
+                    .fill(index == page ? Theme.primary : Theme.track)
                     .frame(width: index == page ? 18 : 6, height: 6)
                     .contentShape(Rectangle())
                     .onTapGesture { go(to: index) }
             }
         }
-        .animation(.easeOut(duration: 0.25), value: page)
+        .animation(Theme.slow, value: page)
         .padding(.leading, 6)
     }
 
@@ -265,46 +266,34 @@ struct OnboardingView: View {
     }
 }
 
-// MARK: - shadcn-style buttons
+// MARK: - Buttons
 
-/// The default button: rounded-md, medium weight. Primary is the accent
-/// fill with white text; secondary is the control fill with a hairline.
+/// Onboarding's button: THE button recipe. Primary is the one main action
+/// of a screen; the rest are the outline (raised) look. The footer and
+/// the welcome screen use the large size, a row's own action the small.
 private struct OnbButton: View {
     let title: String
     var primary = false
-    var wide = false
+    var size: HoustonButton.Size = .lg
     let action: () -> Void
 
-    init(_ title: String, primary: Bool = false, wide: Bool = false,
+    init(_ title: String, primary: Bool = false, size: HoustonButton.Size = .lg,
          action: @escaping () -> Void) {
         self.title = title
         self.primary = primary
-        self.wide = wide
+        self.size = size
         self.action = action
     }
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(primary ? Theme.primaryText : Theme.text)
-                .padding(.horizontal, wide ? 28 : 16)
-                .frame(height: wide ? 40 : 34)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(primary ? Theme.primaryFill : Theme.buttonFill)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .strokeBorder(primary ? .clear : Theme.buttonStroke, lineWidth: 1)
-                )
-                .contentShape(RoundedRectangle(cornerRadius: 8))
-        }
-        .buttonStyle(.plain)
+        HoustonButton(
+            title: title, variant: primary ? .primary : .outline,
+            size: size, action: action
+        )
     }
 }
 
-/// The ghost button: text only, secondary ink, no chrome.
+/// The ghost button: no chrome until the pointer is over it.
 private struct OnbQuiet: View {
     let title: String
     let action: () -> Void
@@ -315,15 +304,7 @@ private struct OnbQuiet: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 12)
-                .frame(height: 34)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        HoustonButton(title: title, variant: .ghost, size: .lg, action: action)
     }
 }
 
@@ -406,7 +387,8 @@ private struct ConnectAIStep: View {
     @State private var claudeSignedIn = ConnectAIStep.claudeAccountPresent()
 
     var body: some View {
-        VStack(spacing: 8) {
+        // A settings group: one edged card, rows divided by 1pt.
+        VStack(spacing: 0) {
             ConnectProviderRow(
                 name: "Claude", plan: "Claude Pro or Max, or an Anthropic API account",
                 installed: installed["claude"], signedIn: claudeSignedIn,
@@ -422,6 +404,7 @@ private struct ConnectAIStep: View {
                 onLeaveForSignIn()
                 providerAuth.signInClaude()
             }
+            rowDivider
             ConnectProviderRow(
                 name: "OpenAI", plan: "ChatGPT Plus or Pro, through Codex",
                 installed: installed["codex"], signedIn: providerAuth.codexSignedIn,
@@ -431,6 +414,7 @@ private struct ConnectAIStep: View {
                 onLeaveForSignIn()
                 providerAuth.signInOpenAI()
             }
+            rowDivider
             ConnectProviderRow(
                 name: "Google Gemini", plan: "Your Google account, through the Gemini CLI",
                 installed: installed["gemini"],
@@ -440,6 +424,7 @@ private struct ConnectAIStep: View {
             ) {
                 providerAuth.signInGemini()
             }
+            rowDivider
             ConnectProviderRow(
                 name: "Grok", plan: "Your xAI account, through Grok Build",
                 installed: installed["grok"],
@@ -450,8 +435,9 @@ private struct ConnectAIStep: View {
                 onLeaveForSignIn()
                 PromptDelivery.login(.grok, project: NSHomeDirectory())
             }
+            rowDivider
             ConnectProviderRow(
-                name: "MLX Core", plan: "Run open models locally on Apple silicon — no account",
+                name: "MLX Core", plan: "Run open models locally on Apple silicon, no account",
                 installed: mlxInstalled,
                 signedIn: mlxInstalled == true,
                 signedInLabel: "Installed",
@@ -459,8 +445,9 @@ private struct ConnectAIStep: View {
                 installHint: "Download MLX Core"
             ) {}
         }
-        .padding(.horizontal, 28)
-        .padding(.vertical, 22)
+        .cardSurface(radius: Theme.Radius.lg, flat: true)
+        .padding(.horizontal, 24)
+        .padding(.vertical, 24)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .task {
             // Nothing else scans for MLX Core until a chat's model menu
@@ -482,6 +469,10 @@ private struct ConnectAIStep: View {
         )) { _ in
             claudeSignedIn = Self.claudeAccountPresent()
         }
+    }
+
+    private var rowDivider: some View {
+        Rectangle().fill(Theme.border).frame(height: 1)
     }
 
     /// nil while MLX Core is still being detected.
@@ -520,45 +511,42 @@ private struct ConnectProviderRow: View {
     let signIn: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
+        // A settings row: title + description, the control at the end.
+        HStack(spacing: 16) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(name)
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
                 Text(plan)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
             }
             Spacer(minLength: 12)
             if signedIn {
-                HStack(spacing: 5) {
-                    LucideIcon("circle-check", size: 14)
+                // The icon carries the tone; the words stay in the text
+                // colour.
+                HStack(spacing: 6) {
+                    LucideIcon("circle-check", size: 16)
+                        .foregroundStyle(Theme.success)
                     Text(signedInLabel)
+                        .font(Theme.Fonts.bodyMedium)
+                        .foregroundStyle(Theme.foreground)
                 }
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Theme.textPositive)
             } else if installed == nil {
                 Text("Checking…")
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
             } else if installed == false {
-                OnbButton(installHint) {
+                OnbButton(installHint, size: .sm) {
                     if let install { install() } else { Actions.openExternal(installURL) }
                 }
             } else {
-                OnbButton("Sign in", action: signIn)
+                OnbButton("Sign in", size: .sm, action: signIn)
             }
         }
-        .padding(.horizontal, 14)
-        .frame(height: 56)
-        .background(
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Theme.menuFill)
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 10)
-                .strokeBorder(Theme.borderSidebar, lineWidth: 1)
-        )
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
+        .frame(minHeight: 56)
     }
 }
 
@@ -706,57 +694,91 @@ private func runDemo(
 
 // MARK: - Mini chrome
 
-/// The vignettes' shared pieces — the app's own grammar, near full size.
+/// The vignettes' shared pieces — the app's own grammar, near full size,
+/// on the same tokens as the real thing.
+@MainActor
 private enum Mini {
-    static let page = Color(light: 0xF4F4F5, dark: 0x0B0B0D)
-    static let bar = Color(light: 0xFFFFFF, dark: 0x212125)
-    static let bubble = Theme.chatUserFill
+    /// The page behind a workspace.
+    static let page = Theme.background
+    /// Side chrome: the sidebar, the top bar pill, module cards, a sheet.
+    static let bar = Theme.sidebarFill
     /// Text selection wash (the system's, near enough) for the demo.
     static let selection = Color(light: 0xB4D5FE, dark: 0x3B5A8A)
 
+    /// A 24pt icon control on a row or card (`ControlIconButton`'s look).
     static func control(_ icon: String) -> some View {
-        LucideIcon(icon, size: 13)
-            .foregroundStyle(Theme.textSecondary)
-            .frame(width: 24, height: 24)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Theme.buttonFill))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+        LucideIcon(icon, size: 12)
+            .foregroundStyle(Theme.mutedForeground)
+            .frame(width: Theme.Control.xs, height: Theme.Control.xs)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                    .fill(Theme.controlChip)
+            )
             .contentShape(Rectangle())
     }
 
     static func caps(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 11, weight: .semibold))
-            .kerning(0.8)
-            .foregroundStyle(Theme.heading)
+        Text(text).sectionLabelStyle()
     }
 
-    /// A context menu as Houston draws it: card, hairline, rows.
-    static func menu<Content: View>(@ViewBuilder _ rows: () -> Content) -> some View {
-        VStack(alignment: .leading, spacing: 1) { rows() }
-            .padding(5)
+    /// The user's chat bubble: `muted`, radius xl with the bottom-trailing
+    /// corner tucked in as a tail.
+    static func bubble(_ text: String) -> some View {
+        Text(text)
+            .font(Theme.Fonts.body)
+            .foregroundStyle(Theme.foreground)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
             .background(
-                RoundedRectangle(cornerRadius: 9)
-                    .fill(Theme.menuFill)
-                    .shadow(color: Color.black.opacity(0.25), radius: 14, x: 0, y: 6)
+                UnevenRoundedRectangle(
+                    topLeadingRadius: Theme.Radius.xl,
+                    bottomLeadingRadius: Theme.Radius.xl,
+                    bottomTrailingRadius: Theme.Radius.sm,
+                    topTrailingRadius: Theme.Radius.xl,
+                    style: .continuous
+                )
+                .fill(Theme.chatUserBubble)
             )
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    /// The composer's send button.
+    static func send(active: Bool = true) -> some View {
+        Circle()
+            .fill(active ? Theme.ctaFill : Theme.secondary)
+            .frame(width: Theme.Control.xs, height: Theme.Control.xs)
+            .overlay(
+                LucideIcon("arrow-up", size: 12)
+                    .foregroundStyle(active ? Theme.ctaText : Theme.mutedForeground)
+            )
+    }
+
+    /// A context menu as Houston draws it: the floating surface, 4pt of
+    /// padding, rows.
+    static func menu<Content: View>(@ViewBuilder _ rows: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 0) { rows() }
+            .padding(4)
+            .floatingSurface()
     }
 
     static func menuRow(_ title: String, hint: Bool = false, action: @escaping () -> Void) -> some View {
         Text(title)
-            .font(.system(size: 12.5))
-            .foregroundStyle(Theme.text)
+            .font(Theme.Fonts.body)
+            .foregroundStyle(Theme.foreground)
             .lineLimit(1)
-            .padding(.horizontal, 10)
-            .frame(height: 26)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 5).fill(hint ? Theme.rowHovered : .clear))
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.item, style: .continuous)
+                    .fill(hint ? Theme.accent : .clear)
+            )
             .contentShape(Rectangle())
             .onTapGesture(perform: action)
     }
 
     static func menuDivider() -> some View {
-        Rectangle().fill(Theme.borderSidebar).frame(height: 1).padding(.vertical, 3)
+        Rectangle().fill(Theme.border).frame(height: 1).padding(.vertical, 4)
     }
 }
 
@@ -824,27 +846,27 @@ private struct ProjectsVignette: View {
     // MARK: Sidebar
 
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Mini.caps("PROJECTS").padding(.leading, 10).padding(.bottom, 6)
+        VStack(alignment: .leading, spacing: 2) {
+            Mini.caps("PROJECTS").padding(.leading, 14).padding(.bottom, 4)
             ForEach(projects, id: \.self) { row($0) }
             HStack(spacing: 8) {
-                LucideIcon("folder-plus", size: 14).foregroundStyle(Theme.textSecondary)
-                Text("Add a project").font(.system(size: 13)).foregroundStyle(Theme.textSecondary)
+                LucideIcon("folder-plus", size: 16).foregroundStyle(Theme.mutedForeground)
+                Text("Add a project").font(Theme.Fonts.body).foregroundStyle(Theme.mutedForeground)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10)
-            .frame(height: 30)
+            .padding(.horizontal, 8)
+            .frame(height: Theme.Control.sm)
             .padding(.horizontal, 6)
             .contentShape(Rectangle())
             .demoTarget("add")
             .onTapGesture { if phase == 0 { advance() } }
             Spacer(minLength: 0)
         }
-        .padding(.top, 18)
+        .padding(.top, 16)
         .frame(width: 184)
         .frame(maxHeight: .infinity)
         .background(Mini.bar)
-        .overlay(alignment: .trailing) { Rectangle().fill(Theme.borderSidebar).frame(width: 1) }
+        .overlay(alignment: .trailing) { Rectangle().fill(Theme.border).frame(width: 1) }
     }
 
     /// A project row as the sidebar draws it: package glyph, name, and on
@@ -852,30 +874,34 @@ private struct ProjectsVignette: View {
     private func row(_ name: String) -> some View {
         let hovered = name == "showcase" && phase == 2
         let waiting = name == "showcase" && phase == 6
-        return HStack(spacing: 9) {
-            LucideIcon("package", size: 14).foregroundStyle(Theme.textSecondary)
-            Text(name).font(.system(size: 13.5)).foregroundStyle(Theme.text.opacity(0.85))
+        return HStack(spacing: 8) {
+            LucideIcon("package", size: 16)
+                .foregroundStyle(name == shown ? Theme.foreground : Theme.mutedForeground)
+            // The current row: the selection wash and medium weight.
+            Text(name)
+                .font(name == shown ? Theme.Fonts.bodyMedium : Theme.Fonts.body)
+                .foregroundStyle(Theme.foreground)
             Spacer(minLength: 0)
             if hovered {
-                HStack(spacing: 1) {
-                    LucideIcon("plus", size: 14)
-                        .foregroundStyle(Theme.text)
-                        .frame(width: 20, height: 20)
+                HStack(spacing: 0) {
+                    LucideIcon("plus", size: 12)
+                        .foregroundStyle(Theme.foreground)
+                        .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                         .demoTarget("new-chat")
                         .onTapGesture { advance() }
-                    LucideIcon("square-terminal", size: 14)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 20, height: 20)
+                    LucideIcon("square-terminal", size: 12)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                 }
                 .transition(.opacity)
             } else if name == "showcase", working {
-                Circle().fill(Theme.dotActive).frame(width: 6, height: 6)
+                Circle().fill(Theme.success).frame(width: 6, height: 6)
             }
         }
         .padding(.horizontal, 8)
-        .frame(height: 30)
+        .frame(height: Theme.Control.sm)
         .background(
-            RoundedRectangle(cornerRadius: 7)
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                 .fill(name == shown ? Theme.rowSelected
                     : hovered ? Theme.rowHovered
                     : waiting ? Theme.buttonActiveFill : .clear)
@@ -902,35 +928,39 @@ private struct ProjectsVignette: View {
                 sidePanel
             }
         }
-        .padding(.top, 14)
-        .padding(.horizontal, 14)
-        .padding(.bottom, 14)
+        .padding(.top, 12)
+        .padding(.horizontal, 12)
+        .padding(.bottom, 12)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     /// The pill over every workspace: project ▾, the branch chip, Docs.
     private var topBar: some View {
         HStack(spacing: 12) {
-            HStack(spacing: 5) {
-                Text(shown.capitalized).font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.text)
-                LucideIcon("chevron-down", size: 11).foregroundStyle(Theme.textSecondary)
+            HStack(spacing: 4) {
+                Text(shown.capitalized).font(Theme.Fonts.bodyMedium).foregroundStyle(Theme.foreground)
+                LucideIcon("chevron-down", size: 12).foregroundStyle(Theme.mutedForeground)
             }
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 LucideIcon("git-branch", size: 12)
-                Circle().fill(Theme.dotActive).frame(width: 5, height: 5)
-                Text("main").font(.system(size: 12))
+                    .foregroundStyle(Theme.mutedForeground)
+                Circle().fill(Theme.success).frame(width: 6, height: 6)
+                Text("main").font(Theme.Fonts.secondary)
+                    .foregroundStyle(Theme.mutedForeground)
             }
-            .foregroundStyle(Theme.textSecondary)
-            HStack(spacing: 5) {
+            HStack(spacing: 6) {
                 LucideIcon("file-text", size: 12)
-                Text("Docs").font(.system(size: 12))
+                Text("Docs").font(Theme.Fonts.secondary)
             }
-            .foregroundStyle(Theme.textSecondary)
+            .foregroundStyle(Theme.mutedForeground)
         }
-        .padding(.horizontal, 14)
-        .frame(height: 32)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Mini.bar))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+        .padding(.horizontal, 12)
+        .frame(height: Theme.Control.sm)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(Mini.bar))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
         .animation(nil, value: shown)
     }
 
@@ -940,26 +970,27 @@ private struct ProjectsVignette: View {
     private var chat: some View {
         VStack(alignment: .leading, spacing: 10) {
             if shown == "hierarch" {
-                bubble("Tighten the empty state copy")
+                Mini.bubble("Tighten the empty state copy")
                 Text("Done. The headline is shorter and the button says what it does.")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.text).lineSpacing(3)
+                    .font(Theme.Fonts.body).foregroundStyle(Theme.foreground).lineSpacing(4)
             } else {
-                bubble("Add a pricing page with monthly and yearly plans")
+                Mini.bubble("Add a pricing page with monthly and yearly plans")
                 switch phase {
                 case 7: approval
                 case 8:
                     HStack(spacing: 6) {
                         LucideIcon("square-terminal", size: 12)
-                        Text("Ran npm install @stripe/stripe-js").font(.system(size: 11.5, design: .monospaced))
+                        Text("Ran npm install @stripe/stripe-js").font(Theme.Fonts.monoSmall)
                     }
-                    .foregroundStyle(Theme.textSecondary)
+                    .foregroundStyle(Theme.mutedForeground)
                     Text("Installed. Building the pricing page now.")
-                        .font(.system(size: 12.5)).foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.body).foregroundStyle(Theme.foreground)
                 default:
-                    HStack(spacing: 7) {
-                        ProgressView().controlSize(.mini)
-                        Text("Working…").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    HStack(spacing: 8) {
+                        Spinner(size: 12)
+                        Text("Working…").font(Theme.Fonts.ai)
                     }
+                    .foregroundStyle(Theme.mutedForeground)
                 }
             }
             Spacer(minLength: 0)
@@ -968,63 +999,55 @@ private struct ProjectsVignette: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
-    /// The approval prompt as the chat now draws it: the composer's wash,
-    /// no border — Allow, Auto, Deny.
+    /// The approval prompt as the chat draws it: a tool call that needs
+    /// an answer (edged card, the leading accent bar) with Allow, Auto,
+    /// Deny.
     private var approval: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
             Text("Claude wants to run a command")
-                .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.text)
+                .font(Theme.Fonts.bodyMedium).foregroundStyle(Theme.foreground)
             Text("npm install @stripe/stripe-js")
-                .font(.system(size: 11.5, design: .monospaced)).foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.monoSmall).foregroundStyle(Theme.mutedForeground)
             HStack(spacing: 6) {
-                Text("Allow").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white)
-                    .padding(.horizontal, 11).frame(height: 24)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.ctaFill))
-                HStack(spacing: 4) {
-                    LucideIcon("zap", size: 11)
-                    Text("Auto").font(.system(size: 11, weight: .medium))
+                // Allow and Deny are part of the picture; only Auto is
+                // the demo's click.
+                HoustonButton(title: "Allow", variant: .primary, size: .xs) {}
+                    .allowsHitTesting(false)
+                HoustonButton(title: "Auto", variant: .secondary, size: .xs, icon: "zap") {
+                    advance()
                 }
-                .foregroundStyle(Theme.text)
-                .padding(.horizontal, 10).frame(height: 24)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Theme.rowHovered))
                 .demoTarget("auto")
-                .onTapGesture { advance() }
-                Text("Deny").font(.system(size: 11, weight: .medium)).foregroundStyle(Theme.textSecondary)
-                    .padding(.horizontal, 8)
+                HoustonButton(title: "Deny", variant: .ghost, size: .xs) {}
+                    .allowsHitTesting(false)
             }
-            .padding(.top, 2)
+            .padding(.top, 6)
         }
-        .padding(11)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Theme.sidebarFill.opacity(0.6)))
+        .cardSurface(radius: Theme.Radius.lg, flat: true)
+        .accentBar(Theme.brand, radius: Theme.Radius.lg)
         .transition(.opacity)
     }
 
-    /// The composer's resting bar — its mode chip flips to Full access
-    /// once the approval's Auto is taken.
+    /// The composer's resting bar (the field box) — its mode chip flips to
+    /// Full access once the approval's Auto is taken.
     private var composer: some View {
         HStack(spacing: 8) {
-            Text("What's next?").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+            Text("What's next?").font(Theme.Fonts.body).foregroundStyle(Theme.mutedForeground)
+                .lineLimit(1)
             Spacer(minLength: 0)
             HStack(spacing: 4) {
-                if phase == 8 { LucideIcon("zap", size: 10) }
-                Text(phase == 8 ? "Full access (Auto)" : "Ask first").font(.system(size: 10.5, weight: .medium))
+                if phase == 8 { LucideIcon("zap", size: 12) }
+                Text(phase == 8 ? "Full access (Auto)" : "Ask first").font(Theme.Fonts.secondaryMedium)
+                    .lineLimit(1)
             }
-            .foregroundStyle(phase == 8 ? Theme.link : Theme.textSecondary)
-            Circle().fill(Theme.ctaFill).frame(width: 22, height: 22)
-                .overlay(LucideIcon("arrow-up", size: 11).foregroundStyle(.white))
+            .foregroundStyle(phase == 8 ? Theme.brand : Theme.mutedForeground)
+            Mini.send()
         }
-        .padding(.leading, 12).padding(.trailing, 6)
-        .frame(height: 36)
-        .background(RoundedRectangle(cornerRadius: 11).fill(Theme.sidebarFill.opacity(0.6)))
-    }
-
-    private func bubble(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 12.5)).foregroundStyle(.white)
-            .padding(.horizontal, 11).padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Mini.bubble))
-            .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.leading, 12).padding(.trailing, 8)
+        .frame(height: Theme.Control.lg)
+        .fieldSurface(radius: Theme.Radius.xl, fill: Theme.inputFill)
     }
 
     // MARK: Side panel
@@ -1039,15 +1062,15 @@ private struct ProjectsVignette: View {
                 } else if phase >= 4 {
                     panelRow("zsh", dot: Theme.dotShell).transition(.opacity.combined(with: .offset(y: -4)))
                 } else {
-                    Text("No terminals open").font(.system(size: 11.5)).foregroundStyle(Theme.textSecondary)
-                        .padding(.horizontal, 6).frame(height: 24)
+                    Text("No terminals open").font(Theme.Fonts.secondary).foregroundStyle(Theme.mutedForeground)
+                        .padding(.horizontal, 6).frame(height: 28)
                 }
             }
             panelCard("CHATS", addTarget: nil) {
                 if shown == "hierarch" {
                     panelRow("Empty state copy", dot: Theme.dotIdle)
                 } else {
-                    panelRow("Pricing page", dot: working || phase == 7 ? Theme.dotActive : Theme.dotIdle)
+                    panelRow("Pricing page", dot: working || phase == 7 ? Theme.success : Theme.dotIdle)
                 }
             }
         }
@@ -1061,109 +1084,99 @@ private struct ProjectsVignette: View {
             HStack(spacing: 4) {
                 Mini.caps(title)
                 Spacer(minLength: 0)
-                LucideIcon("plus", size: 12)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 22, height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.controlChip))
+                Mini.control("plus")
                     .modifier(OptionalDemoTarget(id: addTarget))
                     .onTapGesture { if addTarget != nil, phase == 3 { advance() } }
-                LucideIcon("dock-top", size: 12)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 22, height: 22)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Theme.controlChip))
+                Mini.control("dock-top")
             }
             content()
         }
-        .padding(9)
-        .background(RoundedRectangle(cornerRadius: 11).fill(Mini.bar))
-        .overlay(RoundedRectangle(cornerRadius: 11).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(Mini.bar))
+        .overlay(
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
+        )
     }
 
     private func panelRow(_ title: String, dot: Color) -> some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 8) {
             Circle().fill(dot).frame(width: 6, height: 6)
-            Text(title).font(.system(size: 12)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(title).font(Theme.Fonts.body).foregroundStyle(Theme.foreground).lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 6)
-        .frame(height: 26)
+        .frame(height: 28)
     }
 
     // MARK: Overlays
 
-    /// The system folder picker, drawn small: a few folders, one chosen.
+    /// The system folder picker, drawn small as a dialog: a few folders,
+    /// one chosen.
     private var picker: some View {
         ZStack {
-            Color.black.opacity(0.18)
-            VStack(alignment: .leading, spacing: 0) {
+            Theme.overlay
+            VStack(alignment: .leading, spacing: 16) {
                 Text("Add a project")
-                    .font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.text)
-                    .padding(.bottom, 10)
+                    .font(Theme.Fonts.title).foregroundStyle(Theme.foreground)
                 VStack(spacing: 2) {
                     ForEach(["hierarch", "portfolio", "showcase", "spicy-resume"], id: \.self) { name in
                         HStack(spacing: 8) {
-                            LucideIcon("folder", size: 14)
-                                .foregroundStyle(name == "showcase" ? Color.white : Theme.link)
-                            Text(name).font(.system(size: 12.5))
-                                .foregroundStyle(name == "showcase" ? Color.white : Theme.text)
+                            LucideIcon("folder", size: 16)
+                                .foregroundStyle(Theme.mutedForeground)
+                            // The chosen folder: the highlighted row.
+                            Text(name)
+                                .font(name == "showcase" ? Theme.Fonts.bodyMedium : Theme.Fonts.body)
+                                .foregroundStyle(Theme.foreground)
                             Spacer(minLength: 0)
                         }
-                        .padding(.horizontal, 10).frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 6)
-                            .fill(name == "showcase" ? Theme.ctaFill : .clear))
+                        .padding(.horizontal, 8).frame(height: Theme.Control.sm)
+                        .background(RoundedRectangle(cornerRadius: Theme.Radius.item, style: .continuous)
+                            .fill(name == "showcase" ? Theme.accent : .clear))
                     }
                 }
-                .padding(6)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Mini.page))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+                .padding(4)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(Theme.card))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
                 HStack(spacing: 8) {
                     Spacer(minLength: 0)
-                    Text("Cancel").font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.text)
-                        .padding(.horizontal, 14).frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.buttonFill))
-                    Text("Open").font(.system(size: 12, weight: .medium)).foregroundStyle(.white)
-                        .padding(.horizontal, 16).frame(height: 28)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.ctaFill))
-                        .contentShape(Rectangle())
+                    HoustonButton(title: "Cancel", variant: .outline, size: .sm) {}
+                        .allowsHitTesting(false)
+                    HoustonButton(title: "Open", variant: .primary, size: .sm) { advance() }
                         .demoTarget("open")
-                        .onTapGesture { advance() }
                 }
-                .padding(.top, 12)
             }
-            .padding(16)
+            .padding(24)
             .frame(width: 300)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Theme.menuFill)
-                    .shadow(color: Color.black.opacity(0.3), radius: 20, x: 0, y: 10)
-            )
-            .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+            .dialogSurface()
         }
     }
 
-    /// The macOS banner a needs-you event raises.
+    /// The macOS banner a needs-you event raises, as a toast.
     private var banner: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(alignment: .top, spacing: 12) {
             SVGIcon(name: "rocket", size: 16)
-                .foregroundStyle(.white)
+                .foregroundStyle(Theme.primaryForeground)
                 .frame(width: 32, height: 32)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.ctaFill))
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .fill(Theme.primary)
+                )
             VStack(alignment: .leading, spacing: 2) {
                 Text("showcase needs you")
-                    .font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.bodyMedium).foregroundStyle(Theme.foreground)
                 Text("Claude is waiting for permission to run npm install.")
-                    .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body).foregroundStyle(Theme.mutedForeground)
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .padding(12)
-        .frame(width: 270, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 14)
-                .fill(Theme.menuFill)
-                .shadow(color: Color.black.opacity(0.25), radius: 16, x: 0, y: 8)
-        )
-        .overlay(RoundedRectangle(cornerRadius: 14).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .frame(width: 288, alignment: .leading)
+        .toastSurface()
         .contentShape(Rectangle())
         .demoTarget("banner")
         .onTapGesture { advance() }
@@ -1206,7 +1219,7 @@ private struct ThreadVignette: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 12) {
                 Mini.caps("CLAUDE")
                 paragraph(Text(lead))
                 middleParagraph
@@ -1216,7 +1229,7 @@ private struct ThreadVignette: View {
                 paragraph(Text(tail))
                 Spacer(minLength: 0)
             }
-            .padding(22)
+            .padding(24)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             .contentShape(Rectangle())
             .onTapGesture { if phase == 0 { advance() } }
@@ -1248,7 +1261,7 @@ private struct ThreadVignette: View {
     }
 
     private func paragraph(_ text: Text) -> some View {
-        text.font(.system(size: 13)).foregroundStyle(Theme.text).lineSpacing(3)
+        text.font(Theme.Fonts.body).foregroundStyle(Theme.foreground).lineSpacing(4)
             .opacity(phase >= 3 ? 0.55 : 1)
     }
 
@@ -1260,31 +1273,35 @@ private struct ThreadVignette: View {
         if phase >= 3 {
             VStack(alignment: .leading, spacing: 6) {
                 Text(before.trimmingCharacters(in: .whitespaces))
-                    .font(.system(size: 13)).foregroundStyle(Theme.text)
-                VStack(alignment: .leading, spacing: 5) {
+                    .font(Theme.Fonts.body).foregroundStyle(Theme.foreground)
+                VStack(alignment: .leading, spacing: 4) {
+                    // The quoted run: a brand wash with its leading rule.
                     Text(quote)
-                        .font(.system(size: 13)).foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.body).foregroundStyle(Theme.foreground)
                         .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 6).fill(Theme.link.opacity(0.1)))
+                        .background(
+                            RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                                .fill(Theme.brand.opacity(0.1))
+                        )
                         .overlay(alignment: .leading) {
-                            RoundedRectangle(cornerRadius: 1).fill(Theme.link.opacity(0.7))
-                                .frame(width: 2).padding(.vertical, 5).padding(.leading, 3)
+                            RoundedRectangle(cornerRadius: 1).fill(Theme.brand.opacity(0.7))
+                                .frame(width: 2).padding(.vertical, 4).padding(.leading, 4)
                         }
                     HStack(spacing: 4) {
-                        LucideIcon("message-square-text", size: 11)
-                        Text(phase == 4 ? "1 reply" : "Thread").font(.system(size: 11, weight: .medium))
+                        LucideIcon("message-square-text", size: 12)
+                        Text(phase == 4 ? "1 reply" : "Thread").font(Theme.Fonts.secondaryMedium)
                     }
-                    .foregroundStyle(Theme.link)
+                    .foregroundStyle(Theme.brand)
                     .padding(.leading, 10)
                 }
                 Text(after.trimmingCharacters(in: .whitespaces))
-                    .font(.system(size: 13)).foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.body).foregroundStyle(Theme.foreground)
             }
         } else {
             Text(selectable)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.text)
-                .lineSpacing(3)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.foreground)
+                .lineSpacing(4)
                 .contentShape(Rectangle())
                 .demoTarget("quote")
                 .onTapGesture { if phase <= 1 { advance() } }
@@ -1295,8 +1312,8 @@ private struct ThreadVignette: View {
                                 .demoTarget("ask")
                             Mini.menuRow("Copy") {}
                         }
-                        .frame(width: 270)
-                        .offset(x: 110, y: 64)
+                        .frame(width: 280)
+                        .offset(x: 110, y: 72)
                         .transition(.opacity.combined(with: .scale(scale: 0.96, anchor: .topLeading)))
                     }
                 }
@@ -1315,49 +1332,42 @@ private struct ThreadVignette: View {
     }
 
     private var threadPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack {
                 Mini.caps("THREAD")
                 Spacer(minLength: 0)
                 Mini.control("x").demoTarget("close").onTapGesture { reset() }
             }
             Text(quote)
-                .font(.system(size: 12)).foregroundStyle(Theme.textSecondary).lineLimit(2)
+                .font(Theme.Fonts.secondary).foregroundStyle(Theme.mutedForeground).lineLimit(2)
                 .padding(.leading, 8)
-                .overlay(alignment: .leading) { Rectangle().fill(Theme.link).frame(width: 2) }
+                .overlay(alignment: .leading) { Rectangle().fill(Theme.brand).frame(width: 2) }
             if phase == 4 {
-                Text("What happens if the refresh fails?")
-                    .font(.system(size: 12.5)).foregroundStyle(.white)
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(RoundedRectangle(cornerRadius: 9).fill(Mini.bubble))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+                Mini.bubble("What happens if the refresh fails?")
                     .transition(.opacity)
                 Text("The cached range stays on screen and the failure is logged; the next visit retries.")
-                    .font(.system(size: 12.5)).foregroundStyle(Theme.text).lineSpacing(3)
+                    .font(Theme.Fonts.body).foregroundStyle(Theme.foreground).lineSpacing(4)
                     .transition(.opacity)
             }
             Spacer(minLength: 0)
+            // The thread's composer: the field box.
             HStack(spacing: 8) {
                 Text(phase == 4 ? "" : "What happens if the refresh fails?")
-                    .font(.system(size: 12)).foregroundStyle(Theme.text).lineLimit(1)
+                    .font(Theme.Fonts.body).foregroundStyle(Theme.foreground).lineLimit(1)
                 Spacer(minLength: 0)
-                Circle()
-                    .fill(phase == 4 ? Theme.buttonFill : Mini.bubble)
-                    .frame(width: 24, height: 24)
-                    .overlay(LucideIcon("arrow-up", size: 12).foregroundStyle(phase == 4 ? Theme.textSecondary : .white))
+                Mini.send(active: phase != 4)
                     .demoTarget("send")
                     .onTapGesture { if phase == 3 { advance() } }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(RoundedRectangle(cornerRadius: 9).fill(Mini.page))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+            .padding(.leading, 12).padding(.trailing, 8)
+            .frame(height: Theme.Control.lg)
+            .fieldSurface(radius: Theme.Radius.xl, fill: Theme.inputFill)
         }
-        .padding(14)
-        .frame(width: 300)
+        .padding(16)
+        .frame(width: 320)
         .frame(maxHeight: .infinity)
         .background(Mini.bar)
-        .overlay(alignment: .leading) { Rectangle().fill(Theme.borderSidebar).frame(width: 1) }
+        .overlay(alignment: .leading) { Rectangle().fill(Theme.border).frame(width: 1) }
     }
 
     private func advance() {
@@ -1383,28 +1393,42 @@ private struct ShareVignette: View {
             VStack(alignment: .leading, spacing: 14) {
                 HStack(spacing: 10) {
                     Circle().fill(Theme.dotActive).frame(width: 8, height: 8)
-                    Text("hierarch").font(.system(size: 15, weight: .medium)).foregroundStyle(Theme.text)
-                    Text("localhost:5173").font(.system(size: 12, design: .monospaced)).foregroundStyle(Theme.textSecondary)
+                    Text("hierarch").font(.system(size: 16, weight: .medium)).foregroundStyle(Theme.foreground)
+                    Text("localhost:5173").font(Theme.Fonts.monoSmall).foregroundStyle(Theme.mutedForeground)
                 }
+                // The address, in the raised (outline) control's box.
                 HStack(spacing: 8) {
-                    LucideIcon("globe", size: 15).foregroundStyle(Theme.link)
-                    Text("hierarch.local").font(.system(size: 15, weight: .medium, design: .monospaced)).foregroundStyle(Theme.link)
+                    LucideIcon("globe", size: 16).foregroundStyle(Theme.mutedForeground)
+                    Text("hierarch.local")
+                        .font(.system(size: 14, weight: .medium, design: .monospaced))
+                        .foregroundStyle(Theme.foreground)
                 }
-                .padding(.horizontal, 16).frame(height: 38)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.buttonFill))
-                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Theme.buttonStroke, lineWidth: 1))
+                .padding(.horizontal, 16).frame(height: Theme.Control.lg)
+                .background(
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .fill(Theme.raisedBg)
+                        .elevation(.xs)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                        .strokeBorder(Theme.raisedBorder, lineWidth: 1)
+                )
                 HStack(spacing: 8) {
-                    LucideIcon("wifi", size: 13)
-                    LucideIcon("smartphone", size: 14)
-                    Text("Any device on your Wi-Fi").font(.system(size: 13))
+                    LucideIcon("wifi", size: 16)
+                    LucideIcon("smartphone", size: 16)
+                    Text("Any device on your Wi-Fi").font(Theme.Fonts.body)
                 }
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.mutedForeground)
             }
+            // A QR code is black on white in either appearance.
             qr
                 .frame(width: 168, height: 168)
                 .padding(12)
-                .background(RoundedRectangle(cornerRadius: 12).fill(.white))
-                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous).fill(.white))
+                .overlay(
+                    RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                        .strokeBorder(Theme.border, lineWidth: 1)
+                )
         }
         .padding(28)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -1472,10 +1496,10 @@ private struct LiveURLVignette: View {
             VStack(spacing: 12) {
                 phone
                 HStack(spacing: 6) {
-                    LucideIcon("signal-high", size: 13)
-                    Text("Anywhere, not just your Wi-Fi").font(.system(size: 12))
+                    LucideIcon("signal-high", size: 12)
+                    Text("Anywhere, not just your Wi-Fi").font(Theme.Fonts.secondary)
                 }
-                .foregroundStyle(Theme.textSecondary)
+                .foregroundStyle(Theme.mutedForeground)
             }
         }
         .padding(28)
@@ -1504,24 +1528,24 @@ private struct LiveURLVignette: View {
     private var card: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("Hierarch")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.text)
-                .padding(.bottom, 14)
+                .font(Theme.Fonts.title)
+                .foregroundStyle(Theme.foreground)
+                .padding(.bottom, 16)
             row("Browser", subtitle: "Localhost:5173") {
-                SVGIcon(name: "redirect", size: 16).foregroundStyle(Theme.textSecondary)
+                SVGIcon(name: "redirect", size: 16).foregroundStyle(Theme.mutedForeground)
             }
-            .padding(.bottom, 14)
+            .padding(.bottom, 12)
             hairline
             row("Local WiFi sharing", subtitle: "hierarch.local") {
                 miniSwitch(true)
             }
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
             hairline
             row("Live URL", subtitle: liveSubtitle, live: phase == 2) {
                 if phase == 2 {
-                    LucideIcon("copy", size: 14)
-                        .foregroundStyle(Theme.textSecondary)
-                        .frame(width: 26, height: 26)
+                    LucideIcon("copy", size: 12)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .frame(width: Theme.Control.xs, height: Theme.Control.xs)
                         .transition(.opacity)
                 }
                 miniSwitch(phase > 0)
@@ -1529,12 +1553,11 @@ private struct LiveURLVignette: View {
                     .demoTarget("switch")
                     .onTapGesture { phase == 0 ? advance() : reset() }
             }
-            .padding(.top, 14)
+            .padding(.top, 12)
         }
-        .padding(20)
+        .padding(24)
         .frame(width: 330)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Mini.bar))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.borderSidebar, lineWidth: 1))
+        .cardSurface()
     }
 
     private var liveSubtitle: String {
@@ -1551,15 +1574,17 @@ private struct LiveURLVignette: View {
         HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.text)
-                HStack(spacing: 5) {
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
+                HStack(spacing: 6) {
                     if live {
-                        Circle().fill(Theme.dotActive).frame(width: 6, height: 6)
+                        Circle().fill(Theme.success).frame(width: 6, height: 6)
                     }
+                    // Live: the dot carries the state, the address reads
+                    // in the text colour.
                     Text(subtitle)
-                        .font(.system(size: 12))
-                        .foregroundStyle(live ? Theme.link : Theme.textSecondary)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(live ? Theme.foreground : Theme.mutedForeground)
                         .lineLimit(1)
                 }
             }
@@ -1568,21 +1593,23 @@ private struct LiveURLVignette: View {
         }
     }
 
-    /// `PanelSwitchStyle`'s look, drawn static for the demo.
+    /// `SwitchStyle`'s look, drawn static for the demo: a 32×20 pill,
+    /// on = solid `primary`.
     private func miniSwitch(_ on: Bool) -> some View {
         ZStack(alignment: on ? .trailing : .leading) {
             Capsule()
-                .fill(on ? Theme.switchTrackOn : Theme.switchTrack)
-                .frame(width: 38, height: 22)
+                .fill(on ? Theme.primary : Theme.controlBorder)
+                .frame(width: 32, height: 20)
             Circle()
-                .fill(.white)
+                .fill(on ? Theme.primaryForeground : Color.white)
+                .elevation(.sm)
                 .frame(width: 16, height: 16)
-                .padding(3)
+                .padding(2)
         }
     }
 
     private var hairline: some View {
-        Rectangle().fill(Theme.borderSidebar).frame(height: 1)
+        Rectangle().fill(Theme.border).frame(height: 1)
     }
 
     // MARK: Phone
@@ -1593,9 +1620,9 @@ private struct LiveURLVignette: View {
                 Text("9:41").font(.system(size: 10, weight: .semibold))
                 Spacer(minLength: 0)
                 LucideIcon("signal-high", size: 10)
-                Text("5G").font(.system(size: 9, weight: .semibold))
+                Text("5G").font(.system(size: 10, weight: .semibold))
             }
-            .foregroundStyle(Theme.text)
+            .foregroundStyle(Theme.foreground)
             .padding(.horizontal, 16)
             .padding(.top, 12)
 
@@ -1603,11 +1630,11 @@ private struct LiveURLVignette: View {
                 LucideIcon("lock", size: 9)
                 Text(host).font(.system(size: 10)).lineLimit(1).minimumScaleFactor(0.7)
             }
-            .foregroundStyle(Theme.textSecondary)
+            .foregroundStyle(Theme.mutedForeground)
             .padding(.horizontal, 10)
             .frame(height: 24)
             .frame(maxWidth: .infinity)
-            .background(Capsule().fill(Theme.buttonFill))
+            .background(Capsule().fill(Theme.secondary))
             .padding(.horizontal, 10)
             .padding(.top, 8)
 
@@ -1616,31 +1643,36 @@ private struct LiveURLVignette: View {
                 case 2:
                     site.transition(.opacity.combined(with: .offset(y: 8)))
                 case 1:
-                    ProgressView().controlSize(.small).transition(.opacity)
+                    Spinner(size: 16)
+                        .foregroundStyle(Theme.mutedForeground)
+                        .transition(.opacity)
                 default:
                     VStack(spacing: 6) {
                         LucideIcon("globe", size: 20)
-                        Text("Not live yet").font(.system(size: 10.5))
+                        Text("Not live yet").font(.system(size: 11))
                     }
-                    .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                    .foregroundStyle(Theme.mutedForeground.opacity(0.7))
                     .transition(.opacity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 184, height: 320)
-        .background(RoundedRectangle(cornerRadius: 26).fill(Mini.page))
-        .overlay(
-            RoundedRectangle(cornerRadius: 26)
-                .strokeBorder(Theme.text.opacity(0.85), lineWidth: 4)
+        .background(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .fill(Mini.page)
+                .elevation(.lg)
         )
-        .shadow(color: Color.black.opacity(0.18), radius: 16, x: 0, y: 8)
+        .overlay(
+            RoundedRectangle(cornerRadius: 26, style: .continuous)
+                .strokeBorder(Theme.foreground.opacity(0.85), lineWidth: 4)
+        )
     }
 
     /// The dev site, as the phone renders it once the link is live.
     private var site: some View {
         VStack(alignment: .leading, spacing: 8) {
-            RoundedRectangle(cornerRadius: 10)
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
                 .fill(LinearGradient(
                     colors: [Theme.link, Theme.link.opacity(0.55)],
                     startPoint: .topLeading, endPoint: .bottomTrailing
@@ -1654,17 +1686,17 @@ private struct LiveURLVignette: View {
                 }
             ForEach([1.0, 0.85, 0.6], id: \.self) { width in
                 Capsule()
-                    .fill(Theme.textSecondary.opacity(0.22))
+                    .fill(Theme.mutedForeground.opacity(0.22))
                     .frame(height: 6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .scaleEffect(x: width, anchor: .leading)
             }
             Text("Book a demo")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(.white)
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(Theme.ctaText)
                 .frame(maxWidth: .infinity)
-                .frame(height: 26)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Theme.ctaFill))
+                .frame(height: 24)
+                .background(RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous).fill(Theme.ctaFill))
                 .padding(.top, 4)
             Spacer(minLength: 0)
         }

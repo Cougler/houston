@@ -47,7 +47,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate,
             button.attributedTitle = NSAttributedString(
                 string: " ●",
                 attributes: [
-                    .foregroundColor: NSColor(hex: 0xD97706),
+                    // The paradigm's `warning` role, resolved against the
+                    // menubar's own appearance (it can differ from the app's).
+                    .foregroundColor: NSColor(name: nil) { appearance in
+                        NSColor(hex: appearance.isDark ? 0xFDC700 : 0xF54900)
+                    },
                     .font: NSFont.systemFont(ofSize: 8),
                     .baselineOffset: 2,
                 ]

@@ -107,9 +107,9 @@ public final class LinkLayout {
             if let link = run.link { out.addAttribute(.link, value: link, range: range) }
             if let intent = run.inlinePresentationIntent {
                 if intent.contains(.code) {
-                    out.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: 13.5, weight: .regular), range: range)
+                    out.addAttribute(.font, value: NSFont.monospacedSystemFont(ofSize: (size * 0.875).rounded(), weight: .medium), range: range)
                 } else if intent.contains(.stronglyEmphasized) {
-                    out.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: .bold), range: range)
+                    out.addAttribute(.font, value: NSFont.systemFont(ofSize: size, weight: .semibold), range: range)
                 } else if intent.contains(.emphasized) {
                     out.addAttribute(.font, value: NSFontManager.shared.convert(base, toHaveTrait: .italicFontMask), range: range)
                 }

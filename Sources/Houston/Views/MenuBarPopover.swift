@@ -139,11 +139,13 @@ struct MenuBarPopoverView: View {
         )
         .frame(width: MenuBarServersView.size.width)
         .frame(height: serversHeight, alignment: .top)
-        .background(Theme.background)
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusFloat, style: .continuous))
+        // The floating surface: `popover` fill, 1pt border, radius lg.
+        // The panel's own window shadow is its elevation.
+        .background(Theme.popover)
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: Theme.radiusFloat, style: .continuous)
-                .stroke(Theme.buttonStroke, lineWidth: 1)
+            RoundedRectangle(cornerRadius: Theme.Radius.lg, style: .continuous)
+                .strokeBorder(Theme.border, lineWidth: 1)
         )
         .onAppear { onHeightChange(serversHeight) }
         .onChange(of: serversHeight) { _, new in onHeightChange(new) }
@@ -226,8 +228,8 @@ struct MenuBarServersView: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
                 Text("Servers")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.title)
+                    .foregroundStyle(Theme.foreground)
                 Spacer(minLength: 8)
                 ControlIconButton(
                     icon: "app-window",
@@ -244,11 +246,11 @@ struct MenuBarServersView: View {
                 && listedProjects.isEmpty {
                 VStack(spacing: 6) {
                     Text("No dev servers running")
-                        .font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Theme.text)
+                        .font(Theme.Fonts.bodyMedium)
+                        .foregroundStyle(Theme.foreground)
                     Text("Servers on ports 3000–9999 show up here.")
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.mutedForeground)
                 }
                 .frame(maxWidth: .infinity)
                 .frame(height: 180)
@@ -289,9 +291,7 @@ struct MenuBarServersView: View {
 
     private func sectionHeader(_ title: String, topPadding: CGFloat) -> some View {
         Text(title)
-            .font(.system(size: 11, weight: .semibold))
-            .kerning(1.1)
-            .foregroundStyle(Theme.textSecondary)
+            .sectionLabelStyle()
             .padding(.top, topPadding)
             .padding(.bottom, 4)
     }
@@ -307,13 +307,7 @@ struct MenuBarServersView: View {
             )
             .overlay(alignment: .trailing) {
                 if isLive(server) {
-                    Text("LIVE")
-                        .font(.system(size: 9, weight: .bold))
-                        .kerning(0.5)
-                        .foregroundStyle(Theme.textPositive)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 3)
-                        .background(Capsule().fill(Theme.textPositive.opacity(0.12)))
+                    TintChip(title: "LIVE", tone: Theme.success, ink: Theme.textPositive)
                         .padding(.trailing, 10)
                         .help("Shared live on the web")
                 }
@@ -377,12 +371,12 @@ struct MenuBarServersView: View {
             openInWindow(project.path)
         } label: {
             HStack(spacing: 8) {
-                LucideIcon("folder", size: 13)
-                    .foregroundStyle(Theme.textSecondary)
-                    .frame(width: 13)
+                LucideIcon("folder", size: 16)
+                    .foregroundStyle(Theme.mutedForeground)
+                    .frame(width: 16)
                 Text(project.name)
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(Theme.text)
+                    .font(Theme.Fonts.bodyMedium)
+                    .foregroundStyle(Theme.foreground)
                     .lineLimit(1)
                 Spacer(minLength: 8)
                 if let detected = devCommands[project.path] {
@@ -391,8 +385,9 @@ struct MenuBarServersView: View {
             }
             .padding(.vertical, 6)
             .padding(.horizontal, 8)
+            .frame(minHeight: Theme.Control.md)
             .background(
-                RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
                     .fill(hoveredID == project.path ? Theme.rowHovered : .clear)
             )
             .contentShape(Rectangle())
@@ -414,25 +409,12 @@ struct MenuBarServersView: View {
     private func startButton(
         project: Project, detected: DevCommandDetect.DefaultCommand
     ) -> some View {
-        Button {
+        HoustonButton(title: "Start", variant: .outline, size: .xs, icon: "play") {
             let terminals = TerminalSessionManager.shared
             terminals.pane(for: project.path)
             terminals.send(detected.command + "\n", to: project.path)
             openInWindow(project.path)
-        } label: {
-            HStack(spacing: 4) {
-                LucideIcon("play", size: 10)
-                    .foregroundStyle(Theme.dotActive)
-                Text("Start")
-                    .font(Theme.Fonts.secondaryMedium)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(Capsule().fill(Theme.buttonFill))
-            .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
         .help("Runs \(detected.command) in the project's terminal")
     }
 
@@ -491,8 +473,8 @@ struct MenuBarServersView: View {
             VStack(spacing: 8) {
                 Text("This server is no longer listening.")
                     .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.textSecondary)
-                LinkButton(title: "Back to servers", size: 12) { selectedID = nil }
+                    .foregroundStyle(Theme.mutedForeground)
+                LinkButton(title: "Back to servers") { selectedID = nil }
             }
             .frame(maxWidth: .infinity)
             .frame(height: 160)

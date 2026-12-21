@@ -12,6 +12,7 @@ struct SimulatorPanel: View {
     @ObservedObject private var store = SimulatorStore.shared
     @ObservedObject private var runner = SimulatorRunner.shared
     @ObservedObject private var android = AndroidStore.shared
+    @State private var runHovered = false
 
     /// The selected Android device, when the pick is one.
     private var androidDevice: AndroidDeviceInfo? { android.device(store.selectedUDID) }
@@ -49,8 +50,8 @@ struct SimulatorPanel: View {
     private var header: some View {
         HStack(spacing: 6) {
             Text("Simulator")
-                .font(.system(size: 15, weight: .semibold))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.title)
+                .foregroundStyle(Theme.foreground)
             Spacer(minLength: 8)
             if let device = androidDevice, let serial = device.serial,
                !android.pending.contains(device.avd) {
@@ -84,51 +85,49 @@ struct SimulatorPanel: View {
     }
 
     private var deviceMenu: some View {
-        Menu {
-            ForEach(runtimes, id: \.self) { runtime in
-                Section(runtime) {
-                    ForEach(store.devices.filter { $0.runtime == runtime }) { device in
-                        Button {
-                            store.selectedUDID = device.udid
-                        } label: {
-                            Text(device.booted ? "\(device.name) (running)" : device.name)
-                        }
+        DropdownMenu {
+            for runtime in runtimes {
+                .separator
+                .label(runtime)
+                for device in store.devices.filter({ $0.runtime == runtime }) {
+                    .item(device.booted ? "\(device.name) (running)" : device.name) {
+                        store.selectedUDID = device.udid
                     }
                 }
             }
             if !android.devices.isEmpty {
-                Section("Android") {
-                    ForEach(android.devices) { device in
-                        Button {
-                            store.selectedUDID = device.id
-                        } label: {
-                            Text(device.booted
-                                 ? "\(device.name) · \(device.runtime) (running)"
-                                 : "\(device.name) · \(device.runtime)")
-                        }
+                .separator
+                .label("Android")
+                for device in android.devices {
+                    .item(device.booted
+                          ? "\(device.name) · \(device.runtime) (running)"
+                          : "\(device.name) · \(device.runtime)") {
+                        store.selectedUDID = device.id
                     }
                 }
             }
         } label: {
-            HStack(spacing: 6) {
-                LucideIcon("smartphone", size: 14)
+            // The select trigger: the small field box, a muted chevron
+            // at the end.
+            HStack(spacing: 8) {
+                LucideIcon("smartphone", size: 16)
+                    .foregroundStyle(Theme.mutedForeground)
                 Text(androidDevice.map { "\($0.name) · \($0.runtime)" }
                      ?? store.selected.map { "\($0.name) · \($0.runtime)" }
                      ?? "Choose a device")
                     .lineLimit(1)
                     .truncationMode(.tail)
-                LucideIcon("chevron-down", size: 12)
+                LucideIcon("chevron-down", size: 16)
+                    .foregroundStyle(Theme.mutedForeground)
             }
-            .font(.system(size: 13))
-            .foregroundStyle(Theme.text)
-            .padding(.horizontal, 8)
-            .frame(height: 28)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.text.opacity(0.05)))
+            .font(Theme.Fonts.body)
+            .foregroundStyle(Theme.foreground)
+            .padding(.horizontal, 10)
+            .frame(height: Theme.Control.sm)
+            .fieldSurface()
             .contentShape(Rectangle())
         }
-        .menuStyle(.button)
         .buttonStyle(.plain)
-        .menuIndicator(.hidden)
         .fixedSize(horizontal: false, vertical: true)
     }
 
@@ -168,8 +167,8 @@ struct SimulatorPanel: View {
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                         if let problem = store.problem {
                             Text(problem)
-                                .font(.system(size: 12))
-                                .foregroundStyle(Theme.textSecondary)
+                                .font(Theme.Fonts.secondary)
+                                .foregroundStyle(Theme.mutedForeground)
                         }
                     } else {
                         bootPrompt(device)
@@ -185,32 +184,34 @@ struct SimulatorPanel: View {
         let phase = runner.phase(project)
         let schemes = runner.schemes[project] ?? []
         let scheme = runner.scheme(for: project)
+        let runDisabled = scheme == nil || store.pending.contains(device.udid)
         return VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 6) {
-                Menu {
-                    ForEach(schemes, id: \.self) { name in
-                        Button(name) { runner.choose(name, for: project) }
+            HStack(spacing: 8) {
+                DropdownMenu {
+                    for name in schemes {
+                        .item(name) { runner.choose(name, for: project) }
                     }
                 } label: {
-                    HStack(spacing: 6) {
-                        LucideIcon("package", size: 14)
+                    HStack(spacing: 8) {
+                        LucideIcon("package", size: 16)
+                            .foregroundStyle(Theme.mutedForeground)
                         Text(scheme ?? "Reading schemes…")
                             .lineLimit(1)
                             .truncationMode(.tail)
-                        LucideIcon("chevron-down", size: 12)
+                        LucideIcon("chevron-down", size: 16)
+                            .foregroundStyle(Theme.mutedForeground)
                     }
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.text)
-                    .padding(.horizontal, 8)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Theme.text.opacity(0.05)))
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.foreground)
+                    .padding(.horizontal, 10)
+                    .frame(height: Theme.Control.sm)
+                    .fieldSurface()
                     .contentShape(Rectangle())
                 }
-                .menuStyle(.button)
                 .buttonStyle(.plain)
-                .menuIndicator(.hidden)
                 .fixedSize()
                 .disabled(schemes.isEmpty || phase.busy)
+                .opacity(schemes.isEmpty || phase.busy ? 0.5 : 1)
                 Spacer(minLength: 0)
                 Button {
                     if phase.busy {
@@ -220,31 +221,31 @@ struct SimulatorPanel: View {
                     }
                 } label: {
                     HStack(spacing: 6) {
-                        LucideIcon(phase.busy ? "square" : "play", size: 13)
+                        LucideIcon(phase.busy ? "square" : "play", size: 16)
                         Text(phase.busy ? "Stop" : "Run")
+                            .lineLimit(1)
                     }
-                    .font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(phase.busy ? Theme.text : Theme.primaryText)
-                    .padding(.horizontal, 12)
-                    .frame(height: 28)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(
-                        phase.busy ? AnyShapeStyle(Theme.text.opacity(0.08)) : AnyShapeStyle(Theme.primaryFill)
-                    ))
-                    .contentShape(Rectangle())
+                    .font(Theme.Fonts.bodyMedium)
                 }
-                .buttonStyle(.plain)
-                .disabled(scheme == nil || store.pending.contains(device.udid))
+                // The panel's one main action: primary; Stop steps down.
+                .buttonStyle(HoustonButtonStyle(
+                    variant: phase.busy ? .secondary : .primary, size: .sm,
+                    hovered: runHovered, hasIcon: true
+                ))
+                .onHover { runHovered = $0 && !runDisabled }
+                .disabled(runDisabled)
+                .opacity(runDisabled ? 0.5 : 1)
                 .help(phase.busy ? "Stop" : "Build \(scheme ?? "the app") and open it on \(device.name)")
             }
             if let words = phase.words {
                 HStack(alignment: .firstTextBaseline, spacing: 6) {
                     Text(words)
-                        .font(.system(size: 12))
-                        .foregroundStyle(isFailure(phase) ? Theme.textDanger : Theme.textSecondary)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(isFailure(phase) ? Theme.destructive : Theme.mutedForeground)
                         .lineLimit(4)
                         .textSelection(.enabled)
                     if isFailure(phase) {
-                        LinkButton(title: "Build log") {
+                        LinkButton(title: "Build log", size: 12) {
                             NSWorkspace.shared.open(SimulatorRunner.logURL(project))
                         }
                     }
@@ -267,18 +268,18 @@ struct SimulatorPanel: View {
             AndroidScreen(serial: serial)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            VStack(spacing: 10) {
+            VStack(spacing: 12) {
                 Spacer()
                 Text("\(device.name) isn't running.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
                 startButton { android.boot(device) }
                 if let problem = android.problem {
                     Text(problem)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textDanger)
+                        .font(Theme.Fonts.secondary)
+                        .foregroundStyle(Theme.destructive)
                         .multilineTextAlignment(.center)
-                    LinkButton(title: "Emulator log") {
+                    LinkButton(title: "Emulator log", size: 12) {
                         NSWorkspace.shared.open(AndroidStore.logURL(device.avd))
                     }
                 }
@@ -289,42 +290,16 @@ struct SimulatorPanel: View {
     }
 
     private func startButton(_ action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                LucideIcon("play", size: 13)
-                Text("Start")
-            }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(Theme.primaryText)
-            .padding(.horizontal, 14)
-            .frame(height: 30)
-            .background(RoundedRectangle(cornerRadius: 8).fill(Theme.primaryFill))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
+        HoustonButton(title: "Start", variant: .primary, size: .sm, icon: "play", action: action)
     }
 
     private func bootPrompt(_ device: SimDeviceInfo) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Spacer()
             Text("\(device.name) isn't running.")
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.textSecondary)
-            Button {
-                store.boot(device.udid)
-            } label: {
-                HStack(spacing: 6) {
-                    LucideIcon("play", size: 13)
-                    Text("Start")
-                }
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(Theme.primaryText)
-                .padding(.horizontal, 14)
-                .frame(height: 30)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Theme.primaryFill))
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
+                .font(Theme.Fonts.body)
+                .foregroundStyle(Theme.mutedForeground)
+            startButton { store.boot(device.udid) }
             Spacer()
         }
         .frame(maxWidth: .infinity)
@@ -334,12 +309,12 @@ struct SimulatorPanel: View {
         VStack(spacing: 6) {
             Spacer()
             Text(title)
-                .font(.system(size: 13))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.bodyMedium)
+                .foregroundStyle(Theme.foreground)
             if let detail {
                 Text(detail)
-                    .font(.system(size: 12))
-                    .foregroundStyle(Theme.textSecondary)
+                    .font(Theme.Fonts.body)
+                    .foregroundStyle(Theme.mutedForeground)
                     .multilineTextAlignment(.center)
             }
             Spacer()

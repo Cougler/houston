@@ -235,7 +235,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
             return nil
         }
         let pane = TerminalPane(projectPath: projectPath, controller: controller)
-        pane.view.contextMenu = terminalContextMenu(path: projectPath)
+        pane.view.contextMenu = terminalContextMenu(path: projectPath, view: pane.view)
         hookExit(pane)
         let root = NSView()
         fill(root, with: pane.view)
@@ -296,7 +296,7 @@ final class TerminalSessionManager: NSObject, ObservableObject {
               let target = actionPane(in: path) else { return }
 
         let newPane = TerminalPane(projectPath: path, controller: controller)
-        newPane.view.contextMenu = terminalContextMenu(path: path)
+        newPane.view.contextMenu = terminalContextMenu(path: path, view: newPane.view)
         hookExit(newPane)
         tab.panes.append(newPane)
 
@@ -514,18 +514,22 @@ final class TerminalSessionManager: NSObject, ObservableObject {
 
     // MARK: - Internals
 
-    /// Right-click menu for a terminal pane. Copy/Paste dispatch through the
-    /// responder chain to the clicked pane (right-click focuses it first —
-    /// see `HoustonTerminalView`), which is also what points the split
-    /// commands at it.
-    private func terminalContextMenu(path: String) -> NSMenu {
+    /// Right-click menu for a terminal pane, shown as Houston's menu through
+    /// `TerminalKit.presentContextMenu`. Copy/Paste go straight to the
+    /// pane's view: Houston's menu never takes the keyboard, and a nil
+    /// target would only find the pane while its window is key. The
+    /// right-click focuses the pane first (see `HoustonTerminalView`),
+    /// which is what points the split commands at it.
+    private func terminalContextMenu(path: String, view: HoustonTerminalView) -> NSMenu {
         let menu = NSMenu()
-        menu.addItem(
+        let copy = menu.addItem(
             withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c"
         )
-        menu.addItem(
+        copy.target = view
+        let paste = menu.addItem(
             withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"
         )
+        paste.target = view
         menu.addItem(.separator())
         // Terminal threads: the selection becomes a side question answered
         // by a fork of the pane's Claude session, in the right sheet.

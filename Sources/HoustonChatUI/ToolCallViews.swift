@@ -1,6 +1,45 @@
 import HoustonChatEngine
 import SwiftUI
 
+/// The paradigm's disclosure trigger (reasoning, "N steps", "Worked";
+/// §4.9): 13pt on a 20pt line with padding 2 / 6 and radius sm, so the
+/// control is 24pt. Ghost: nothing at rest, `hoverBg` under the pointer
+/// when the caller tracks one (message content doesn't, for scroll cost),
+/// `accent` while pressed.
+struct DisclosureButtonStyle: ButtonStyle {
+    var hovered = false
+    /// Hold the hover look while the disclosure is open.
+    var open = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .frame(minHeight: Theme.Control.xs)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.Radius.sm, style: .continuous)
+                    .fill(
+                        configuration.isPressed ? Theme.accent
+                            : (hovered || open) ? Theme.hoverBg : .clear
+                    )
+            )
+            .contentShape(Rectangle())
+    }
+}
+
+extension View {
+    /// A disclosure's expanded content: indented 12pt behind a 2pt
+    /// leading rule (`border`; `brand` while the work is still running).
+    func disclosureContent(rule: Color = Theme.border) -> some View {
+        padding(.leading, 12)
+            .overlay(alignment: .leading) {
+                Rectangle()
+                    .fill(rule)
+                    .frame(width: 2)
+            }
+    }
+}
+
 /// A run of consecutive tool calls in a reply (2026-10-21). One call
 /// renders as its own row; two or more fold into a "N steps" disclosure
 /// (a long stretch of Bash/Read/Edit rows buried the prose between them,
@@ -28,10 +67,10 @@ public struct ToolRunView: View {
         } else {
             VStack(alignment: .leading, spacing: 6) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+                    withAnimation(Theme.slow) { expanded.toggle() }
                 } label: {
                     HStack(spacing: 6) {
-                        LucideIcon("chevron-right", size: 10)
+                        LucideIcon("chevron-right", size: 12)
                             .rotationEffect(.degrees(expanded ? 90 : 0))
                         if running {
                             ToolPulse()
@@ -51,22 +90,24 @@ public struct ToolRunView: View {
                         if !expanded, let last = calls.last {
                             Text("· " + last.title)
                                 .lineLimit(1)
-                                .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                                .foregroundStyle(Theme.mutedForeground.opacity(0.7))
                         }
                     }
-                    .font(Theme.Fonts.body)
-                    .foregroundStyle(Theme.textSecondary)
-                    .contentShape(Rectangle())
+                    .font(Theme.Fonts.ai)
+                    .foregroundStyle(Theme.mutedForeground)
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(DisclosureButtonStyle())
+                // The trigger's 6pt gutter hangs outside the column, so
+                // its chevron lines up with the prose and the rule below.
+                .padding(.leading, -6)
                 .help(expanded ? "Hide the steps" : "Show the steps")
                 if expanded {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 6) {
                         ForEach(calls) { call in
                             ToolCallView(call: call)
                         }
                     }
-                    .padding(.leading, 14)
+                    .disclosureContent(rule: running ? Theme.brand : Theme.border)
                 }
             }
             .opacity(dimmed ? 0.8 : 1)
@@ -100,10 +141,10 @@ public struct WorkFoldView<Content: View>: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
-                withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+                withAnimation(Theme.slow) { expanded.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    LucideIcon("chevron-right", size: 10)
+                    LucideIcon("chevron-right", size: 12)
                         .rotationEffect(.degrees(expanded ? 90 : 0))
                     Text("Worked")
                     if !calls.isEmpty {
@@ -117,17 +158,17 @@ public struct WorkFoldView<Content: View>: View {
                         DiffCounts(added: counts.added, removed: counts.removed)
                     }
                 }
-                .font(Theme.Fonts.body)
-                .foregroundStyle(Theme.textSecondary)
-                .contentShape(Rectangle())
+                .font(Theme.Fonts.ai)
+                .foregroundStyle(Theme.mutedForeground)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(DisclosureButtonStyle())
+            .padding(.leading, -6)
             .help(expanded ? "Hide the work" : "Show the work")
             if expanded {
                 VStack(alignment: .leading, spacing: 12) {
                     content()
                 }
-                .padding(.leading, 14)
+                .disclosureContent()
             }
         }
     }
@@ -144,6 +185,11 @@ public struct WorkFoldView<Content: View>: View {
 /// output for a shell command, the excerpt for a read, the checklist
 /// for a plan update, the plan for ExitPlanMode. Works from whatever
 /// fields the harness filled: with none beyond a title it is a chip.
+///
+/// The paradigm's tool call (§4.3): a `card` surface with a 1pt border
+/// and radius lg, no shadow; a 36pt summary row (padding 6 / 12) in 13pt;
+/// the body under a hairline at padding 12; the status as a 20pt pill at
+/// the row's end; a failed call wears the 3pt destructive bar.
 public struct ToolCallView: View {
     public let call: ToolCall
     @State private var open: Bool
@@ -180,20 +226,16 @@ public struct ToolCallView: View {
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 0) {
             Button {
                 guard hasBody else { return }
-                withAnimation(.easeOut(duration: 0.15)) { open.toggle() }
+                withAnimation(Theme.slow) { open.toggle() }
             } label: {
-                HStack(spacing: 6) {
-                    if call.status == .running {
-                        ToolPulse()
-                    } else if call.status == .failed {
-                        LucideIcon("circle-x", size: 12).foregroundStyle(Theme.textDanger)
-                    } else {
-                        LucideIcon(Self.icon(for: call.kind), size: 12)
-                    }
+                HStack(spacing: 8) {
+                    LucideIcon(Self.icon(for: call.kind), size: 16)
                     Text(call.title)
+                        .font(Theme.Fonts.aiMedium)
+                        .foregroundStyle(Theme.foreground)
                         .lineLimit(1)
                     if let counts = call.changeCounts, counts.added + counts.removed > 0 {
                         DiffCounts(added: counts.added, removed: counts.removed)
@@ -201,29 +243,62 @@ public struct ToolCallView: View {
                         Text(ChatArchive.condense(command))
                             .font(Theme.Fonts.monoSmall)
                             .lineLimit(1)
-                            .foregroundStyle(Theme.textSecondary.opacity(0.75))
                     } else if !call.detail.isEmpty, call.kind != .shell {
                         Text(call.detail)
                             .lineLimit(1)
-                            .foregroundStyle(Theme.textSecondary.opacity(0.75))
                     }
+                    Spacer(minLength: 0)
+                    statusPill
                     if hasBody {
-                        LucideIcon("chevron-right", size: 10)
+                        LucideIcon("chevron-right", size: 14)
                             .rotationEffect(.degrees(open ? 90 : 0))
-                            .opacity(hovered || open ? 1 : 0.4)
+                            .opacity(hovered || open ? 1 : 0.5)
                     }
                 }
-                .font(Theme.Fonts.body)
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.ai)
+                .foregroundStyle(Theme.mutedForeground)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .frame(minHeight: Theme.Control.md)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .onHover { hovered = $0 }
             .help(call.filePath ?? call.command ?? call.detail)
             if open {
+                Rectangle().fill(Theme.border).frame(height: 1)
                 ToolCallBody(call: call)
-                    .padding(.leading, 18)
+                    .padding(12)
             }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cardSurface(radius: Theme.Radius.lg, flat: true)
+        // Always attached (clear unless failed): a conditional modifier
+        // would rebuild the card, and drop `open`, when a step fails.
+        .accentBar(
+            call.status == .failed ? Theme.destructive : .clear,
+            radius: Theme.Radius.lg
+        )
+    }
+
+    /// Running and failed, as a 20pt pill in the tone's wash at the end
+    /// of the row; a finished call shows none.
+    @ViewBuilder
+    private var statusPill: some View {
+        switch call.status {
+        case .running:
+            ToolPulse()
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(Capsule().fill(Theme.brand.opacity(0.14)))
+        case .failed:
+            LucideIcon("circle-x", size: 12)
+                .foregroundStyle(Theme.destructive)
+                .padding(.horizontal, 6)
+                .frame(height: 20)
+                .background(Capsule().fill(Theme.destructive.opacity(0.12)))
+        case .done:
+            EmptyView()
         }
     }
 }
@@ -254,7 +329,7 @@ public struct ToolCallBody: View {
                 } else if call.status == .done {
                     Text("No output")
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             case .todo:
                 if !call.todos.isEmpty {
@@ -266,12 +341,9 @@ public struct ToolCallBody: View {
                 QuestionSummary(questions: call.questions, answer: call.output)
             case .plan:
                 if let plan = call.content, !plan.isEmpty {
+                    // Straight on the card: a muted well would swallow the
+                    // plan's own code blocks.
                     MarkdownBlockView(text: plan, color: Theme.chatProse)
-                        .padding(10)
-                        .background(
-                            RoundedRectangle(cornerRadius: Theme.radiusSurface)
-                                .fill(Theme.attachedWellFill)
-                        )
                 }
                 if let output = call.output {
                     ToolOutputBlock(text: output, truncated: call.outputTruncated, isError: call.isError)
@@ -279,16 +351,18 @@ public struct ToolCallBody: View {
             case .think:
                 if let text = call.content {
                     Text(text)
-                        .font(Theme.Fonts.body)
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.ai)
+                        .lineSpacing(4)
+                        .foregroundStyle(Theme.mutedForeground)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
             default:
                 if let prompt = call.content, call.kind == .agent {
                     Text(prompt)
-                        .font(Theme.Fonts.body)
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(Theme.Fonts.ai)
+                        .lineSpacing(4)
+                        .foregroundStyle(Theme.mutedForeground)
                         .lineLimit(8)
                         .textSelection(.enabled)
                 }
@@ -297,7 +371,7 @@ public struct ToolCallBody: View {
                 } else if call.status == .done, call.content == nil {
                     Text(call.kind == .read ? "Empty file" : "No output")
                         .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textSecondary.opacity(0.7))
+                        .foregroundStyle(Theme.mutedForeground)
                 }
             }
         }
@@ -335,7 +409,10 @@ public struct DiffCounts: View {
 
 /// A unified diff: hunk lines on added/removed washes, old and new line
 /// numbers in the gutter. Wraps long lines rather than scrolling
-/// sideways — a code card you can read in the column.
+/// sideways — a code card you can read in the column. Drawn as a code
+/// block (`muted`, mono 13 on a 20pt line) at radius md: it always sits
+/// inside a tool-call card or an approval. The colours stay semantic:
+/// text-grade green and red over 12% washes of `success` / `destructive`.
 public struct DiffView: View {
     public let diff: FileDiff
     public var path: String? = nil
@@ -349,41 +426,45 @@ public struct DiffView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let path {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
                     Text((path as NSString).abbreviatingWithTildeInPath)
                         .font(Theme.Fonts.monoSmall)
-                        .foregroundStyle(Theme.textSecondary)
+                        .foregroundStyle(Theme.subtleForeground)
                         .lineLimit(1)
                         .truncationMode(.head)
                     Spacer(minLength: 8)
                     DiffCounts(added: diff.added, removed: diff.removed)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 5)
-                Rectangle().fill(Theme.buttonStroke).frame(height: 1)
+                .padding(.horizontal, 12)
+                .frame(minHeight: Theme.Control.sm)
+                Rectangle().fill(Theme.border).frame(height: 1)
             }
             let folded = foldedHunks
             ForEach(Array(folded.enumerated()), id: \.offset) { index, hunk in
                 if index > 0 {
-                    Rectangle().fill(Theme.buttonStroke).frame(height: 1)
+                    Rectangle().fill(Theme.border).frame(height: 1)
                 }
                 hunkView(hunk)
             }
             if !showAll, total > foldAt {
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) { showAll = true }
+                    withAnimation(Theme.slow) { showAll = true }
                 } label: {
                     Text("Show all \(total) lines")
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(Theme.link)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
+                        .inlineLinkStyle()
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: Theme.Control.xs)
+                        .padding(.bottom, 4)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
             }
         }
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
-        .clipShape(RoundedRectangle(cornerRadius: Theme.radiusSurface))
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(Theme.muted)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -431,9 +512,9 @@ public struct DiffView: View {
                 HStack(alignment: .top, spacing: 0) {
                     if hunk.numbered {
                         Text(row.old.map(String.init) ?? "")
-                            .frame(width: 34, alignment: .trailing)
+                            .frame(width: 36, alignment: .trailing)
                         Text(row.new.map(String.init) ?? "")
-                            .frame(width: 34, alignment: .trailing)
+                            .frame(width: 36, alignment: .trailing)
                             .padding(.trailing, 8)
                     }
                     Text(row.line.kind == .added ? "+" : (row.line.kind == .removed ? "−" : " "))
@@ -443,10 +524,10 @@ public struct DiffView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.system(size: 12, design: .monospaced))
+                .font(Theme.Fonts.mono)
                 .foregroundStyle(color(for: row.line.kind))
-                .padding(.horizontal, 10)
-                .padding(.vertical, 1)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 2)
                 .background(wash(for: row.line.kind))
             }
         }
@@ -455,7 +536,7 @@ public struct DiffView: View {
 
     private func color(for kind: FileDiff.Line.Kind) -> Color {
         switch kind {
-        case .context: Theme.textSecondary
+        case .context: Theme.subtleForeground
         case .added: Theme.textPositive
         case .removed: Theme.textDanger
         }
@@ -464,8 +545,8 @@ public struct DiffView: View {
     private func wash(for kind: FileDiff.Line.Kind) -> Color {
         switch kind {
         case .context: .clear
-        case .added: Theme.textPositive.opacity(0.1)
-        case .removed: Theme.textDanger.opacity(0.1)
+        case .added: Theme.success.opacity(0.12)
+        case .removed: Theme.destructive.opacity(0.12)
         }
     }
 
@@ -476,7 +557,8 @@ public struct DiffView: View {
 }
 
 /// A tool's textual output: mono, capped at a fold with "Show all",
-/// red when the tool failed.
+/// red when the tool failed. A code block (`muted`, mono 13 on a 20pt
+/// line, padding 12 / 14) at radius md, nested in the tool-call card.
 public struct ToolOutputBlock: View {
     public let text: String
     public var truncated = false
@@ -508,27 +590,35 @@ public struct ToolOutputBlock: View {
         let shownCount = folded ? foldAt : scan.lines
         VStack(alignment: .leading, spacing: 4) {
             Text(folded ? String(text[..<scan.foldEnd!]) : text)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(isError ? Theme.textDanger : Theme.textSecondary)
+                .font(Theme.Fonts.mono)
+                .lineSpacing(4)
+                .foregroundStyle(isError ? Theme.textDanger : Theme.subtleForeground)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if scan.lines > shownCount || (showAll && truncated) {
                 Button {
-                    withAnimation(.easeOut(duration: 0.15)) { showAll = true }
+                    withAnimation(Theme.slow) { showAll = true }
                 } label: {
-                    Text(showAll
-                        ? "Output truncated at \(ToolCall.outputCap / 1000)k characters"
-                        : "Show all \(scan.lines) lines")
-                        .font(Theme.Fonts.secondaryMedium)
-                        .foregroundStyle(showAll ? Theme.textSecondary : Theme.link)
+                    if showAll {
+                        Text("Output truncated at \(ToolCall.outputCap / 1000)k characters")
+                            .font(Theme.Fonts.secondaryMedium)
+                            .foregroundStyle(Theme.subtleForeground)
+                    } else {
+                        Text("Show all \(scan.lines) lines")
+                            .inlineLinkStyle()
+                    }
                 }
                 .buttonStyle(.plain)
                 .disabled(showAll)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(Theme.muted)
+        )
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -539,27 +629,38 @@ public struct ToolOutputBlock: View {
     }
 }
 
-/// A one-line labelled mono block (the command a shell step ran).
+/// A one-line labelled mono block (the command a shell step ran): the
+/// code block look (`muted`, mono 13 on a 20pt line) at radius md, since
+/// it sits inside a tool-call card or an approval.
 public struct CodeCardLite: View {
     public let text: String
     public let label: String
 
     public var body: some View {
         HStack(alignment: .top, spacing: 8) {
+            // The text column rides 4pt down so its first line centres
+            // on the 24pt copy button.
             Text("$")
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Theme.textSecondary.opacity(0.6))
+                .font(Theme.Fonts.mono)
+                .foregroundStyle(Theme.subtleForeground)
+                .padding(.top, 4)
             Text(text)
-                .font(.system(size: 12, design: .monospaced))
-                .foregroundStyle(Theme.text)
+                .font(Theme.Fonts.mono)
+                .lineSpacing(4)
+                .foregroundStyle(Theme.foreground)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .padding(.vertical, 4)
             Spacer(minLength: 4)
             CopyIconButton(text: text, help: "Copy command")
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
+        .padding(.leading, 14)
+        .padding(.trailing, 6)
+        .padding(.vertical, 6)
+        .background(
+            RoundedRectangle(cornerRadius: Theme.Radius.md, style: .continuous)
+                .fill(Theme.muted)
+        )
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -570,31 +671,37 @@ public struct CodeCardLite: View {
 }
 
 /// The agent's checklist (TodoWrite), like the desktop app's plan card.
+/// Rows only, in 13pt: the surface is its host's (a tool-call card's
+/// body, or the pinned row above the composer), never a well of its own
+/// inside one. The marks carry the state: `success` done, `brand` in
+/// progress (AI activity), muted pending.
 public struct TodoListView: View {
     public let items: [ToolCall.TodoItem]
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
+        VStack(alignment: .leading, spacing: 6) {
             ForEach(items) { item in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    switch item.state {
-                    case .completed:
-                        LucideIcon("circle-check", size: 13).foregroundStyle(Theme.textPositive)
-                    case .inProgress:
-                        LucideIcon("circle", size: 13).foregroundStyle(Theme.link)
-                    case .pending:
-                        LucideIcon("circle", size: 13).foregroundStyle(Theme.textSecondary.opacity(0.5))
+                HStack(alignment: .top, spacing: 8) {
+                    Group {
+                        switch item.state {
+                        case .completed:
+                            LucideIcon("circle-check", size: 14).foregroundStyle(Theme.success)
+                        case .inProgress:
+                            LucideIcon("circle", size: 14).foregroundStyle(Theme.brand)
+                        case .pending:
+                            LucideIcon("circle", size: 14).foregroundStyle(Theme.mutedForeground.opacity(0.6))
+                        }
                     }
+                    // Centres the 14pt mark on the 13pt text's first line.
+                    .padding(.top, 1)
                     Text(item.content)
-                        .font(Theme.Fonts.body)
-                        .foregroundStyle(item.state == .completed ? Theme.textSecondary : Theme.chatProse)
-                        .strikethrough(item.state == .completed, color: Theme.textSecondary.opacity(0.6))
+                        .font(Theme.Fonts.ai)
+                        .foregroundStyle(item.state == .completed ? Theme.mutedForeground : Theme.chatProse)
+                        .strikethrough(item.state == .completed, color: Theme.mutedForeground.opacity(0.6))
                         .fixedSize(horizontal: false, vertical: true)
                 }
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -604,7 +711,7 @@ public struct TodoListView: View {
 }
 
 /// A finished AskUserQuestion: each question with the options offered,
-/// and what the tool got back.
+/// and what the tool got back. Plain on the tool-call card's body.
 public struct QuestionSummary: View {
     public let questions: [ToolCall.Question]
     public let answer: String?
@@ -614,29 +721,28 @@ public struct QuestionSummary: View {
             ForEach(questions) { question in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(question.text)
-                        .font(Theme.Fonts.bodyMedium)
+                        .font(Theme.Fonts.aiMedium)
                         .foregroundStyle(Theme.chatProse)
                         .fixedSize(horizontal: false, vertical: true)
                     if !question.options.isEmpty {
                         Text(question.options.map(\.label).joined(separator: " · "))
                             .font(Theme.Fonts.secondary)
-                            .foregroundStyle(Theme.textSecondary)
+                            .foregroundStyle(Theme.mutedForeground)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             if let answer, !answer.isEmpty {
                 HStack(alignment: .top, spacing: 6) {
-                    LucideIcon("reply", size: 12)
+                    LucideIcon("reply", size: 14)
+                        .padding(.top, 1)
                     Text(answer)
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                .font(Theme.Fonts.body)
-                .foregroundStyle(Theme.textSecondary)
+                .font(Theme.Fonts.ai)
+                .foregroundStyle(Theme.mutedForeground)
             }
         }
-        .padding(10)
-        .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
@@ -646,13 +752,24 @@ public struct QuestionSummary: View {
     }
 }
 
-/// A small breathing dot: a step still running.
+extension Text {
+    /// A link inside tool content ("Show all N lines"): 12pt medium in
+    /// the text colour, underlined. No hover state: message content
+    /// tracks none.
+    func inlineLinkStyle() -> some View {
+        font(Theme.Fonts.secondaryMedium)
+            .foregroundStyle(Theme.foreground)
+            .underline(true, color: Theme.foreground.opacity(0.4))
+    }
+}
+
+/// A small breathing dot: a step still running. Brand: AI activity.
 public struct ToolPulse: View {
     @State private var on = false
 
     public var body: some View {
         Circle()
-            .fill(Theme.link)
+            .fill(Theme.brand)
             .frame(width: 7, height: 7)
             .opacity(on ? 1 : 0.35)
             .frame(width: 12, height: 12)

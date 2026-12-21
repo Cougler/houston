@@ -31,16 +31,18 @@ struct EmptyStateView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
             // What to do next, quietly under the animation.
+            // The empty-state recipe: title 18 / 500, a muted 14pt line,
+            // text no wider than 384.
             VStack(spacing: 6) {
                 Text("Houston is standing by")
-                    .font(.system(size: 14, weight: .semibold))
+                    .font(.system(size: 18, weight: .medium))
                     .foregroundStyle(Theme.skyText)
                 Text("Pick a project in the sidebar and start a mission or open a new terminal")
-                    .font(.system(size: 12))
+                    .font(Theme.Fonts.body)
                     .foregroundStyle(Theme.skyTextSecondary)
                     .multilineTextAlignment(.center)
             }
-            .frame(maxWidth: 360)
+            .frame(maxWidth: 384)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             .padding(.bottom, 48)
             .reveal(appeared, delay: 0.4)

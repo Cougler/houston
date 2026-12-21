@@ -43,16 +43,27 @@ public struct ChatPanel: View {
                 .padding(.bottom, 8)
             }
             if let error = session.lastError {
-                HStack(spacing: 8) {
+                // The alert shape: `card`, 1pt border, radius lg, the
+                // destructive bar and a tone icon; the words stay in the
+                // text colour.
+                HStack(alignment: .top, spacing: 12) {
+                    LucideIcon("triangle-alert", size: 16)
+                        .foregroundStyle(Theme.destructive)
+                        .padding(.top, 4)
                     Text(error)
-                        .font(Theme.Fonts.secondary)
-                        .foregroundStyle(Theme.textDanger)
+                        .font(Theme.Fonts.body)
+                        .foregroundStyle(Theme.foreground)
                         .textSelection(.enabled)
-                    Spacer(minLength: 0)
-                    Button("Dismiss") { session.dismissError() }
-                        .buttonStyle(.plain)
-                        .font(Theme.Fonts.secondaryMedium)
+                        .padding(.top, 3)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HoustonButton(title: "Dismiss", variant: .ghost, size: .xs) {
+                        session.dismissError()
+                    }
                 }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .cardSurface(radius: Theme.Radius.lg, flat: true)
+                .accentBar(Theme.destructive, radius: Theme.Radius.lg)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 8)
             }
@@ -66,7 +77,10 @@ public struct ChatPanel: View {
 
     private var transcript: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            // 28 between messages, as on Houston's chat page: the live
+            // turn's merge into the reply above it is measured from it
+            // (`LiveTurnView`, extendsReply).
+            VStack(alignment: .leading, spacing: 28) {
                 ForEach(history) { message in
                     MessageView(message: message, harness: session.harness)
                 }
@@ -78,32 +92,41 @@ public struct ChatPanel: View {
                 }
             }
             .padding(.horizontal, 24)
-            .padding(.vertical, 18)
+            .padding(.vertical, 20)
             .frame(maxWidth: 800, alignment: .leading)
             .frame(maxWidth: .infinity)
         }
         .defaultScrollAnchor(.bottom)
     }
 
+    /// The paradigm's composer: the field box at radius xl (the opaque
+    /// `inputFill`, the transcript scrolls under it), 14pt text at
+    /// padding 12 / 16, the action at the end 12pt from the edges.
     private var composer: some View {
         HStack(alignment: .bottom, spacing: 8) {
             TextField("Message", text: $draft, axis: .vertical)
                 .textFieldStyle(.plain)
-                .font(.system(size: 13))
+                .font(Theme.Fonts.body)
                 .lineLimit(1...10)
                 .focused($inputFocused)
                 .onSubmit(send)
+                // Centres a single line on the 32pt button beside it.
+                .padding(.vertical, 8)
             if session.running {
-                Button("Stop") { session.interrupt() }
+                HoustonButton(title: "Stop", variant: .outline, size: .sm) { session.interrupt() }
                     .keyboardShortcut(".", modifiers: .command)
             } else {
-                Button("Send", action: send)
-                    .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                HoustonButton(
+                    title: "Send", variant: .primary, size: .sm,
+                    enabled: !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    action: send
+                )
             }
         }
-        .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.sidebarFill))
-        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.textSecondary.opacity(0.2)))
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .padding(.vertical, 12)
+        .fieldSurface(radius: Theme.Radius.xl, fill: Theme.inputFill)
         .padding(.horizontal, 16)
         .padding(.bottom, 16)
     }
