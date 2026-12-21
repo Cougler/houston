@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// The provider API-key dialog: shown centered over a scrim (like the

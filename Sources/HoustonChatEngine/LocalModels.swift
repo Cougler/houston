@@ -15,36 +15,36 @@ import Foundation
 /// rows only — drafters and image models are filtered out), and the
 /// server is started on demand right before a local turn.
 @MainActor
-final class LocalModelStore: ObservableObject {
-    static let shared = LocalModelStore()
+public final class LocalModelStore: ObservableObject {
+    public static let shared = LocalModelStore()
 
-    nonisolated static let mlxProviderID = "mlx"
-    nonisolated static let mlxPort = 11234
-    nonisolated static let mlxBaseURL = "http://localhost:11234/v1"
-    nonisolated static let mlxBundledBinary =
+    public nonisolated static let mlxProviderID = "mlx"
+    public nonisolated static let mlxPort = 11234
+    public nonisolated static let mlxBaseURL = "http://localhost:11234/v1"
+    public nonisolated static let mlxBundledBinary =
         "/Applications/MLX Core.app/Contents/MacOS/mlx-serve"
 
-    enum MLXState: Equatable {
+    public enum MLXState: Equatable, Sendable {
         case unknown
         case notInstalled
         /// Installed; chat-capable model ids (full `org/repo` names).
         case installed(models: [String])
     }
 
-    @Published private(set) var mlxState: MLXState = .unknown
+    @Published public private(set) var mlxState: MLXState = .unknown
 
     private var scanning = false
     private var serverStarting = false
 
     private init() {}
 
-    var mlxModels: [String] {
+    public var mlxModels: [String] {
         if case .installed(let models) = mlxState { return models }
         return []
     }
 
     /// Menu row text when there are no models to list.
-    var mlxPlaceholder: String {
+    public var mlxPlaceholder: String {
         switch mlxState {
         case .unknown: "MLX Core — detecting…"
         case .notInstalled: "MLX Core — Not installed"
@@ -53,7 +53,7 @@ final class LocalModelStore: ObservableObject {
     }
 
     /// Short menu label for a model id: the repo half of `org/repo`.
-    nonisolated static func displayName(_ model: String) -> String {
+    public nonisolated static func displayName(_ model: String) -> String {
         (model as NSString).lastPathComponent
     }
 
@@ -65,7 +65,7 @@ final class LocalModelStore: ObservableObject {
     /// Python start (`mlx-serve list`). A result younger than
     /// `rescanInterval` is reused. Publishes only a changed state, so a
     /// rescan doesn't re-render every mounted composer.
-    func refresh() {
+    public func refresh() {
         guard !scanning else { return }
         if let last = scannedAt, Date().timeIntervalSince(last) < Self.rescanInterval {
             return
@@ -87,7 +87,7 @@ final class LocalModelStore: ObservableObject {
     /// True once the MLX server answers on its port, starting
     /// `mlx-serve serve` first if nothing is listening. Models load on
     /// demand, so a fresh server is ready as soon as it binds.
-    func ensureMLXRunning() async -> Bool {
+    public func ensureMLXRunning() async -> Bool {
         if await Self.probeMLX() { return true }
         if !serverStarting {
             serverStarting = true

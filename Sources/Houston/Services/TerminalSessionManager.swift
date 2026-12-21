@@ -1,3 +1,6 @@
+import HoustonTerminal
+import HoustonChatUI
+import HoustonChatEngine
 import AppKit
 import GhosttyTerminal
 import GhosttyTheme
@@ -127,14 +130,6 @@ final class TerminalSessionManager: NSObject, ObservableObject {
     /// longer spawn a duplicate agent.
     var controller: TerminalController {
         if let _controller { return _controller }
-        // Font, cursor style and padding ride in the base configuration so
-        // they hold across any theme; colors come from the theme, which the
-        // surface resolves per light/dark appearance automatically.
-        var base = TerminalConfiguration()
-            .fontSize(13)
-            .cursorStyle(.bar)
-            .windowPaddingX(24)
-            .windowPaddingY(12)
         // Ghostty ships default ⌘ keybinds (new tab, clear, goto-tab 1–9,
         // fullscreen, split focus) and `performKeyEquivalent` feeds a bound
         // key to the surface BEFORE the menu bar sees it — which silently
@@ -142,55 +137,24 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         // since selection focuses the terminal). Unbind everything
         // Houston's menu owns; the actions were no-ops in an embedded
         // surface anyway.
-        let houstonOwned = [
-            "super+t", "super+d", "super+shift+d", "super+k", "super+enter",
-            "super+r", "super+alt+up", "super+alt+down",
-            "super+physical:one", "super+physical:two", "super+physical:three",
-            "super+physical:four", "super+physical:five", "super+physical:six",
-            "super+physical:seven", "super+physical:eight", "super+physical:nine",
-        ]
-        for trigger in houstonOwned {
-            base = base.custom("keybind", "\(trigger)=unbind")
-        }
-        let c = TerminalController(
-            configSource: .none,
-            theme: Self.resolvedTheme(named: HoustonSettings.read().terminalTheme),
-            terminalConfiguration: base
+        let c = TerminalKit.makeController(
+            theme: TerminalKit.theme(named: HoustonSettings.read().terminalTheme),
+            unbinding: [
+                "super+t", "super+d", "super+shift+d", "super+k", "super+enter",
+                "super+r", "super+alt+up", "super+alt+down",
+                "super+physical:one", "super+physical:two", "super+physical:three",
+                "super+physical:four", "super+physical:five", "super+physical:six",
+                "super+physical:seven", "super+physical:eight", "super+physical:nine",
+            ]
         )
         _controller = c
         return c
     }
 
-    /// Houston's design-matched terminal: #111 over the alabaster ANSI
-    /// palette in light, #E8E8E8 over afterglow in dark. The background sits
-    /// a step *darker* than the chrome in both modes (chrome is #EBEBEB /
-    /// #1E1E1E), so the terminal reads as its own recessed surface.
-    private static var designTheme: TerminalTheme {
-        TerminalTheme(
-            light: TerminalConfiguration.alabaster
-                .background("E0E0E0")
-                .foreground("111111")
-                .cursorColor("111111"),
-            dark: TerminalConfiguration.afterglow
-                .background("181818")
-                .foreground("E8E8E8")
-                .cursorColor("E8E8E8")
-        )
-    }
-
-    /// A ghostty catalog theme by name, or the design default for "" and
-    /// unknown names.
-    private static func resolvedTheme(named name: String) -> TerminalTheme {
-        guard !name.isEmpty, let def = GhosttyThemeCatalog.theme(named: name) else {
-            return designTheme
-        }
-        return def.toTerminalTheme()
-    }
-
     /// Restyles running shells live; new shells pick the setting up on their
     /// own.
     func applyTerminalTheme(named name: String) {
-        _controller?.setTheme(Self.resolvedTheme(named: name))
+        _controller?.setTheme(TerminalKit.theme(named: name))
     }
 
     /// The resolved theme's background as a chrome color — the full-bleed

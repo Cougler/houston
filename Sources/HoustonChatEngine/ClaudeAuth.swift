@@ -11,26 +11,31 @@ import Foundation
 /// fails with an auth-looking error. Drives the "Sign in again" offers:
 /// the composer notice, the status bar pill, the chat's error card.
 @MainActor
-final class ClaudeAuthStore: ObservableObject {
-    static let shared = ClaudeAuthStore()
+public final class ClaudeAuthStore: ObservableObject {
+    public static let shared = ClaudeAuthStore()
 
     /// nil until the first check answers.
-    @Published private(set) var loggedIn: Bool?
+    @Published public private(set) var loggedIn: Bool?
     /// Not published (no view reads them): each check used to publish
     /// four times and re-render every composer and the status bar.
-    private(set) var authMethod: String?
-    private(set) var checking = false
+    public private(set) var authMethod: String?
+    public private(set) var checking = false
     private var checkedAt: Date?
     private var timer: Timer?
     private var observers: [NSObjectProtocol] = []
     private var started = false
 
-    struct Status: Equatable {
-        let loggedIn: Bool
-        let authMethod: String
+    public struct Status: Equatable, Sendable {
+        public let loggedIn: Bool
+        public let authMethod: String
+
+        public init(loggedIn: Bool, authMethod: String) {
+            self.loggedIn = loggedIn
+            self.authMethod = authMethod
+        }
     }
 
-    func start() {
+    public func start() {
         guard !started else { return }
         started = true
         observers.append(NotificationCenter.default.addObserver(
@@ -61,14 +66,14 @@ final class ClaudeAuthStore: ObservableObject {
 
     /// A chat turn failed in a way that reads as "not signed in" — check
     /// now so the rest of the UI agrees with the error.
-    func noteAuthFailure() {
+    public func noteAuthFailure() {
         refresh()
     }
 
     /// Open the CLI's login in the project's terminal; the store polls
     /// until the CLI reports signed in.
-    func signIn(project: String) {
-        PromptDelivery.login(.claude, project: project)
+    public func signIn(project: String) {
+        ChatEngine.signIn(.claude, project)
         // Poll fast from here even if the last answer was "signed in" (a
         // stale check) — `schedule` reads loggedIn, so force the short
         // interval until the next answer lands.
@@ -78,7 +83,7 @@ final class ClaudeAuthStore: ObservableObject {
         }
     }
 
-    func refresh() {
+    public func refresh() {
         guard !checking else { return }
         checking = true
         Task.detached(priority: .utility) {
@@ -98,7 +103,7 @@ final class ClaudeAuthStore: ObservableObject {
     }
 
     /// `claude auth status` → parsed; nil when the CLI couldn't be run.
-    nonisolated static func probe() -> Status? {
+    public nonisolated static func probe() -> Status? {
         guard let binary = AgentTransport.resolveBinary("claude") else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: binary)
@@ -124,7 +129,7 @@ final class ClaudeAuthStore: ObservableObject {
         return status
     }
 
-    nonisolated static func parse(_ data: Data) -> Status? {
+    public nonisolated static func parse(_ data: Data) -> Status? {
         // A chatty environment can print ahead of the JSON; take the
         // object from its first brace.
         guard let text = String(data: data, encoding: .utf8),

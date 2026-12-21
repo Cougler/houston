@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import SwiftUI
 
 /// A run of consecutive tool calls in a reply (2026-10-21). One call
@@ -6,10 +7,10 @@ import SwiftUI
 /// 2026-09-17), each step its own expandable `ToolCallView` once open.
 /// The task list is the one kind that stays open on its own — it IS the
 /// content, like the desktop app's plan card.
-struct ToolRunView: View {
-    let calls: [ToolCall]
-    @Binding var expanded: Bool
-    var dimmed = false
+public struct ToolRunView: View {
+    public let calls: [ToolCall]
+    @Binding public var expanded: Bool
+    public var dimmed = false
 
     private var running: Bool { calls.contains { $0.status == .running } }
     private var failed: Int { calls.filter { $0.status == .failed }.count }
@@ -20,7 +21,7 @@ struct ToolRunView: View {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         if calls.count == 1 {
             ToolCallView(call: calls[0])
                 .opacity(dimmed ? 0.8 : 1)
@@ -71,16 +72,22 @@ struct ToolRunView: View {
             .opacity(dimmed ? 0.8 : 1)
         }
     }
+
+    public init(calls: [ToolCall], expanded: Binding<Bool>, dimmed: Bool = false) {
+        self.calls = calls
+        self._expanded = expanded
+        self.dimmed = dimmed
+    }
 }
 
 /// A finished reply's whole working prefix (narration + every step)
 /// behind ONE collapsed line, "Worked · N steps", like the desktop apps:
 /// only the answer after it shows at full size. Expanded, it shows the
 /// original interleaved narration and step runs.
-struct WorkFoldView<Content: View>: View {
-    let calls: [ToolCall]
-    @Binding var expanded: Bool
-    @ViewBuilder let content: () -> Content
+public struct WorkFoldView<Content: View>: View {
+    public let calls: [ToolCall]
+    @Binding public var expanded: Bool
+    @ViewBuilder public let content: () -> Content
 
     private var failed: Int { calls.filter { $0.status == .failed }.count }
     private var edits: (added: Int, removed: Int) {
@@ -90,7 +97,7 @@ struct WorkFoldView<Content: View>: View {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Button {
                 withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
@@ -124,6 +131,12 @@ struct WorkFoldView<Content: View>: View {
             }
         }
     }
+
+    public init(calls: [ToolCall], expanded: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) {
+        self.calls = calls
+        self._expanded = expanded
+        self.content = content
+    }
 }
 
 /// One tool call: a row (icon, title, change counts or the command,
@@ -131,12 +144,12 @@ struct WorkFoldView<Content: View>: View {
 /// output for a shell command, the excerpt for a read, the checklist
 /// for a plan update, the plan for ExitPlanMode. Works from whatever
 /// fields the harness filled: with none beyond a title it is a chip.
-struct ToolCallView: View {
-    let call: ToolCall
+public struct ToolCallView: View {
+    public let call: ToolCall
     @State private var open: Bool
     @State private var hovered = false
 
-    init(call: ToolCall) {
+    public init(call: ToolCall) {
         self.call = call
         // Checklists open by default; everything else is a row until
         // clicked.
@@ -148,7 +161,7 @@ struct ToolCallView: View {
             || !call.todos.isEmpty || !call.questions.isEmpty || call.command != nil
     }
 
-    static func icon(for kind: ToolCall.Kind) -> String {
+    public static func icon(for kind: ToolCall.Kind) -> String {
         switch kind {
         case .read: "file-text"
         case .edit: "square-pen"
@@ -166,7 +179,7 @@ struct ToolCallView: View {
         }
     }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             Button {
                 guard hasBody else { return }
@@ -216,10 +229,10 @@ struct ToolCallView: View {
 }
 
 /// The kind-specific body under a tool row.
-struct ToolCallBody: View {
-    let call: ToolCall
+public struct ToolCallBody: View {
+    public let call: ToolCall
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch call.kind {
             case .edit, .write:
@@ -290,14 +303,18 @@ struct ToolCallBody: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    public init(call: ToolCall) {
+        self.call = call
+    }
 }
 
 /// "+12 −3".
-struct DiffCounts: View {
-    let added: Int
-    let removed: Int
+public struct DiffCounts: View {
+    public let added: Int
+    public let removed: Int
 
-    var body: some View {
+    public var body: some View {
         HStack(spacing: 4) {
             if added > 0 {
                 Text("+\(added)").foregroundStyle(Theme.textPositive)
@@ -309,14 +326,19 @@ struct DiffCounts: View {
         .font(Theme.Fonts.monoSmall)
         .monospacedDigit()
     }
+
+    public init(added: Int, removed: Int) {
+        self.added = added
+        self.removed = removed
+    }
 }
 
 /// A unified diff: hunk lines on added/removed washes, old and new line
 /// numbers in the gutter. Wraps long lines rather than scrolling
 /// sideways — a code card you can read in the column.
-struct DiffView: View {
-    let diff: FileDiff
-    var path: String? = nil
+public struct DiffView: View {
+    public let diff: FileDiff
+    public var path: String? = nil
     /// Lines shown before "Show all" — a 400-line rewrite shouldn't
     /// unroll into the transcript.
     private let foldAt = 60
@@ -324,7 +346,7 @@ struct DiffView: View {
 
     private var total: Int { diff.hunks.reduce(0) { $0 + $1.lines.count } }
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             if let path {
                 HStack(spacing: 6) {
@@ -366,15 +388,15 @@ struct DiffView: View {
     }
 
     private struct Row: Identifiable {
-        let line: FileDiff.Line
-        let old: Int?
-        let new: Int?
-        var id: Int { line.id }
+        public let line: FileDiff.Line
+        public let old: Int?
+        public let new: Int?
+        public var id: Int { line.id }
     }
 
     private struct FoldedHunk {
-        let rows: [Row]
-        let numbered: Bool
+        public let rows: [Row]
+        public let numbered: Bool
     }
 
     /// Hunks as gutter-numbered rows, cut at the fold until "Show all".
@@ -446,14 +468,19 @@ struct DiffView: View {
         case .removed: Theme.textDanger.opacity(0.1)
         }
     }
+
+    public init(diff: FileDiff, path: String? = nil) {
+        self.diff = diff
+        self.path = path
+    }
 }
 
 /// A tool's textual output: mono, capped at a fold with "Show all",
 /// red when the tool failed.
-struct ToolOutputBlock: View {
-    let text: String
-    var truncated = false
-    var isError = false
+public struct ToolOutputBlock: View {
+    public let text: String
+    public var truncated = false
+    public var isError = false
     private let foldAt = 40
     @State private var showAll = false
 
@@ -475,7 +502,7 @@ struct ToolOutputBlock: View {
         return (lines, foldEnd)
     }
 
-    var body: some View {
+    public var body: some View {
         let scan = scan
         let folded = !showAll && scan.foldEnd != nil
         let shownCount = folded ? foldAt : scan.lines
@@ -504,14 +531,20 @@ struct ToolOutputBlock: View {
         .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    public init(text: String, truncated: Bool = false, isError: Bool = false) {
+        self.text = text
+        self.truncated = truncated
+        self.isError = isError
+    }
 }
 
 /// A one-line labelled mono block (the command a shell step ran).
-struct CodeCardLite: View {
-    let text: String
-    let label: String
+public struct CodeCardLite: View {
+    public let text: String
+    public let label: String
 
-    var body: some View {
+    public var body: some View {
         HStack(alignment: .top, spacing: 8) {
             Text("$")
                 .font(.system(size: 12, design: .monospaced))
@@ -529,13 +562,18 @@ struct CodeCardLite: View {
         .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    public init(text: String, label: String) {
+        self.text = text
+        self.label = label
+    }
 }
 
 /// The agent's checklist (TodoWrite), like the desktop app's plan card.
-struct TodoListView: View {
-    let items: [ToolCall.TodoItem]
+public struct TodoListView: View {
+    public let items: [ToolCall.TodoItem]
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(items) { item in
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -559,15 +597,19 @@ struct TodoListView: View {
         .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    public init(items: [ToolCall.TodoItem]) {
+        self.items = items
+    }
 }
 
 /// A finished AskUserQuestion: each question with the options offered,
 /// and what the tool got back.
-struct QuestionSummary: View {
-    let questions: [ToolCall.Question]
-    let answer: String?
+public struct QuestionSummary: View {
+    public let questions: [ToolCall.Question]
+    public let answer: String?
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ForEach(questions) { question in
                 VStack(alignment: .leading, spacing: 4) {
@@ -597,13 +639,18 @@ struct QuestionSummary: View {
         .background(RoundedRectangle(cornerRadius: Theme.radiusSurface).fill(Theme.attachedWellFill))
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    public init(questions: [ToolCall.Question], answer: String?) {
+        self.questions = questions
+        self.answer = answer
+    }
 }
 
 /// A small breathing dot: a step still running.
-struct ToolPulse: View {
+public struct ToolPulse: View {
     @State private var on = false
 
-    var body: some View {
+    public var body: some View {
         Circle()
             .fill(Theme.link)
             .frame(width: 7, height: 7)
@@ -614,5 +661,8 @@ struct ToolPulse: View {
                     on = true
                 }
             }
+    }
+
+    public init() {
     }
 }

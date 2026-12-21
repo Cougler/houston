@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 struct Project: Identifiable, Equatable {

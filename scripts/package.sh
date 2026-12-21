@@ -33,8 +33,11 @@ rm -rf dist && mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 
 echo "→ assembling $APP"
 cp "$PRODUCTS/Houston" "$APP/Contents/MacOS/Houston"
-# Bundle.module finds this next to the app's Resources.
-cp -R "$PRODUCTS/Houston_Houston.bundle" "$APP/Contents/Resources/"
+# Bundle.module finds these next to the app's Resources: the app's own
+# and each library's (HoustonChatUI carries the Lucide icons).
+for bundle in "$PRODUCTS"/Houston_*.bundle; do
+  cp -R "$bundle" "$APP/Contents/Resources/"
+done
 
 echo "→ AppIcon.icns"
 ICONSET="dist/AppIcon.iconset"

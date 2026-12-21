@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Orchestrates the one-click Handoff: a full context reset that round-trips

@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// The capsule shelf, in the right sheet like Git and Skills. It lists a

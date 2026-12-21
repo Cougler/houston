@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Glance-level git state for a sidebar row's status dot.

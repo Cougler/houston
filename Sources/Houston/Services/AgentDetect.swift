@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Finds which coding agent (if any) is running inside each Houston pane.

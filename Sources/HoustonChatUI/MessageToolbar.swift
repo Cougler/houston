@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import SwiftUI
 
 /// What a finished message's toolbar can do (2026-10-21, the row of
@@ -5,38 +6,44 @@ import SwiftUI
 /// Every closure is optional: the toolbar shows the buttons it was
 /// given, so a harness or a context that can't retry (a live turn, a
 /// capsule view) just passes fewer.
-struct MessageActions {
+public struct MessageActions {
     /// Send the prompt again (an assistant reply: the prompt that
     /// produced it; a user message: itself).
-    var onRetry: (() -> Void)?
+    public var onRetry: (() -> Void)?
     /// Put a user message's text back in the composer to change it.
-    var onEdit: (() -> Void)?
+    public var onEdit: (() -> Void)?
     /// Fork the chat so an alternative continues apart from this one.
-    var onBranch: (() -> Void)?
+    public var onBranch: (() -> Void)?
 
     /// Which buttons exist — what `MessageView ==` compares (closures
     /// themselves can't be).
-    nonisolated var shape: Int {
+    public nonisolated var shape: Int {
         (onRetry == nil ? 0 : 1) | (onEdit == nil ? 0 : 2) | (onBranch == nil ? 0 : 4)
+    }
+
+    public init(onRetry: (() -> Void)? = nil, onEdit: (() -> Void)? = nil, onBranch: (() -> Void)? = nil) {
+        self.onRetry = onRetry
+        self.onEdit = onEdit
+        self.onBranch = onBranch
     }
 }
 
 /// The toolbar: copy, retry, edit, branch — icon buttons that fade in
 /// when the pointer is over the message, under the reply (assistant) or
 /// under the bubble, right-aligned (user).
-struct MessageToolbar: View {
-    let message: ChatMessage
-    let actions: MessageActions
-    var visible: Bool
+public struct MessageToolbar: View {
+    public let message: ChatMessage
+    public let actions: MessageActions
+    public var visible: Bool
 
     /// The row's height (one `ToolbarIcon`). Copy is always present, so
     /// every toolbar is exactly this tall — what a live message reserves.
-    static let height: CGFloat = 22
+    public static let height: CGFloat = 22
 
     @State private var copied = false
 
     /// The message as plain markdown — prose and code, no step chips.
-    static func copyText(_ message: ChatMessage) -> String {
+    public static func copyText(_ message: ChatMessage) -> String {
         message.blocks.compactMap { block -> String? in
             switch block {
             case let .text(t): ChatChoices.stripping(t)
@@ -46,7 +53,7 @@ struct MessageToolbar: View {
         }.joined(separator: "\n\n")
     }
 
-    var body: some View {
+    public var body: some View {
         HStack(spacing: 2) {
             ToolbarIcon(icon: copied ? "check" : "copy", help: "Copy") {
                 NSPasteboard.general.clearContents()
@@ -75,17 +82,23 @@ struct MessageToolbar: View {
         .animation(.easeOut(duration: 0.12), value: visible)
         .accessibilityHidden(!visible)
     }
+
+    public init(message: ChatMessage, actions: MessageActions, visible: Bool) {
+        self.message = message
+        self.actions = actions
+        self.visible = visible
+    }
 }
 
 /// One toolbar glyph with the hover wash.
-struct ToolbarIcon: View {
-    let icon: String
-    let help: String
-    let action: () -> Void
+public struct ToolbarIcon: View {
+    public let icon: String
+    public let help: String
+    public let action: () -> Void
 
     @State private var hovered = false
 
-    var body: some View {
+    public var body: some View {
         Button(action: action) {
             LucideIcon(icon, size: 13)
                 .foregroundStyle(hovered ? Theme.text : Theme.textSecondary)
@@ -99,5 +112,11 @@ struct ToolbarIcon: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .help(help)
+    }
+
+    public init(icon: String, help: String, action: @escaping () -> Void) {
+        self.icon = icon
+        self.help = help
+        self.action = action
     }
 }

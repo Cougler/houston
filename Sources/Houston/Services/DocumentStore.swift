@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// One markdown document on disk — a project's `docs/<Title>.md` or a

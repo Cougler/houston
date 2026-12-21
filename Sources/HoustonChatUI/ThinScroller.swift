@@ -1,22 +1,23 @@
+import HoustonChatEngine
 import AppKit
 import SwiftUI
 
 /// A minimal scroller: a thin trackless knob that brightens under the
 /// pointer. Swapped onto SwiftUI's backing NSScrollView by
 /// `.thinScrollbar()` — SwiftUI offers no scroller styling of its own.
-final class ThinScroller: NSScroller {
+public final class ThinScroller: NSScroller {
     /// A hairline that never grows under the pointer (the thread panel).
-    var slim = false
+    public var slim = false
     private var hovered = false { didSet { needsDisplay = true } }
     private var tracking: NSTrackingArea?
 
-    override class var isCompatibleWithOverlayScrollers: Bool { true }
+    public override class var isCompatibleWithOverlayScrollers: Bool { true }
 
-    override class func scrollerWidth(
+    public override class func scrollerWidth(
         for controlSize: NSControl.ControlSize, scrollerStyle: NSScroller.Style
     ) -> CGFloat { 10 }
 
-    override func updateTrackingAreas() {
+    public override func updateTrackingAreas() {
         super.updateTrackingAreas()
         if let tracking { removeTrackingArea(tracking) }
         let area = NSTrackingArea(
@@ -28,13 +29,13 @@ final class ThinScroller: NSScroller {
         tracking = area
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true }
-    override func mouseExited(with event: NSEvent) { hovered = false }
+    public override func mouseEntered(with event: NSEvent) { hovered = true }
+    public override func mouseExited(with event: NSEvent) { hovered = false }
 
     // No track — the knob floats alone.
-    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+    public override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
 
-    override func drawKnob() {
+    public override func drawKnob() {
         let knob = rect(for: .knob)
         guard knob.height > 0 else { return }
         let width: CGFloat = slim ? 2 : (hovered ? 5 : 3)
@@ -54,56 +55,56 @@ final class ThinScroller: NSScroller {
 /// No scroller at all — for scroll views whose position is shown some
 /// other way (the chat transcript's jump-dot rail). Scrolling itself is
 /// untouched; only the indicator goes.
-final class HiddenScroller: NSScroller {
-    override class var isCompatibleWithOverlayScrollers: Bool { true }
+public final class HiddenScroller: NSScroller {
+    public override class var isCompatibleWithOverlayScrollers: Bool { true }
 
-    override class func scrollerWidth(
+    public override class func scrollerWidth(
         for controlSize: NSControl.ControlSize, scrollerStyle: NSScroller.Style
     ) -> CGFloat { 0 }
 
-    override func draw(_ dirtyRect: NSRect) {}
-    override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
-    override func drawKnob() {}
+    public override func draw(_ dirtyRect: NSRect) {}
+    public override func drawKnobSlot(in slotRect: NSRect, highlight flag: Bool) {}
+    public override func drawKnob() {}
 }
 
 extension View {
     /// Replaces the enclosing scroll view's vertical scroller with
     /// `ThinScroller`. Attach to the ScrollView's *content* — the
     /// installer resolves the scroll view via `enclosingScrollView`.
-    func thinScrollbar() -> some View {
+    public func thinScrollbar() -> some View {
         background(ScrollerInstaller(hidden: false))
     }
 
     /// A 2pt trackless bar that shows only while scrolling: the overlay
     /// style is forced, so it fades out on its own even when the system
     /// is set to always show scroll bars.
-    func slimScrollbar() -> some View {
+    public func slimScrollbar() -> some View {
         background(ScrollerInstaller(hidden: false, slim: true))
     }
 
     /// Removes the enclosing scroll view's vertical scroller entirely.
-    func hiddenScrollbar() -> some View {
+    public func hiddenScrollbar() -> some View {
         background(ScrollerInstaller(hidden: true))
     }
 }
 
 private struct ScrollerInstaller: NSViewRepresentable {
-    let hidden: Bool
-    var slim = false
+    public let hidden: Bool
+    public var slim = false
 
-    func makeNSView(context: Context) -> InstallerView {
+    public func makeNSView(context: Context) -> InstallerView {
         let view = InstallerView()
         view.wantsHiddenScroller = hidden
         view.slim = slim
         return view
     }
-    func updateNSView(_ view: InstallerView, context: Context) {}
+    public func updateNSView(_ view: InstallerView, context: Context) {}
 
-    final class InstallerView: NSView {
-        var wantsHiddenScroller = false
-        var slim = false
+    public final class InstallerView: NSView {
+        public var wantsHiddenScroller = false
+        public var slim = false
 
-        override func viewDidMoveToWindow() {
+        public override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             // The enclosing scroll view isn't wired up until after this
             // pass settles.

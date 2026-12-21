@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import AppKit
 import SwiftUI
 
@@ -8,13 +9,13 @@ import SwiftUI
 /// the root view (that body is at the type-checker's limit). Click
 /// anywhere or Esc closes; the corner offers Preview for the real file.
 @MainActor
-enum ImageLightbox {
+public enum ImageLightbox {
     private static var window: LightboxWindow?
     private static var resizeObserver: NSObjectProtocol?
 
     /// `openInPreview` hands the picture to Preview (the file, or pasted
     /// bytes written out); nil hides that button.
-    static func show(_ image: NSImage, openInPreview: (() -> Void)? = nil) {
+    public static func show(_ image: NSImage, openInPreview: (() -> Void)? = nil) {
         guard let parent = NSApp.keyWindow ?? NSApp.mainWindow else { return }
         close(animated: false)
         let frame = parent.contentRect(forFrameRect: parent.frame)
@@ -47,7 +48,7 @@ enum ImageLightbox {
         ) { _ in MainActor.assumeIsolated { close(animated: false) } }
     }
 
-    static func close(animated: Bool) {
+    public static func close(animated: Bool) {
         guard let lightbox = window else { return }
         window = nil
         if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) }
@@ -73,22 +74,22 @@ enum ImageLightbox {
 /// Borderless windows refuse key status by default; the lightbox takes
 /// it so Esc reaches it.
 private final class LightboxWindow: NSWindow {
-    var onClose: (() -> Void)?
-    override var canBecomeKey: Bool { true }
+    public var onClose: (() -> Void)?
+    public override var canBecomeKey: Bool { true }
 
-    override func cancelOperation(_ sender: Any?) { onClose?() }
+    public override func cancelOperation(_ sender: Any?) { onClose?() }
 
-    override func keyDown(with event: NSEvent) {
+    public override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 || event.keyCode == 49 { onClose?() } else { super.keyDown(with: event) }
     }
 }
 
 private struct LightboxView: View {
-    let image: NSImage
-    let openInPreview: (() -> Void)?
-    let onClose: () -> Void
+    public let image: NSImage
+    public let openInPreview: (() -> Void)?
+    public let onClose: () -> Void
 
-    var body: some View {
+    public var body: some View {
         GeometryReader { geo in
             ZStack {
                 Color.black.opacity(0.72)

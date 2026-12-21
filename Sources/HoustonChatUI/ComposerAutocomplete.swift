@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import AppKit
 import Combine
 import SwiftUI
@@ -10,27 +11,34 @@ import SwiftUI
 /// row above the input; ↑/↓ move, Tab or Return accept, Esc closes. The
 /// item sources are per harness so another CLI's command surface plugs
 /// in beside Claude's.
-struct ComposerCompletion: Identifiable, Equatable {
-    enum Kind { case command, file }
-    let kind: Kind
+public struct ComposerCompletion: Identifiable, Equatable {
+    public enum Kind { case command, file }
+    public let kind: Kind
     /// What accepting inserts, without the trigger character.
-    let insert: String
-    let title: String
-    let detail: String
-    var id: String { (kind == .command ? "/" : "@") + insert }
+    public let insert: String
+    public let title: String
+    public let detail: String
+    public var id: String { (kind == .command ? "/" : "@") + insert }
+
+    public init(kind: Kind, insert: String, title: String, detail: String) {
+        self.kind = kind
+        self.insert = insert
+        self.title = title
+        self.detail = detail
+    }
 }
 
 /// The token under completion: its trigger, the query typed so far, and
 /// the range of the draft to replace on accept.
-struct CompletionContext: Equatable {
-    let kind: ComposerCompletion.Kind
-    let query: String
-    let range: Range<String.Index>
+public struct CompletionContext: Equatable {
+    public let kind: ComposerCompletion.Kind
+    public let query: String
+    public let range: Range<String.Index>
 
     /// The trailing token of the draft, when it's a completion trigger.
     /// Slash only as the FIRST token (a path mid-sentence isn't a
     /// command); `@` anywhere, as long as it starts a token.
-    static func detect(in draft: String) -> CompletionContext? {
+    public static func detect(in draft: String) -> CompletionContext? {
         guard !draft.isEmpty, !draft.hasSuffix(" "), !draft.hasSuffix("\n") else { return nil }
         let tokenStart = draft.lastIndex(where: { $0 == " " || $0 == "\n" })
             .map { draft.index(after: $0) } ?? draft.startIndex
@@ -45,13 +53,19 @@ struct CompletionContext: Equatable {
         }
         return nil
     }
+
+    public init(kind: ComposerCompletion.Kind, query: String, range: Range<String.Index>) {
+        self.kind = kind
+        self.query = query
+        self.range = range
+    }
 }
 
-enum ComposerCompletions {
+public enum ComposerCompletions {
     /// A project's file list or command list landed (off-main): composers
     /// with an open list for that project re-run their query. A plain
     /// subject, not a published store, so nothing re-renders for it.
-    @MainActor static let updated = PassthroughSubject<String, Never>()
+    @MainActor public static let updated = PassthroughSubject<String, Never>()
 
     /// The last @ query's matches, so a query that only EXTENDS it (the
     /// next keystroke) filters those instead of the whole index. Every
@@ -64,7 +78,7 @@ enum ComposerCompletions {
     /// Items for a context, ranked. Files come from the project index
     /// (async-refreshed; an empty index yields nothing until it loads).
     @MainActor
-    static func items(
+    public static func items(
         for context: CompletionContext, harness: ChatHarness, project: String?
     ) -> [ComposerCompletion] {
         switch context.kind {
@@ -106,12 +120,12 @@ enum ComposerCompletions {
     /// A stable top-k: ties keep their input order, exactly like the
     /// stable full sort it replaces, without sorting every match.
     private struct TopK {
-        let limit: Int
-        private(set) var indices: [Int] = []
+        public let limit: Int
+        public private(set) var indices: [Int] = []
         private var scores: [Int] = []
-        init(limit: Int) { self.limit = limit }
+        public init(limit: Int) { self.limit = limit }
 
-        mutating func insert(_ index: Int, score: Int) {
+        public mutating func insert(_ index: Int, score: Int) {
             if scores.count == limit, let worst = scores.last, score <= worst { return }
             var at = scores.count
             while at > 0, scores[at - 1] < score { at -= 1 }
@@ -136,13 +150,13 @@ enum ComposerCompletions {
     /// Subsequence match with a bias toward the basename and toward
     /// contiguous runs; nil when the query's letters don't all appear
     /// in order.
-    static func fuzzyScore(_ candidate: String, query: String) -> Int? {
+    public static func fuzzyScore(_ candidate: String, query: String) -> Int? {
         score(ProjectFileIndex.Entry(candidate), query.lowercased())
     }
 
     /// `fuzzyScore` over a precomputed entry and an already-lowercased
     /// query: the per-keystroke path allocates nothing per candidate.
-    static func score(_ entry: ProjectFileIndex.Entry, _ q: String) -> Int? {
+    public static func score(_ entry: ProjectFileIndex.Entry, _ q: String) -> Int? {
         guard !q.isEmpty else { return 0 }
         let lower = entry.lower
         if entry.lowerBase.hasPrefix(q) { return 1000 - entry.count }
@@ -167,12 +181,12 @@ enum ComposerCompletions {
 /// Read off the main thread: a stale or missing entry answers with what
 /// it has and reloads in the background (`ComposerCompletions.updated`
 /// re-runs the open list when it lands).
-enum CommandCatalog {
+public enum CommandCatalog {
     @MainActor private static var cache: [String: (at: Date, items: [ComposerCompletion])] = [:]
     @MainActor private static var loading: Set<String> = []
 
     @MainActor
-    static func commands(for harness: ChatHarness, project: String?) -> [ComposerCompletion] {
+    public static func commands(for harness: ChatHarness, project: String?) -> [ComposerCompletion] {
         guard harness == .claude else { return [] }
         let key = project ?? ""
         let hit = cache[key]
@@ -185,7 +199,7 @@ enum CommandCatalog {
     /// Warm the list (the composer calls this on mount) so the first `/`
     /// already has it.
     @MainActor
-    static func prefetch(project: String?) {
+    public static func prefetch(project: String?) {
         let key = project ?? ""
         if let hit = cache[key], Date().timeIntervalSince(hit.at) < 20 { return }
         guard !loading.contains(key) else { return }
@@ -255,20 +269,20 @@ enum CommandCatalog {
 /// every 30s of plain typing). Not observable: a landed list is
 /// announced on `ComposerCompletions.updated`.
 @MainActor
-final class ProjectFileIndex {
-    static let shared = ProjectFileIndex()
+public final class ProjectFileIndex {
+    public static let shared = ProjectFileIndex()
 
     /// One indexed path with what scoring needs, computed once per index
     /// instead of per candidate per keystroke.
-    struct Entry: Sendable {
-        let path: String
-        let lower: String
-        let lowerBase: String
-        let base: String
-        let dir: String
-        let count: Int
+    public struct Entry: Sendable {
+        public let path: String
+        public let lower: String
+        public let lowerBase: String
+        public let base: String
+        public let dir: String
+        public let count: Int
 
-        nonisolated init(_ path: String) {
+        public nonisolated init(_ path: String) {
             self.path = path
             lower = path.lowercased()
             lowerBase = (lower as NSString).lastPathComponent
@@ -285,7 +299,7 @@ final class ProjectFileIndex {
     private var refreshedAt: [String: Date] = [:]
     private var inFlight: Set<String> = []
 
-    func files(for project: String) -> [Entry] {
+    public func files(for project: String) -> [Entry] {
         let stale = refreshedAt[project].map { Date().timeIntervalSince($0) > 30 } ?? true
         if stale, !inFlight.contains(project) {
             inFlight.insert(project)
@@ -298,7 +312,7 @@ final class ProjectFileIndex {
         return lists[project] ?? []
     }
 
-    func generation(for project: String) -> Int { generations[project] ?? 0 }
+    public func generation(for project: String) -> Int { generations[project] ?? 0 }
 
     private func store(_ paths: [String], _ entries: [Entry], for project: String) {
         refreshedAt[project] = Date()
@@ -348,12 +362,12 @@ final class ProjectFileIndex {
 }
 
 /// The completion list rendered above the composer's input.
-struct CompletionListView: View {
-    let items: [ComposerCompletion]
-    let selected: Int
-    let onPick: (ComposerCompletion) -> Void
+public struct CompletionListView: View {
+    public let items: [ComposerCompletion]
+    public let selected: Int
+    public let onPick: (ComposerCompletion) -> Void
 
-    var body: some View {
+    public var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                 Button { onPick(item) } label: {
@@ -396,6 +410,12 @@ struct CompletionListView: View {
         )
         .frame(maxWidth: 520, alignment: .leading)
     }
+
+    public init(items: [ComposerCompletion], selected: Int, onPick: @escaping (ComposerCompletion) -> Void) {
+        self.items = items
+        self.selected = selected
+        self.onPick = onPick
+    }
 }
 
 /// Lists in the composer's plain text field: `- ` / `* ` at a line's
@@ -404,17 +424,17 @@ struct CompletionListView: View {
 /// nest. Bullets go out as markdown `- `, so the transcript renders a
 /// real list.
 @MainActor
-enum ComposerLists {
+public enum ComposerLists {
     private static let marker = try! NSRegularExpression(pattern: #"^([ \t]*)(•|[-*]|(\d+)([.)]))[ ]"#)
 
     private struct Item {
-        let lineStart: Int
-        let indent: String
-        let token: String
-        let number: Int?
-        let delimiter: String
-        let markerLength: Int
-        let isEmpty: Bool
+        public let lineStart: Int
+        public let indent: String
+        public let token: String
+        public let number: Int?
+        public let delimiter: String
+        public let markerLength: Int
+        public let isEmpty: Bool
     }
 
     private static func editor() -> NSTextView? {
@@ -445,7 +465,7 @@ enum ComposerLists {
     }
 
     /// Shift+Return. True when the list took the keystroke.
-    static func continueList() -> Bool {
+    public static func continueList() -> Bool {
         guard let editor = editor(), let item = item(in: editor) else { return false }
         if item.isEmpty {
             // Empty item: the list ends, the marker goes.
@@ -464,7 +484,7 @@ enum ComposerLists {
     }
 
     /// Tab / Shift+Tab on a list line. True when it nested the item.
-    static func indent(outdent: Bool) -> Bool {
+    public static func indent(outdent: Bool) -> Bool {
         guard let editor = editor(), let item = item(in: editor) else { return false }
         if outdent {
             guard !item.indent.isEmpty else { return true }
@@ -479,7 +499,7 @@ enum ComposerLists {
 
     /// After an edit: `- ` or `* ` just typed at a line's start turns
     /// into a bullet.
-    static func promoteBullet() {
+    public static func promoteBullet() {
         guard let editor = editor() else { return }
         let range = editor.selectedRange()
         guard range.length == 0, range.location >= 2 else { return }
@@ -491,7 +511,7 @@ enum ComposerLists {
     }
 
     /// What the model receives: bullets back to markdown dashes.
-    nonisolated static func outgoing(_ text: String) -> String {
+    public nonisolated static func outgoing(_ text: String) -> String {
         guard text.contains("•") else { return text }
         return text.replacingOccurrences(
             of: #"(?m)^([ \t]*)• "#, with: "$1- ", options: .regularExpression

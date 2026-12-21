@@ -13,69 +13,86 @@ import Foundation
 /// `tool_use_result` (structured: Edit's `structuredPatch`, Bash's
 /// `stdout`/`stderr`, Read's `file.content`), the transcript line keeps
 /// the same object under `toolUseResult`.
-struct ToolCall: Identifiable, Equatable {
-    enum Kind: String, Equatable {
+public struct ToolCall: Identifiable, Equatable, Sendable {
+    public enum Kind: String, Equatable, Sendable {
         case read, edit, write, shell, search, fetch, agent, todo, question, plan, skill, think, other
     }
-    enum Status: Equatable { case running, done, failed }
+    public enum Status: Equatable, Sendable { case running, done, failed }
 
-    let id: String
+    public let id: String
     /// The harness's own tool name ("Edit", "mcp__github__create_issue").
-    let name: String
-    var kind: Kind
+    public let name: String
+    public var kind: Kind
     /// One line, in words: "Edit ChatView.swift", "Run npm test".
-    var title: String
+    public var title: String
     /// A second line when the title isn't the whole story: the command,
     /// the pattern, the URL.
-    var detail: String = ""
-    var filePath: String?
-    var command: String?
+    public var detail: String = ""
+    public var filePath: String?
+    public var command: String?
     /// An edit's change, or a written file as all-added lines.
-    var diff: FileDiff?
+    public var diff: FileDiff?
     /// Prose the call carries: a thinking summary, an agent's prompt, a
     /// plan's markdown.
-    var content: String?
+    public var content: String?
     /// What came back, capped (`outputTruncated`): stdout, search hits,
     /// a read excerpt, an agent's report.
-    var output: String?
-    var outputTruncated = false
-    var isError = false
-    var todos: [TodoItem] = []
-    var questions: [Question] = []
-    var status: Status = .running
+    public var output: String?
+    public var outputTruncated = false
+    public var isError = false
+    public var todos: [TodoItem] = []
+    public var questions: [Question] = []
+    public var status: Status = .running
     /// The raw input, for the card's "raw" view and for approval
     /// echoes.
-    var inputJSON: String?
+    public var inputJSON: String?
 
-    struct TodoItem: Equatable, Identifiable {
-        enum State: String { case pending, inProgress = "in_progress", completed }
-        let content: String
-        let state: State
-        var id: String { content }
+    public struct TodoItem: Equatable, Identifiable, Sendable {
+        public enum State: String, Sendable { case pending, inProgress = "in_progress", completed }
+        public let content: String
+        public let state: State
+        public var id: String { content }
+
+        public init(content: String, state: State) {
+            self.content = content
+            self.state = state
+        }
     }
 
     /// An AskUserQuestion question: the prompt, its chip header, the
     /// options offered, whether several may be picked.
-    struct Question: Equatable, Identifiable {
-        struct Option: Equatable, Identifiable {
-            let label: String
-            let description: String
-            var id: String { label }
+    public struct Question: Equatable, Identifiable, Sendable {
+        public struct Option: Equatable, Identifiable, Sendable {
+            public let label: String
+            public let description: String
+            public var id: String { label }
+
+            public init(label: String, description: String) {
+                self.label = label
+                self.description = description
+            }
         }
-        let text: String
-        let header: String
-        let options: [Option]
-        let multiSelect: Bool
-        var id: String { text }
+        public let text: String
+        public let header: String
+        public let options: [Option]
+        public let multiSelect: Bool
+        public var id: String { text }
+
+        public init(text: String, header: String, options: [Option], multiSelect: Bool) {
+            self.text = text
+            self.header = header
+            self.options = options
+            self.multiSelect = multiSelect
+        }
     }
 
     /// A chip-only call for harnesses that give a name and a line.
-    static func simple(id: String = UUID().uuidString, name: String, detail: String, kind: Kind = .other) -> ToolCall {
+    public static func simple(id: String = UUID().uuidString, name: String, detail: String, kind: Kind = .other) -> ToolCall {
         ToolCall(id: id, name: name, kind: kind, title: detail.isEmpty ? name : name + " · " + detail, status: .done)
     }
 
     /// A finished thinking block as a step.
-    static func thinking(id: String = UUID().uuidString, text: String) -> ToolCall {
+    public static func thinking(id: String = UUID().uuidString, text: String) -> ToolCall {
         ToolCall(
             id: id, name: "Thinking", kind: .think,
             title: ChatArchive.thinkingBrief(text), content: text, status: .done
@@ -84,7 +101,7 @@ struct ToolCall: Identifiable, Equatable {
 
     /// The chip line the old `.tool(name:detail:)` block drew, kept for
     /// transplants and markdown export.
-    var chipText: String {
+    public var chipText: String {
         switch kind {
         case .think: "Thinking · " + title
         default: detail.isEmpty ? title : title + " · " + detail
@@ -92,33 +109,45 @@ struct ToolCall: Identifiable, Equatable {
     }
 
     /// "+12 −3" for an edit; nil otherwise.
-    var changeCounts: (added: Int, removed: Int)? {
+    public var changeCounts: (added: Int, removed: Int)? {
         guard let diff else { return nil }
         return (diff.added, diff.removed)
     }
 }
 
 /// A unified diff for one file, in hunks of typed lines.
-struct FileDiff: Equatable {
-    struct Line: Equatable, Identifiable {
-        enum Kind: Equatable { case context, added, removed }
-        let kind: Kind
-        let text: String
-        let id: Int
-    }
-    struct Hunk: Equatable, Identifiable {
-        let oldStart: Int
-        let newStart: Int
-        var lines: [Line]
-        var id: Int { oldStart * 100_000 + newStart }
-    }
-    var hunks: [Hunk]
+public struct FileDiff: Equatable, Sendable {
+    public struct Line: Equatable, Identifiable, Sendable {
+        public enum Kind: Equatable, Sendable { case context, added, removed }
+        public let kind: Kind
+        public let text: String
+        public let id: Int
 
-    var added: Int { hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .added }.count } }
-    var removed: Int { hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .removed }.count } }
+        public init(kind: Kind, text: String, id: Int) {
+            self.kind = kind
+            self.text = text
+            self.id = id
+        }
+    }
+    public struct Hunk: Equatable, Identifiable, Sendable {
+        public let oldStart: Int
+        public let newStart: Int
+        public var lines: [Line]
+        public var id: Int { oldStart * 100_000 + newStart }
+
+        public init(oldStart: Int, newStart: Int, lines: [Line]) {
+            self.oldStart = oldStart
+            self.newStart = newStart
+            self.lines = lines
+        }
+    }
+    public var hunks: [Hunk]
+
+    public var added: Int { hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .added }.count } }
+    public var removed: Int { hunks.reduce(0) { $0 + $1.lines.filter { $0.kind == .removed }.count } }
 
     /// A whole file as one added hunk (a created file).
-    static func created(_ content: String) -> FileDiff {
+    public static func created(_ content: String) -> FileDiff {
         let lines = content.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         var body = lines
         if body.last == "" { body.removeLast() }
@@ -130,7 +159,7 @@ struct FileDiff: Equatable {
 
     /// Claude's `structuredPatch` (jsdiff hunks: `lines` prefixed with
     /// ' ', '+' or '-').
-    static func fromStructuredPatch(_ raw: Any?) -> FileDiff? {
+    public static func fromStructuredPatch(_ raw: Any?) -> FileDiff? {
         guard let hunks = raw as? [[String: Any]], !hunks.isEmpty else { return nil }
         var out: [Hunk] = []
         var counter = 0
@@ -158,7 +187,7 @@ struct FileDiff: Equatable {
     /// result lands, or any harness that gives before/after). LCS over
     /// lines; past `maxLines` on either side it degrades to "all removed,
     /// all added" rather than an O(n·m) table.
-    static func between(_ old: String, _ new: String, maxLines: Int = 600) -> FileDiff {
+    public static func between(_ old: String, _ new: String, maxLines: Int = 600) -> FileDiff {
         func split(_ s: String) -> [String] {
             var lines = s.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
             if lines.last == "" { lines.removeLast() }
@@ -202,6 +231,10 @@ struct FileDiff: Equatable {
         while j < m { add(.added, b[j]); j += 1 }
         return FileDiff(hunks: [Hunk(oldStart: 1, newStart: 1, lines: lines)])
     }
+
+    public init(hunks: [Hunk]) {
+        self.hunks = hunks
+    }
 }
 
 // MARK: - Claude adapter
@@ -209,9 +242,9 @@ struct FileDiff: Equatable {
 extension ToolCall {
     /// Output kept per call: enough to read, never a 2MB build log in a
     /// SwiftUI Text.
-    static let outputCap = 12_000
+    public static let outputCap = 12_000
 
-    static func capped(_ text: String) -> (String, Bool) {
+    public static func capped(_ text: String) -> (String, Bool) {
         guard text.count > outputCap else { return (text, false) }
         return (String(text.prefix(outputCap)), true)
     }
@@ -231,7 +264,7 @@ extension ToolCall {
     /// (and the approval prompt) shows the change before the tool runs;
     /// the result's `structuredPatch` replaces it with exact line numbers
     /// and context when it lands.
-    static func fromClaude(id: String, name: String, input: [String: Any]) -> ToolCall {
+    public static func fromClaude(id: String, name: String, input: [String: Any]) -> ToolCall {
         func str(_ key: String) -> String? {
             (input[key] as? String).flatMap { $0.isEmpty ? nil : $0 }
         }
@@ -377,7 +410,7 @@ extension ToolCall {
 
     /// A Claude `tool_result` block (+ the structured `toolUseResult`
     /// riding the line) applied to its call.
-    mutating func applyClaudeResult(block: [String: Any], structured: Any?) {
+    public mutating func applyClaudeResult(block: [String: Any], structured: Any?) {
         isError = block["is_error"] as? Bool ?? false
         status = isError ? .failed : .done
         var text = ""

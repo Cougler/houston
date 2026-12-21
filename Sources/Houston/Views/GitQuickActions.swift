@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// Git in words (2026-10-23). The same four actions in two homes: the

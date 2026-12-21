@@ -1,3 +1,6 @@
+import HoustonTerminal
+import HoustonChatUI
+import HoustonChatEngine
 import AppKit
 import GhosttyTheme
 import SwiftUI

@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// The MCPs workspace module (2026-12-18): the MCP servers of the chat on

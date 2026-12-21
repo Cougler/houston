@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Claude Code's `statusLine` hook, repurposed as Houston's data feed.

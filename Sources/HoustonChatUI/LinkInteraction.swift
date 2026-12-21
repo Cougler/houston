@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import AppKit
 import SwiftUI
 
@@ -7,11 +8,11 @@ import SwiftUI
 /// the selection layer. The same string is laid out with TextKit at the
 /// view's width (same fonts, same fixed line height as
 /// `selectionStable`) to find the character under the pointer.
-struct LinkInteraction: ViewModifier {
-    let text: AttributedString
-    let size: CGFloat
-    var weight: Font.Weight = .regular
-    var spacing: CGFloat = 0
+public struct LinkInteraction: ViewModifier {
+    public let text: AttributedString
+    public let size: CGFloat
+    public var weight: Font.Weight = .regular
+    public var spacing: CGFloat = 0
     /// Held by reference and never observed: hover and layout changes
     /// re-render nothing (the pointer crosses paragraphs constantly
     /// while a chat scrolls).
@@ -20,7 +21,7 @@ struct LinkInteraction: ViewModifier {
     @Environment(\.chatProjectRoot) private var root
 
     @ViewBuilder
-    func body(content: Content) -> some View {
+    public func body(content: Content) -> some View {
         if !BenchFlags.off.contains("links"), text.runs.contains(where: { $0.link != nil }) {
             let box = box
             content
@@ -64,23 +65,30 @@ struct LinkInteraction: ViewModifier {
         }
         return box.layout?.url(at: point)
     }
+
+    public init(text: AttributedString, size: CGFloat, weight: Font.Weight = .regular, spacing: CGFloat = 0) {
+        self.text = text
+        self.size = size
+        self.weight = weight
+        self.spacing = spacing
+    }
 }
 
-final class LinkHoverBox {
-    var width: CGFloat = 0
-    var overLink = false
-    var layout: LinkLayout?
+public final class LinkHoverBox {
+    public var width: CGFloat = 0
+    public var overLink = false
+    public var layout: LinkLayout?
 }
 
 /// One paragraph laid out by TextKit, only for hit-testing links.
-final class LinkLayout {
-    let text: AttributedString
-    let width: CGFloat
+public final class LinkLayout {
+    public let text: AttributedString
+    public let width: CGFloat
     private let storage: NSTextStorage
     private let manager = NSLayoutManager()
     private let container: NSTextContainer
 
-    init(text: AttributedString, size: CGFloat, weight: Font.Weight, spacing: CGFloat, width: CGFloat) {
+    public init(text: AttributedString, size: CGFloat, weight: Font.Weight, spacing: CGFloat, width: CGFloat) {
         self.text = text
         self.width = width
         let base = NSFont.systemFont(ofSize: size, weight: weight == .semibold ? .semibold : .regular)
@@ -115,7 +123,7 @@ final class LinkLayout {
         manager.ensureLayout(for: container)
     }
 
-    func url(at point: CGPoint) -> URL? {
+    public func url(at point: CGPoint) -> URL? {
         guard storage.length > 0 else { return nil }
         var fraction: CGFloat = 0
         let glyph = manager.glyphIndex(for: point, in: container, fractionOfDistanceThroughGlyph: &fraction)
@@ -134,10 +142,10 @@ final class LinkLayout {
 /// Both the tap and SwiftUI's own link handling can fire for one click;
 /// the second open of the same URL within a beat is dropped.
 @MainActor
-enum LinkOpener {
+public enum LinkOpener {
     private static var last: (URL, Date)?
 
-    static func open(_ url: URL, root: String? = nil) {
+    public static func open(_ url: URL, root: String? = nil) {
         if let (prev, at) = last, prev == url, Date().timeIntervalSince(at) < 0.8 { return }
         last = (url, Date())
         // A file reference (`[x](Sources/x.swift:42)`, the form Houston's
@@ -147,7 +155,7 @@ enum LinkOpener {
         // thing.
         if let file = FileLink.resolve(url, root: root) {
             if FileManager.default.fileExists(atPath: file.path) {
-                Actions.openInEditor(path: file.path, line: file.line)
+                ChatUI.openFile(file.path, file.line)
             }
             return
         }
@@ -157,8 +165,8 @@ enum LinkOpener {
 
 /// A link target that names a file: no scheme (relative or absolute
 /// path) or `file:`, with an optional `:line[:col]` or `#L42` suffix.
-enum FileLink {
-    nonisolated static func resolve(_ url: URL, root: String?) -> (path: String, line: Int?)? {
+public enum FileLink {
+    public nonisolated static func resolve(_ url: URL, root: String?) -> (path: String, line: Int?)? {
         var target: String
         if url.scheme == nil {
             target = url.relativeString
@@ -199,11 +207,11 @@ enum FileLink {
 /// The working directory of the chat a view renders, so relative file
 /// links in its messages resolve against the right project.
 private struct ChatProjectRootKey: EnvironmentKey {
-    static let defaultValue: String? = nil
+    public static let defaultValue: String? = nil
 }
 
 extension EnvironmentValues {
-    var chatProjectRoot: String? {
+    public var chatProjectRoot: String? {
         get { self[ChatProjectRootKey.self] }
         set { self[ChatProjectRootKey.self] = newValue }
     }
@@ -211,8 +219,8 @@ extension EnvironmentValues {
 
 /// Parts the scroll benchmark can switch off (`HOUSTON_BENCH_OFF`,
 /// comma-separated). Empty in normal runs.
-enum BenchFlags {
-    static let off: Set<String> = Set(
+public enum BenchFlags {
+    public static let off: Set<String> = Set(
         (ProcessInfo.processInfo.environment["HOUSTON_BENCH_OFF"] ?? "")
             .split(separator: ",").map(String.init)
     )

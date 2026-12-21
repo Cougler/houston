@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// A sealed chat — the object an inactive conversation collapses into.
@@ -45,19 +47,11 @@ extension Notification.Name {
     /// Stage a capsule as a composer attachment chip (`object` is the
     /// `ChatCapsule`).
     static let houstonComposerAttachCapsule = Notification.Name("houstonComposerAttachCapsule")
-    /// Open a capsule's transcript in the right sheet (`object` is the
-    /// capsule's source-file path) — posted by chips in chat transcripts.
-    static let houstonOpenCapsule = Notification.Name("houstonOpenCapsule")
     /// A chat continued under a new transcript file (context rollover,
     /// cross-harness transplant) — `userInfo` carries "project"/"file".
     /// The main window retargets `chatTarget` so the sidebar highlight
     /// follows the conversation instead of pointing at the sealed file.
     static let houstonChatRekeyed = Notification.Name("houstonChatRekeyed")
-    /// A chat's permission mode changed outside its composer (the approval
-    /// card's "Auto"). Object: the `ChatAgentSession`; userInfo "mode":
-    /// the `ChatPermissionMode` raw value. The composer on that session
-    /// adopts it so its chip reads true.
-    static let houstonChatPermissionChanged = Notification.Name("houstonChatPermissionChanged")
     /// Focus the visible chat's composer — posted when the user clicks a
     /// project or a chat, so they can type straight away.
     static let houstonFocusComposer = Notification.Name("houstonFocusComposer")

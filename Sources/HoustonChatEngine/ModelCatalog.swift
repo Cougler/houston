@@ -21,23 +21,21 @@ import Foundation
 ///     { "claude": [{"label": "Fable 5", "arg": "fable"}, …],
 ///       "openai": [{"label": "GPT-6 Astra", "arg": "gpt-6-astra"}, …] }
 @MainActor
-final class ModelCatalog: ObservableObject {
-    static let shared = ModelCatalog()
+public final class ModelCatalog: ObservableObject {
+    public static let shared = ModelCatalog()
 
     /// Bumped when an overlay lands — observers re-derive their menus.
-    @Published private(set) var revision = 0
-    @Published private(set) var refreshing = false
-    @Published private(set) var lastError: String?
+    @Published public private(set) var revision = 0
+    @Published public private(set) var refreshing = false
+    @Published public private(set) var lastError: String?
 
-    static let curatedURL = URL(
+    public static let curatedURL = URL(
         string: "https://raw.githubusercontent.com/Cougler/houston/main/models.json"
     )!
-    static let discoveryURL = URL(string: "https://models.dev/api.json")!
+    public static let discoveryURL = URL(string: "https://models.dev/api.json")!
 
     private static var cacheURL: URL {
-        URL(fileURLWithPath:
-            ("~/Library/Application Support/Houston/models.json" as NSString)
-                .expandingTildeInPath)
+        ChatEngine.supportFile("models.json")
     }
 
     private init() {
@@ -49,7 +47,7 @@ final class ModelCatalog: ObservableObject {
         }
     }
 
-    func refresh() {
+    public func refresh() {
         guard !refreshing else { return }
         refreshing = true
         lastError = nil
@@ -135,9 +133,9 @@ final class ModelCatalog: ObservableObject {
     // MARK: - Discovery (models.dev)
 
     private struct Found {
-        let id: String
-        let label: String
-        let released: String  // ISO date, lexically sortable
+        public let id: String
+        public let label: String
+        public let released: String  // ISO date, lexically sortable
     }
 
     /// Current-generation chat models from one models.dev provider that

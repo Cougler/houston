@@ -11,35 +11,40 @@ import AppKit
 /// 2026-09-14: xAI answers 422 on an empty POST there (endpoint real),
 /// Gemini 404s (chat completions only), DeepSeek is a catch-all 401
 /// (unknowable without a key — wired optimistically).
-struct ChatProvider: Identifiable {
-    struct ProviderModel {
-        let label: String
-        let arg: String
+public struct ChatProvider: Identifiable, Sendable {
+    public struct ProviderModel: Sendable {
+        public let label: String
+        public let arg: String
+
+        public init(label: String, arg: String) {
+            self.label = label
+            self.arg = arg
+        }
     }
 
     /// codex `model_providers` key, and the key-store key.
-    let id: String
-    let name: String
+    public let id: String
+    public let name: String
     /// Which harness runs this provider's models. Grok/DeepSeek ride the
     /// codex custom-provider rail; Gemini has its own ACP harness.
-    var harness: ChatHarness = .codex
-    let baseURL: String
+    public var harness: ChatHarness = .codex
+    public let baseURL: String
     /// Env var codex reads the API key from (`env_key`) — set on the
     /// app-server spawn, never written to any config file.
-    let envKey: String
+    public let envKey: String
     /// The provider's key console — the browser side of sign-in.
-    let consoleURL: String
-    let compatible: Bool
+    public let consoleURL: String
+    public let compatible: Bool
     /// True when the provider's CLI offers a real browser OAuth Houston
     /// can drive (Gemini via ACP `authenticate`) — shown alongside the
     /// key-paste path.
-    var oauth: Bool = false
-    let models: [ProviderModel]
+    public var oauth: Bool = false
+    public let models: [ProviderModel]
 
     /// Grok Build (`grok agent stdio`) — xAI's official ACP coding agent.
     /// Its own CLI owns auth (browser OAuth via `grok login`) and the
     /// sandbox, exactly like the Gemini path.
-    static let grok = ChatProvider(
+    public static let grok = ChatProvider(
         id: "xai", name: "Grok",
         harness: .grok,
         baseURL: "https://api.x.ai/v1",
@@ -54,7 +59,7 @@ struct ChatProvider: Identifiable {
         ]
     )
 
-    static let gemini = ChatProvider(
+    public static let gemini = ChatProvider(
         id: "gemini", name: "Gemini",
         harness: .gemini,
         baseURL: "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -71,7 +76,7 @@ struct ChatProvider: Identifiable {
         ]
     )
 
-    static let deepseek = ChatProvider(
+    public static let deepseek = ChatProvider(
         id: "deepseek", name: "DeepSeek",
         baseURL: "https://api.deepseek.com/v1",
         envKey: "DEEPSEEK_API_KEY",
@@ -83,10 +88,22 @@ struct ChatProvider: Identifiable {
         ]
     )
 
-    static let cloud: [ChatProvider] = [grok, gemini, deepseek]
+    public static let cloud: [ChatProvider] = [grok, gemini, deepseek]
 
-    static func by(id: String) -> ChatProvider? {
+    public static func by(id: String) -> ChatProvider? {
         cloud.first { $0.id == id }
+    }
+
+    public init(id: String, name: String, harness: ChatHarness = .codex, baseURL: String, envKey: String, consoleURL: String, compatible: Bool, oauth: Bool = false, models: [ProviderModel]) {
+        self.id = id
+        self.name = name
+        self.harness = harness
+        self.baseURL = baseURL
+        self.envKey = envKey
+        self.consoleURL = consoleURL
+        self.compatible = compatible
+        self.oauth = oauth
+        self.models = models
     }
 }
 
@@ -94,23 +111,21 @@ struct ChatProvider: Identifiable {
 /// under Application Support (the same convention the CLIs themselves
 /// use for their auth files) and reach codex as env vars on the spawn.
 @MainActor
-final class ProviderAuthStore: ObservableObject {
-    static let shared = ProviderAuthStore()
+public final class ProviderAuthStore: ObservableObject {
+    public static let shared = ProviderAuthStore()
 
-    @Published private(set) var keys: [String: String] = [:]
+    @Published public private(set) var keys: [String: String] = [:]
 
     /// The provider whose API-key dialog is up — set by `beginSignIn`,
     /// rendered by the main window's modal layer (the native NSAlert this
     /// replaced looked nothing like Houston's dialogs).
-    @Published var keyPrompt: ChatProvider?
+    @Published public var keyPrompt: ChatProvider?
 
     private static var fileURL: URL {
-        FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask
-        )[0].appendingPathComponent("Houston/provider-keys.json")
+        ChatEngine.supportFile("provider-keys.json")
     }
 
-    init() {
+    public init() {
         if let data = try? Data(contentsOf: Self.fileURL),
            let stored = try? JSONDecoder().decode([String: String].self, from: data) {
             keys = stored
@@ -122,7 +137,7 @@ final class ProviderAuthStore: ObservableObject {
     /// it as signed in. Derived, never saved to our file. Re-run while a
     /// sign-in is in flight: the CLI writes the cache when the user
     /// finishes in the browser, and nothing else tells us.
-    func recheckCLICredentials() {
+    public func recheckCLICredentials() {
         if keys[ChatProvider.gemini.id] == nil,
            FileManager.default.fileExists(
                atPath: NSHomeDirectory() + "/.gemini/oauth_creds.json") {
@@ -135,20 +150,20 @@ final class ProviderAuthStore: ObservableObject {
         }
     }
 
-    func signedIn(_ id: String) -> Bool {
+    public func signedIn(_ id: String) -> Bool {
         keys[id]?.isEmpty == false
     }
 
-    func key(for id: String) -> String? {
+    public func key(for id: String) -> String? {
         keys[id].flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    func setKey(_ key: String, for id: String) {
+    public func setKey(_ key: String, for id: String) {
         keys[id] = key
         save()
     }
 
-    func clearKey(for id: String) {
+    public func clearKey(for id: String) {
         keys.removeValue(forKey: id)
         save()
     }
@@ -179,12 +194,12 @@ final class ProviderAuthStore: ObservableObject {
     /// API-key sign-in: the browser opens at the provider's console for
     /// the actual login; the in-window dialog stays up so the minted key
     /// has a place to land when the user comes back.
-    func beginSignIn(_ provider: ChatProvider) {
+    public func beginSignIn(_ provider: ChatProvider) {
         openConsole(provider)
         keyPrompt = provider
     }
 
-    func openConsole(_ provider: ChatProvider) {
+    public func openConsole(_ provider: ChatProvider) {
         if let url = URL(string: provider.consoleURL) {
             NSWorkspace.shared.open(url)
         }
@@ -194,43 +209,31 @@ final class ProviderAuthStore: ObservableObject {
     /// terminal (NOT a headless Process): the terminal has the user's
     /// full shell env — codex is a node shim that dies without it — and
     /// the flow's output is visible instead of silently swallowed.
-    func signInOpenAI() {
-        NotificationCenter.default.post(
-            name: .houstonRunLoginCommand, object: nil,
-            userInfo: ["command": "codex login"]
-        )
+    public func signInOpenAI() {
+        ChatEngine.runInTerminal("codex login")
     }
 
-    func signOutOpenAI() {
-        NotificationCenter.default.post(
-            name: .houstonRunLoginCommand, object: nil,
-            userInfo: ["command": "codex logout"]
-        )
+    public func signOutOpenAI() {
+        ChatEngine.runInTerminal("codex logout")
     }
 
     /// Codex holds its own credential; its auth file is the truth.
-    var codexSignedIn: Bool {
+    public var codexSignedIn: Bool {
         FileManager.default.fileExists(
             atPath: NSHomeDirectory() + "/.codex/auth.json")
     }
 
     /// Claude's /login flow needs the CLI's own TUI (browser OAuth with a
     /// paste-back code) — run it in a Houston terminal.
-    func signInClaude() {
-        NotificationCenter.default.post(
-            name: .houstonRunLoginCommand, object: nil,
-            userInfo: ["command": "claude /login"]
-        )
+    public func signInClaude() {
+        ChatEngine.runInTerminal("claude /login")
     }
 
     /// Install Claude Code with Anthropic's official installer, run in a
     /// Houston terminal (the home pane) so the user watches it happen and
     /// can answer anything it asks.
-    func installClaude() {
-        NotificationCenter.default.post(
-            name: .houstonRunLoginCommand, object: nil,
-            userInfo: ["command": "curl -fsSL https://claude.ai/install.sh | bash"]
-        )
+    public func installClaude() {
+        ChatEngine.runInTerminal("curl -fsSL https://claude.ai/install.sh | bash")
     }
 
     /// Retained while Google's OAuth round-trip is in flight — a running
@@ -242,7 +245,7 @@ final class ProviderAuthStore: ObservableObject {
     /// `oauth-personal` opens Google's login in the browser and answers
     /// only when the user finishes there. The CLI caches the credential
     /// itself (~/.gemini), so the gemini CLI is signed in everywhere.
-    func signInGemini() {
+    public func signInGemini() {
         guard let binary = AgentTransport.resolveBinary("gemini") else {
             let alert = NSAlert()
             alert.messageText = "Gemini CLI not installed"

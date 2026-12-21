@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import AppKit
 
 let app = NSApplication.shared
@@ -11,6 +13,8 @@ app.setActivationPolicy(.regular)
 // System / Light / Dark, from settings (nil follows the system). All chrome
 // colors are dynamic (`Theme`), so the override restyles everything.
 app.appearance = HoustonSettings.read().nsAppearance
+// The chat engine's hooks into Houston, before any chat or self-test.
+MainActor.assumeIsolated { HoustonChatSetup.install() }
 // Headless editor checks (see `DocumentSelfTest`) — exits without a window.
 if ProcessInfo.processInfo.environment["HOUSTON_DOC_SELFTEST"] == "1" {
     exit(DocumentSelfTest.run())

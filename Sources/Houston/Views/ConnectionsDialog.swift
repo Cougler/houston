@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// The Connections dialog (2026-12-14): every service the chat models

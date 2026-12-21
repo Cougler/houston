@@ -2,7 +2,7 @@ import Foundation
 
 extension String {
     /// `~` -> `$HOME`, leaving other path components untouched.
-    var expandingTildePath: String {
+    public var expandingTildePath: String {
         (self as NSString).expandingTildeInPath
     }
 
@@ -11,7 +11,7 @@ extension String {
     /// they leave `$(…)`, backticks and `\` live, so a hostile branch
     /// name or pasted URL executes when the line hits the pty. Pair with
     /// `strippingTerminalControls` for anything not typed by the user.
-    var shellQuoted: String {
+    public var shellQuoted: String {
         "'" + replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
 
@@ -20,7 +20,7 @@ extension String {
     /// (`ESC [ 2 0 1 ~`) and a raw CR then submits whatever follows to
     /// the shell — so page-derived or repo-derived strings must pass
     /// through here before they reach a pane.
-    var strippingTerminalControls: String {
+    public var strippingTerminalControls: String {
         String(String.UnicodeScalarView(unicodeScalars.filter {
             $0 == "\t" || $0 == "\n"
                 || $0.properties.generalCategory != .control

@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// First-launch onboarding: a full-window takeover on the empty-state sky.

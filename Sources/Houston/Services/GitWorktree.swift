@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// One linked worktree: a second checkout of a repo in its own folder,

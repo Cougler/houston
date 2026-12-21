@@ -1,3 +1,6 @@
+import HoustonTerminal
+import HoustonChatUI
+import HoustonChatEngine
 import AppKit
 import Foundation
 
@@ -291,4 +294,75 @@ extension Notification.Name {
     static let houstonOpenDocument = Notification.Name("houstonOpenDocument")
     /// Bring a project's terminal on screen. userInfo: path, tab (UUID, optional).
     static let houstonShowTerminal = Notification.Name("houstonShowTerminal")
+}
+
+/// `HoustonMCP`, handed to the chat engine as its in-process tool server.
+@MainActor
+final class HoustonToolServer: ChatToolServer {
+    let name = HoustonMCP.serverName
+    func handle(
+        _ message: [String: Any], session: ChatAgentSession, projectPath: String
+    ) -> [String: Any] {
+        HoustonMCP.handle(message, context: .init(session: session, projectPath: projectPath))
+    }
+}
+
+/// Connects the chat engine to Houston: its tools, system prompt, what's
+/// on screen, sign-in, settings. Runs once at launch, before any chat.
+@MainActor
+enum HoustonChatSetup {
+    static func install() {
+        ChatEngine.claudeSystemPrompt = HoustonSystemPrompt.claude
+        ChatEngine.toolServer = HoustonToolServer()
+        ChatEngine.claudeInChrome = { HoustonSettings.read().chatChrome }
+        ChatEngine.onScreenChatFile = { CapsuleStore.shared.activeChatFile }
+        ChatEngine.sessionsListed = { refs in
+            for ref in refs { ChatTitler.shared.ensure(ref) }
+        }
+        ChatEngine.signIn = { harness, project in
+            PromptDelivery.login(harness, project: project)
+        }
+        ChatEngine.runInTerminal = { command in
+            NotificationCenter.default.post(
+                name: .houstonRunLoginCommand, object: nil,
+                userInfo: ["command": command]
+            )
+        }
+        ChatEngine.readProjectDefault = { HoustonSettings.read().projectDefaultModels[$0] }
+        ChatEngine.writeProjectDefault = { path, stored in
+            var s = HoustonSettings.read()
+            s.projectDefaultModels[path] = stored
+            HoustonSettings.write(s)
+        }
+        ChatEngine.hidesSession = { TerminalThreadStore.shared.isFork(file: $0) }
+
+        // The chat UI kit.
+        ChatUI.openFile = { path, line in Actions.openInEditor(path: path, line: line) }
+        ChatUI.loadStyle = {
+            let s = HoustonSettings.read()
+            return (s.chatBubbleColor, s.chatTextColor)
+        }
+        ChatUI.saveStyle = { style in
+            var s = HoustonSettings.read()
+            s.chatBubbleColor = style.bubble
+            s.chatTextColor = style.text
+            HoustonSettings.write(s)
+        }
+        // Houston's own art (provider logos, the rocket) after the kit's icons.
+        if let root = Bundle.module.resourceURL { SVGIcon.resourceRoots.append(root) }
+        // The terminal package.
+        TerminalKit.onClick = {
+            NotificationCenter.default.post(name: .houstonTerminalClicked, object: nil)
+        }
+        TerminalKit.onSurfaceAttached = { TerminalSessionManager.shared.noteSurfaceAttached($0) }
+        TerminalKit.onTeardown = { StatusLineFeed.removeSnapshot(paneID: $0) }
+        // Vite (≥6.1) blocks non-localhost Host headers, which breaks the
+        // share proxy's `<project>.local` tier ("Blocked request"). This is
+        // Vite's official escape hatch: any Vite dev server started from a
+        // Houston pane accepts `.local` names. `.local` resolves only via
+        // mDNS on the LAN, so the DNS-rebinding guard stays intact.
+        TerminalEnvironment.extraEnvironment["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = ".local"
+        // The accent tokens before the first view draws.
+        _ = ChatStyleStore.shared
+    }
 }

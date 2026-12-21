@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Maps the URLs/paths `inspect.js` reports (script stack URLs, stylesheet

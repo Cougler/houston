@@ -15,16 +15,21 @@ import ImageIO
 /// megabytes of transcript. nil means the bytes aren't a bitmap the
 /// system can decode (SVG, a corrupt file); the caller keeps the path in
 /// the text then, the old route.
-enum ImageAttachment {
-    struct Encoded: Sendable {
-        let mediaType: String
-        let base64: String
+public enum ImageAttachment {
+    public struct Encoded: Sendable {
+        public let mediaType: String
+        public let base64: String
+
+        public init(mediaType: String, base64: String) {
+            self.mediaType = mediaType
+            self.base64 = base64
+        }
     }
 
-    static let maxPixels: CGFloat = 1568
+    public static let maxPixels: CGFloat = 1568
     private static let passThroughBytes = 3_000_000
 
-    static func encode(path: String) -> Encoded? {
+    public static func encode(path: String) -> Encoded? {
         let url = URL(fileURLWithPath: path)
         guard let data = try? Data(contentsOf: url), !data.isEmpty else { return nil }
         let ext = url.pathExtension.lowercased()

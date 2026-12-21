@@ -3,7 +3,7 @@ import CryptoKit
 import Foundation
 
 /// Which CLI harness wrote a session transcript.
-enum ChatHarness: String {
+public enum ChatHarness: String, Sendable {
     case claude = "Claude"
     case codex = "Codex"
     /// Gemini CLI, driven over ACP (Zed's Agent Client Protocol). Its
@@ -27,10 +27,10 @@ enum ChatHarness: String {
     case pi = "Pi"
 
     /// Harnesses driven over ACP (shared driver + transcript store).
-    var isACP: Bool { self == .gemini || self == .grok || self == .pi }
+    public var isACP: Bool { self == .gemini || self == .grok || self == .pi }
 
     /// The executable each chat driver spawns.
-    var cliBinary: String {
+    public var cliBinary: String {
         switch self {
         case .claude: "claude"
         case .codex: "codex"
@@ -42,18 +42,25 @@ enum ChatHarness: String {
 }
 
 /// One session file on disk, indexed for the chat browser's list.
-struct ChatSessionRef: Identifiable, Equatable {
-    let harness: ChatHarness
-    let filePath: String
-    let title: String
-    let modified: Date
-    var id: String { filePath }
+public struct ChatSessionRef: Identifiable, Equatable, Sendable {
+    public let harness: ChatHarness
+    public let filePath: String
+    public let title: String
+    public let modified: Date
+    public var id: String { filePath }
+
+    public init(harness: ChatHarness, filePath: String, title: String, modified: Date) {
+        self.harness = harness
+        self.filePath = filePath
+        self.title = title
+        self.modified = modified
+    }
 }
 
 /// One rendered message: a run of same-role content.
-struct ChatMessage: Identifiable {
-    enum Role { case user, assistant }
-    enum Block: Identifiable {
+public struct ChatMessage: Identifiable, Sendable {
+    public enum Role: Sendable { case user, assistant }
+    public enum Block: Identifiable, Sendable {
         case text(String)
         /// Fenced code with the fence's language hint, when it had one.
         case code(String, lang: String?)
@@ -77,7 +84,7 @@ struct ChatMessage: Identifiable {
         /// the bytes are the only copy — there is no file to point at.
         case imageData(Data, mediaType: String)
 
-        var id: String {
+        public var id: String {
             switch self {
             case let .text(s): "t:\(s.hashValue)"
             case let .code(s, _): "c:\(s.hashValue)"
@@ -92,11 +99,11 @@ struct ChatMessage: Identifiable {
     /// Stable across re-parses: the parser numbers messages in order, so
     /// a transcript reload updates rows in place instead of tearing down
     /// and rebuilding every message view (visible as a flicker).
-    let id: String
-    let role: Role
-    var blocks: [Block]
+    public let id: String
+    public let role: Role
+    public var blocks: [Block]
 
-    init(id: String = UUID().uuidString, role: Role, blocks: [Block]) {
+    public init(id: String = UUID().uuidString, role: Role, blocks: [Block]) {
         self.id = id
         self.role = role
         self.blocks = blocks
@@ -112,11 +119,11 @@ extension ChatMessage.Block: Codable {}
 /// `~/.claude/projects/<munged-cwd>/*.jsonl` and
 /// `~/.codex/sessions/**/rollout-*.jsonl` — and turns them into clean chat
 /// transcripts. Pure file reading; call off the main thread.
-enum ChatArchive {
+public enum ChatArchive {
 
     // MARK: - Session index
 
-    static func sessions(for projectPath: String) -> [ChatSessionRef] {
+    public static func sessions(for projectPath: String) -> [ChatSessionRef] {
         var out = claudeSessions(for: projectPath)
             + codexSessions(for: projectPath)
             + acpSessions(for: projectPath, harness: .gemini)
@@ -135,14 +142,14 @@ enum ChatArchive {
     /// Support, keyed by the ACP session id. Per-harness subdir; parallels
     /// `claudeProjectDir`'s cwd-munging so the list finds a project's
     /// chats the same way.
-    static func acpChatsDir(for projectPath: String, harness: ChatHarness) -> String {
+    public static func acpChatsDir(for projectPath: String, harness: ChatHarness) -> String {
         let munged = String(projectPath.map { $0.isLetter || $0.isNumber ? $0 : "-" })
-        let base = ("~/Library/Application Support/Houston/"
-            + harness.rawValue.lowercased() + "-chats" as String).expandingTildePath
+        let base = ChatEngine.supportPath + "/"
+            + harness.rawValue.lowercased() + "-chats"
         return base + "/" + munged
     }
 
-    static func acpSessionFile(
+    public static func acpSessionFile(
         for projectPath: String, id: String, harness: ChatHarness
     ) -> String {
         acpChatsDir(for: projectPath, harness: harness) + "/" + id + ".jsonl"
@@ -181,7 +188,7 @@ enum ChatArchive {
     /// creating the file (with its directory) on the first turn. Called
     /// from the ACP driver at turn end — the same "the transcript file IS
     /// the chat" contract the other harnesses honor, just Houston-written.
-    static func appendACPTurn(
+    public static func appendACPTurn(
         projectPath: String, id: String, harness: ChatHarness,
         user: String, assistant: [ChatMessage.Block]
     ) {
@@ -240,7 +247,7 @@ enum ChatArchive {
     /// returns the file path, or nil if nothing renderable. A fresh id is
     /// minted; the ACP session it never had is fine (a fork is read-only
     /// history until continued, which starts a new ACP session anyway).
-    static func exportToACP(
+    public static func exportToACP(
         _ messages: [ChatMessage], projectPath: String, harness: ChatHarness
     ) -> String? {
         let id = UUID().uuidString
@@ -304,7 +311,7 @@ enum ChatArchive {
 
     /// Claude's per-project directory name: every non-alphanumeric character
     /// of the cwd becomes "-".
-    static func claudeProjectDir(for projectPath: String) -> String {
+    public static func claudeProjectDir(for projectPath: String) -> String {
         let munged = String(projectPath.map { $0.isLetter || $0.isNumber ? $0 : "-" })
         return home + "/.claude/projects/" + munged
     }
@@ -318,7 +325,7 @@ enum ChatArchive {
             let path = dir + "/" + name
             // Terminal-thread forks are side questions on a pane session,
             // not conversations — they never list.
-            if TerminalThreadStore.shared.isFork(file: path) { continue }
+            if ChatEngine.hidesSession(path) { continue }
             let attributes = (try? fm.attributesOfItem(atPath: path)) ?? [:]
             let mtime = attributes[.modificationDate] as? Date ?? .distantPast
             let size = (attributes[.size] as? Int) ?? 0
@@ -378,7 +385,7 @@ enum ChatArchive {
     /// buries the real history. Any assistant output at all (text, code,
     /// or a tool call — work happened, even if it said little) makes the
     /// chat worth keeping.
-    static func isTrivial(_ messages: [ChatMessage]) -> Bool {
+    public static func isTrivial(_ messages: [ChatMessage]) -> Bool {
         !messages.contains { message in
             message.role == .assistant && message.blocks.contains { block in
                 switch block {
@@ -400,7 +407,7 @@ enum ChatArchive {
     /// on" one-liners every terminal `claude` run leaves behind. A single
     /// exchange with a substantial answer stays; those are worth finding
     /// again.
-    static func isNegligible(_ messages: [ChatMessage]) -> Bool {
+    public static func isNegligible(_ messages: [ChatMessage]) -> Bool {
         if isTrivial(messages) { return true }
         let userCount = messages.count { $0.role == .user }
         let assistantCount = messages.count { $0.role == .assistant }
@@ -419,12 +426,12 @@ enum ChatArchive {
     /// Codex writes every session into one global tree with the cwd only
     /// inside the first line — index it once and keep the answers.
     private struct CodexHead: Codable {
-        let cwd: String?
+        public let cwd: String?
         /// Houston's own cross-harness transplants — never listed, the
         /// original chat already is.
-        let houstonExport: Bool
-        var mtime: Double = 0
-        var size: Int = 0
+        public let houstonExport: Bool
+        public var mtime: Double = 0
+        public var size: Int = 0
     }
     /// Persisted to disk keyed by (mtime, size): without it every launch
     /// re-read the head of every rollout file — tens of thousands — and
@@ -435,18 +442,17 @@ enum ChatArchive {
         private let lock = NSLock()
 
         private static var fileURL: URL {
-            let dir = ("~/Library/Application Support/Houston" as String).expandingTildePath
-            return URL(fileURLWithPath: dir).appendingPathComponent("codex-heads.json")
+            ChatEngine.supportFile("codex-heads.json")
         }
 
-        init() {
+        public init() {
             if let data = try? Data(contentsOf: Self.fileURL),
                let stored = try? JSONDecoder().decode([String: CodexHead].self, from: data) {
                 values = stored
             }
         }
 
-        func get(_ key: String, mtime: Double, size: Int) -> CodexHead? {
+        public func get(_ key: String, mtime: Double, size: Int) -> CodexHead? {
             lock.lock(); defer { lock.unlock() }
             guard let hit = values[key], hit.mtime == mtime, hit.size == size else {
                 return nil
@@ -454,7 +460,7 @@ enum ChatArchive {
             return hit
         }
 
-        func set(_ key: String, _ value: CodexHead) {
+        public func set(_ key: String, _ value: CodexHead) {
             lock.lock(); defer { lock.unlock() }
             values[key] = value
             dirty = true
@@ -462,14 +468,14 @@ enum ChatArchive {
 
         /// Forget files the walk no longer saw — the cache had grown to
         /// tens of thousands of dead entries, all re-encoded on every save.
-        func prune(keeping live: Set<String>) {
+        public func prune(keeping live: Set<String>) {
             lock.lock(); defer { lock.unlock() }
             let before = values.count
             values = values.filter { live.contains($0.key) }
             if values.count != before { dirty = true }
         }
 
-        func saveIfDirty() {
+        public func saveIfDirty() {
             lock.lock()
             guard dirty else { lock.unlock(); return }
             dirty = false
@@ -491,14 +497,14 @@ enum ChatArchive {
     private final class TitleCache: @unchecked Sendable {
         private var values: [String: (mtime: Double, size: Int, title: String?)] = [:]
         private let lock = NSLock()
-        func get(_ key: String, mtime: Double, size: Int) -> String?? {
+        public func get(_ key: String, mtime: Double, size: Int) -> String?? {
             lock.lock(); defer { lock.unlock() }
             guard let hit = values[key], hit.mtime == mtime, hit.size == size else {
                 return nil
             }
             return .some(hit.title)
         }
-        func set(_ key: String, mtime: Double, size: Int, title: String?) {
+        public func set(_ key: String, mtime: Double, size: Int, title: String?) {
             lock.lock(); defer { lock.unlock() }
             values[key] = (mtime, size, title)
         }
@@ -509,9 +515,9 @@ enum ChatArchive {
     /// size — one walk shared by a batch of project indexes (`refreshAll`
     /// used to walk the whole tree once per project).
     private struct CodexRollout {
-        let path: String
-        let mtime: Date
-        let size: Int
+        public let path: String
+        public let mtime: Date
+        public let size: Int
     }
     nonisolated(unsafe) private static var codexListingCache: (at: Date, files: [CodexRollout])?
     private static let codexListingLock = NSLock()
@@ -663,7 +669,7 @@ enum ChatArchive {
     // MARK: - Title snippet
 
     /// The opening exchange, compact — fuel for the on-device title model.
-    static func titleSnippet(_ ref: ChatSessionRef) -> String? {
+    public static func titleSnippet(_ ref: ChatSessionRef) -> String? {
         var user: String?
         var assistant: String?
         // Same budget rationale as `claudeTitle`: pasted images are base64
@@ -730,7 +736,7 @@ enum ChatArchive {
         private var order: [String] = []
         private let lock = NSLock()
 
-        func get(_ key: String, mtime: Double, size: Int) -> [ChatMessage]? {
+        public func get(_ key: String, mtime: Double, size: Int) -> [ChatMessage]? {
             lock.lock(); defer { lock.unlock() }
             guard let hit = values[key], hit.mtime == mtime, hit.size == size else {
                 return nil
@@ -738,19 +744,19 @@ enum ChatArchive {
             return hit.messages
         }
 
-        func contains(_ key: String) -> Bool {
+        public func contains(_ key: String) -> Bool {
             lock.lock(); defer { lock.unlock() }
             return values[key] != nil
         }
 
         /// The saved Claude parse and the size it covered, for resuming.
-        func parser(_ key: String) -> (size: Int, parser: ClaudeTranscriptParser)? {
+        public func parser(_ key: String) -> (size: Int, parser: ClaudeTranscriptParser)? {
             lock.lock(); defer { lock.unlock() }
             guard let hit = values[key], let parser = hit.parser else { return nil }
             return (hit.size, parser)
         }
 
-        func set(
+        public func set(
             _ key: String, mtime: Double, size: Int, messages: [ChatMessage],
             parser: ClaudeTranscriptParser? = nil
         ) {
@@ -779,7 +785,7 @@ enum ChatArchive {
     /// `cache: false` reads without keeping the result (one-off peeks
     /// like the sidebar's previews), so they can't push out the chats
     /// actually being opened.
-    static func transcript(_ ref: ChatSessionRef, cache: Bool = true) -> [ChatMessage] {
+    public static func transcript(_ ref: ChatSessionRef, cache: Bool = true) -> [ChatMessage] {
         let path = ref.filePath
         let stat = fileStat(path)
         // 1. This launch already parsed it, unchanged.
@@ -853,12 +859,19 @@ enum ChatArchive {
     /// describes. Claude's entry is the resumable parser itself, so a
     /// chat that grew since is read from where the last launch stopped.
     /// The newest 120 entries are kept.
-    enum TranscriptDiskCache {
-        struct Entry: Codable {
-            let mtime: Double
-            let size: Int
-            var messages: [ChatMessage]?
-            var parser: ClaudeTranscriptParser?
+    public enum TranscriptDiskCache {
+        public struct Entry: Codable, Sendable {
+            public let mtime: Double
+            public let size: Int
+            public var messages: [ChatMessage]?
+            public var parser: ClaudeTranscriptParser?
+
+            public init(mtime: Double, size: Int, messages: [ChatMessage]? = nil, parser: ClaudeTranscriptParser? = nil) {
+                self.mtime = mtime
+                self.size = size
+                self.messages = messages
+                self.parser = parser
+            }
         }
 
         private static let queue = DispatchQueue(label: "houston.transcript-cache", qos: .utility)
@@ -884,8 +897,7 @@ enum ChatArchive {
         }()
 
         private static let dir: URL = {
-            let url = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-                .appendingPathComponent("Houston/transcript-cache", isDirectory: true)
+            let url = ChatEngine.supportFile("transcript-cache")
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             return url
         }()
@@ -896,12 +908,12 @@ enum ChatArchive {
             return dir.appendingPathComponent(digest + ".plist")
         }
 
-        static func load(_ path: String) -> Entry? {
+        public static func load(_ path: String) -> Entry? {
             guard let data = try? Data(contentsOf: file(for: path)) else { return nil }
             return try? PropertyListDecoder().decode(Entry.self, from: data)
         }
 
-        static func save(_ path: String, entry: Entry) {
+        public static func save(_ path: String, entry: Entry) {
             _ = flushAtQuit
             queue.async {
                 if let last = lastWrite[path] {
@@ -953,7 +965,7 @@ enum ChatArchive {
     /// The cached parse if the file hasn't changed since — one stat plus a
     /// dictionary hit, cheap enough for the main thread. nil means the
     /// caller must do a real (off-main) `transcript` read.
-    static func cachedTranscript(_ ref: ChatSessionRef) -> [ChatMessage]? {
+    public static func cachedTranscript(_ ref: ChatSessionRef) -> [ChatMessage]? {
         let stat = fileStat(ref.filePath)
         return transcriptCache.get(ref.filePath, mtime: stat.mtime, size: stat.size)
     }
@@ -968,7 +980,7 @@ enum ChatArchive {
     /// the cache, so the click lands on a warm transcript instead of the
     /// spinner. Single-flight and latest-wins: sweeping the pointer down
     /// a list queues one parse, not one per row. Main-thread safe.
-    static func prefetch(_ ref: ChatSessionRef) {
+    public static func prefetch(_ ref: ChatSessionRef) {
         if cachedTranscript(ref) != nil { return }
         prefetchLock.lock()
         prefetchWanted = ref
@@ -998,7 +1010,7 @@ enum ChatArchive {
     /// 10MB cache decode) of all of it. Approximate at the cut (a tool
     /// result whose call sits above it pairs with nothing), so callers use
     /// text, and fall back to `transcript` when the tail has none.
-    static func tailMessages(_ ref: ChatSessionRef, bytes: Int = 262_144) -> [ChatMessage] {
+    public static func tailMessages(_ ref: ChatSessionRef, bytes: Int = 262_144) -> [ChatMessage] {
         guard let file = FileHandle(forReadingAtPath: ref.filePath) else { return [] }
         defer { try? file.close() }
         let size = (try? file.seekToEnd()).map(Int.init) ?? 0
@@ -1029,7 +1041,7 @@ enum ChatArchive {
 
     /// Self-test: a parse stopped mid-file and resumed (through a disk
     /// round trip) must equal one straight parse. nil = passed.
-    static func resumeSelfTest(path: String) -> String? {
+    public static func resumeSelfTest(path: String) -> String? {
         guard let data = FileManager.default.contents(atPath: path), data.count > 1000 else { return nil }
         var full = ClaudeTranscriptParser()
         full.offset = scanLines(path: path, from: 0) { full.feed($0) }
@@ -1080,16 +1092,16 @@ enum ChatArchive {
     /// only grows at the tail, so a re-read after a turn feeds just the
     /// new lines (`transcript`'s incremental path), and the whole state
     /// persists to disk so a relaunch doesn't re-parse either.
-    struct ClaudeTranscriptParser: Codable {
-        var messages: [ChatMessage] = []
+    public struct ClaudeTranscriptParser: Codable, Sendable {
+        public var messages: [ChatMessage] = []
         /// tool_use id → [message, block] where its call sits, so the
         /// tool_result on a later line (a `user` line with no words of
         /// the user's) lands on it.
-        var pendingCalls: [String: [Int]] = [:]
+        public var pendingCalls: [String: [Int]] = [:]
         /// Bytes consumed: the end of the last complete line.
-        var offset = 0
+        public var offset = 0
 
-        mutating func feed(_ obj: [String: Any]) {
+        public mutating func feed(_ obj: [String: Any]) {
             // Sidechains are subagent traffic; meta lines are harness
             // bookkeeping — neither is part of the conversation.
             if obj["isSidechain"] as? Bool == true { return }
@@ -1191,7 +1203,7 @@ enum ChatArchive {
 
         /// The conversation as it stands. A call whose result never came
         /// (an interrupted turn) isn't running any more.
-        var result: [ChatMessage] {
+        public var result: [ChatMessage] {
             var out = messages
             for at in pendingCalls.values
             where at.count == 2 && at[0] < out.count && at[1] < out[at[0]].blocks.count {
@@ -1209,7 +1221,7 @@ enum ChatArchive {
     /// 110 characters. The API streams thinking as SUMMARIES (verified
     /// 2026-09-24: a two-minute think delivered ~130 chars), so the first
     /// sentence is a real description of the step, not a fragment.
-    static func thinkingBrief(_ text: String) -> String {
+    public static func thinkingBrief(_ text: String) -> String {
         let collapsed = text
             .components(separatedBy: .newlines)
             .map { $0.trimmingCharacters(in: .whitespaces) }
@@ -1306,7 +1318,7 @@ enum ChatArchive {
     /// transpiles the transcript into a fresh native session for the
     /// target CLI and returns its id for a real resume — full history,
     /// original file untouched.
-    static func exportToClaude(_ messages: [ChatMessage], projectPath: String) -> String? {
+    public static func exportToClaude(_ messages: [ChatMessage], projectPath: String) -> String? {
         guard !messages.isEmpty else { return nil }
         let sid = UUID().uuidString.lowercased()
         let dir = claudeProjectDir(for: projectPath)
@@ -1349,7 +1361,7 @@ enum ChatArchive {
     /// `originator: "Houston"` hides the file from the chat index (used
     /// for cross-harness transplants, whose original stays listed); pass
     /// anything else to create a file that IS listed (duplicates).
-    static func exportToCodex(
+    public static func exportToCodex(
         _ messages: [ChatMessage], projectPath: String, originator: String = "Houston"
     ) -> String? {
         guard !messages.isEmpty else { return nil }
@@ -1408,7 +1420,7 @@ enum ChatArchive {
     }
 
     /// The rollout file a codex export just wrote, found by its id.
-    static func codexRolloutPath(id: String) -> String? {
+    public static func codexRolloutPath(id: String) -> String? {
         let root = home + "/.codex/sessions"
         guard let walker = FileManager.default.enumerator(atPath: root) else { return nil }
         for case let rel as String in walker where rel.hasSuffix("-\(id).jsonl") {
@@ -1421,12 +1433,12 @@ enum ChatArchive {
     /// roughly 10k tokens; beyond it the head is compressed into a
     /// mission-log-style handoff so the target model doesn't pay for (or
     /// overflow on) the full history.
-    static let fullTransplantMax = 40_000
+    public static let fullTransplantMax = 40_000
     /// The verbatim tail kept alongside a handoff brief — the in-flight
     /// exchange the next message actually engages with.
     private static let transplantTailBudget = 12_000
 
-    static func flatSize(_ messages: [ChatMessage]) -> Int {
+    public static func flatSize(_ messages: [ChatMessage]) -> Int {
         messages.reduce(0) { $0 + flatten($1).count }
     }
 
@@ -1434,7 +1446,7 @@ enum ChatArchive {
     /// verbatim, the head comes back as chunk strings sized for the
     /// on-device summarizer (only the most recent ~35k chars of head —
     /// mission-log philosophy: distant history lives in the repo).
-    static func splitForHandoff(
+    public static func splitForHandoff(
         _ messages: [ChatMessage]
     ) -> (headChunks: [String], tail: [ChatMessage]) {
         var tail: [ChatMessage] = []
@@ -1464,12 +1476,12 @@ enum ChatArchive {
     /// model treats it as authoritative context. The prefix is the render
     /// marker — transcripts collapse the whole brief to `handoffNote`, so
     /// the chat view shows a one-liner while the model keeps the detail.
-    static let handoffPrefix = "[Handoff] This conversation continues"
-    static let handoffNote = "Brought the model up to speed on the earlier conversation."
+    public static let handoffPrefix = "[Handoff] This conversation continues"
+    public static let handoffNote = "Brought the model up to speed on the earlier conversation."
     /// `fullTranscript` (context-rollover only) rides INSIDE the brief
     /// message, so the prefix-collapse hides it from the chat view while
     /// the model keeps the path to the complete sealed history.
-    static func handoffMessage(
+    public static func handoffMessage(
         brief: String, from harness: ChatHarness, fullTranscript: String? = nil
     ) -> ChatMessage {
         var text = handoffPrefix + " from a session run under "
@@ -1486,7 +1498,7 @@ enum ChatArchive {
     /// A message's blocks as one plain-text body for the target harness.
     /// Capsule chips round-trip as their marker line, so a transplanted
     /// chat re-renders (and re-references) them intact.
-    static func flatten(_ message: ChatMessage) -> String {
+    public static func flatten(_ message: ChatMessage) -> String {
         message.blocks.compactMap { block -> String? in
             switch block {
             case let .text(text): text
@@ -1696,7 +1708,7 @@ enum ChatArchive {
     }
 
     /// First line, whitespace-collapsed, capped for list rows and chips.
-    static func condense(_ text: String) -> String {
+    public static func condense(_ text: String) -> String {
         let line = text
             .split(separator: "\n", omittingEmptySubsequences: true)
             .first.map(String.init) ?? text
@@ -1720,7 +1732,7 @@ enum ChatArchive {
     /// A user message's blocks, with capsule attachment markers pulled
     /// out as chips and quoted fragments collapsed to chips (the chip
     /// leads; the marker's body is for the model, not the reader).
-    static func userBlocks(_ text: String) -> [ChatMessage.Block] {
+    public static func userBlocks(_ text: String) -> [ChatMessage.Block] {
         let hasCapsule = text.contains("[Capsule \"")
         let hasFragment = text.contains("[Fragment \"")
         guard hasCapsule || hasFragment else {
@@ -1794,7 +1806,7 @@ enum ChatArchive {
     /// The attached image paths in a composed message (absolute, tilde
     /// expanded) and the prose without them. The send path uses this to
     /// turn the paths into real image blocks for Claude.
-    static func imagePaths(in text: String) -> (paths: [String], prose: String) {
+    public static func imagePaths(in text: String) -> (paths: [String], prose: String) {
         guard let imagePathRegex, text.contains("/") else { return ([], text) }
         let ns = text as NSString
         let matches = imagePathRegex.matches(
@@ -1822,7 +1834,7 @@ enum ChatArchive {
     /// result is always a PREFIX of `text` — nothing is dropped, the next
     /// flush or the finished block carries the rest — and finished text
     /// renders exactly as before.
-    static func streamingStablePrefix(_ text: String) -> String {
+    public static func streamingStablePrefix(_ text: String) -> String {
         // The line still being written starts after the last newline.
         let partialStart = text.lastIndex(of: "\n").map { text.index(after: $0) }
             ?? text.startIndex
@@ -1934,7 +1946,7 @@ enum ChatArchive {
     /// the rest as prose. Code keeps its indentation: the old whole-block
     /// trim ate the first line's leading spaces, so an indented snippet
     /// started flush-left while the lines under it kept theirs.
-    static func splitMarkdown(_ text: String) -> [ChatMessage.Block] {
+    public static func splitMarkdown(_ text: String) -> [ChatMessage.Block] {
         var blocks: [ChatMessage.Block] = []
         var current: [String] = []
         var fence: (char: Character, length: Int, indent: Int, lang: String?)?
@@ -2013,7 +2025,7 @@ enum ChatArchive {
     /// delivers raw markdown, so a streamed code sample used to render as
     /// fenced prose and snap into a code card when the turn-end re-read
     /// replaced it. With the two shapes equal that swap moves nothing.
-    static func parsedShape(_ blocks: [ChatMessage.Block]) -> [ChatMessage.Block] {
+    public static func parsedShape(_ blocks: [ChatMessage.Block]) -> [ChatMessage.Block] {
         blocks.flatMap { block -> [ChatMessage.Block] in
             if case let .text(text) = block { return splitMarkdown(text) }
             return [block]
@@ -2044,38 +2056,37 @@ enum ChatArchive {
 /// `Application Support/Houston/chat-meta.json`. Renames live in
 /// `ChatTitler`'s title overlay, not here.
 @MainActor
-final class ChatMetaStore: ObservableObject {
-    static let shared = ChatMetaStore()
+public final class ChatMetaStore: ObservableObject {
+    public static let shared = ChatMetaStore()
 
-    @Published private(set) var pinned: Set<String> = []
-    @Published private(set) var archived: Set<String> = []
+    @Published public private(set) var pinned: Set<String> = []
+    @Published public private(set) var archived: Set<String> = []
     /// Chats forked off another chat: file → the file it branched from.
     /// Drives the branch glyph in the sidebar.
-    @Published private(set) var branches: [String: String] = [:]
+    @Published public private(set) var branches: [String: String] = [:]
     /// Context-rollover chains: new session file → the file it continued
     /// from. The chain presents as ONE chat — the sidebar lists only the
     /// head (superseded segments are hidden), and the transcript view
     /// offers "Show earlier conversation" up the chain.
-    @Published private(set) var continuations: [String: String] = [:]
+    @Published public private(set) var continuations: [String: String] = [:]
     /// Files hidden because a continuation superseded them.
-    private(set) var supersededFiles: Set<String> = []
+    public private(set) var supersededFiles: Set<String> = []
     /// Each chat's model as last sent or picked in its composer (harness,
     /// arg, provider, effort, permission) — so leaving a chat and coming
     /// back (or relaunching) doesn't snap it to the harness default. Not
     /// published: composers read it on mount, nothing re-renders on it.
-    private(set) var models: [String: [String: String]] = [:]
+    public private(set) var models: [String: [String: String]] = [:]
 
     private struct Blob: Codable {
-        var pinned: [String] = []
-        var archived: [String] = []
-        var branches: [String: String]?
-        var continuations: [String: String]?
-        var models: [String: [String: String]]?
+        public var pinned: [String] = []
+        public var archived: [String] = []
+        public var branches: [String: String]?
+        public var continuations: [String: String]?
+        public var models: [String: [String: String]]?
     }
 
     private static var fileURL: URL {
-        let dir = ("~/Library/Application Support/Houston" as String).expandingTildePath
-        return URL(fileURLWithPath: dir).appendingPathComponent("chat-meta.json")
+        ChatEngine.supportFile("chat-meta.json")
     }
 
     private init() {
@@ -2104,12 +2115,12 @@ final class ChatMetaStore: ObservableObject {
         try? data.write(to: Self.fileURL, options: .atomic)
     }
 
-    func togglePin(_ file: String) {
+    public func togglePin(_ file: String) {
         if pinned.contains(file) { pinned.remove(file) } else { pinned.insert(file) }
         save()
     }
 
-    func toggleArchive(_ file: String) {
+    public func toggleArchive(_ file: String) {
         if archived.contains(file) {
             archived.remove(file)
         } else {
@@ -2119,7 +2130,7 @@ final class ChatMetaStore: ObservableObject {
         save()
     }
 
-    func markBranch(_ file: String, of parent: String) {
+    public func markBranch(_ file: String, of parent: String) {
         branches[file] = parent
         save()
     }
@@ -2127,7 +2138,7 @@ final class ChatMetaStore: ObservableObject {
     /// Record a context rollover: `file` continues `parent`. The parent
     /// leaves the sidebar (hidden as superseded), and the chat identity —
     /// pin included — moves to the head.
-    func markContinuation(_ file: String, of parent: String) {
+    public func markContinuation(_ file: String, of parent: String) {
         continuations[file] = parent
         supersededFiles.insert(parent)
         if pinned.remove(parent) != nil { pinned.insert(file) }
@@ -2135,7 +2146,7 @@ final class ChatMetaStore: ObservableObject {
         save()
     }
 
-    func setModel(_ fields: [String: String], for file: String) {
+    public func setModel(_ fields: [String: String], for file: String) {
         guard models[file] != fields else { return }
         models[file] = fields
         save()
@@ -2144,7 +2155,7 @@ final class ChatMetaStore: ObservableObject {
     /// A deleted chat's flags go with it. Deleting a chain head also
     /// un-supersedes its parent, so the earlier conversation resurfaces
     /// instead of orphaning invisibly.
-    func forget(_ file: String) {
+    public func forget(_ file: String) {
         guard pinned.contains(file) || archived.contains(file)
             || branches[file] != nil || continuations[file] != nil
             || supersededFiles.contains(file) || models[file] != nil else { return }
@@ -2160,7 +2171,7 @@ final class ChatMetaStore: ObservableObject {
     }
 
     /// Sidebar order: pinned first, archived gone.
-    func arrangeSidebar(_ refs: [ChatSessionRef]) -> [ChatSessionRef] {
+    public func arrangeSidebar(_ refs: [ChatSessionRef]) -> [ChatSessionRef] {
         let visible = refs.filter { !archived.contains($0.filePath) }
         return visible.filter { pinned.contains($0.filePath) }
             + visible.filter { !pinned.contains($0.filePath) }
@@ -2168,7 +2179,7 @@ final class ChatMetaStore: ObservableObject {
 
     /// Browser order: pinned first, archived last (dimmed there, and the
     /// only place they can be unarchived from).
-    func arrangeBrowser(_ refs: [ChatSessionRef]) -> [ChatSessionRef] {
+    public func arrangeBrowser(_ refs: [ChatSessionRef]) -> [ChatSessionRef] {
         refs.filter { pinned.contains($0.filePath) }
             + refs.filter { !pinned.contains($0.filePath) && !archived.contains($0.filePath) }
             + refs.filter { archived.contains($0.filePath) && !pinned.contains($0.filePath) }
@@ -2178,10 +2189,10 @@ final class ChatMetaStore: ObservableObject {
 /// Per-project chat index for the sidebar: sessions load off-main and are
 /// cached, so the entries builder can read them synchronously.
 @MainActor
-final class ChatIndexStore: ObservableObject {
-    static let shared = ChatIndexStore()
+public final class ChatIndexStore: ObservableObject {
+    public static let shared = ChatIndexStore()
 
-    @Published private(set) var chats: [String: [ChatSessionRef]] = [:]
+    @Published public private(set) var chats: [String: [ChatSessionRef]] = [:]
     private var inFlight: Set<String> = []
     private var loadedAt: [String: Date] = [:]
     /// A forced refresh that arrived while one was running — run once
@@ -2195,7 +2206,7 @@ final class ChatIndexStore: ObservableObject {
     /// every ACP chat, and its publish re-rendered the root mid-swap. A
     /// file the list doesn't hold yet (a brand-new chat) takes the full
     /// refresh. Titles catch up on the next full refresh.
-    func touch(project: String, file: String) {
+    public func touch(project: String, file: String) {
         guard chats[project]?.contains(where: { $0.filePath == file }) == true else {
             refresh(project, force: true)
             return
@@ -2222,7 +2233,7 @@ final class ChatIndexStore: ObservableObject {
     /// One serial pass over every project — the sidebar shows chats under
     /// all headers, and a sequential walk avoids a thundering herd on the
     /// first (uncached) Codex index.
-    func refreshAll(_ paths: [String]) {
+    public func refreshAll(_ paths: [String]) {
         Task.detached(priority: .utility) {
             for path in paths {
                 let skip = await MainActor.run { () -> Bool in
@@ -2234,7 +2245,7 @@ final class ChatIndexStore: ObservableObject {
                     return false
                 }
                 if skip { continue }
-                let onScreen = await MainActor.run { CapsuleStore.shared.activeChatFile }
+                let onScreen = await MainActor.run { ChatEngine.onScreenChatFile() }
                 let refs = ChatArchive.sessions(for: path)
                 ChatIndexStore.warmLatest(refs, skipping: onScreen)
                 await MainActor.run {
@@ -2243,7 +2254,7 @@ final class ChatIndexStore: ObservableObject {
                     store.loadedAt[path] = Date()
                     if store.chats[path] != refs { store.chats[path] = refs }
                     // The sidebar shows the first few — name the weak ones.
-                    for ref in refs.prefix(8) { ChatTitler.shared.ensure(ref) }
+                    ChatEngine.sessionsListed(Array(refs.prefix(8)))
                     if store.rerun.remove(path) != nil {
                         store.refresh(path, force: true)
                     }
@@ -2256,14 +2267,14 @@ final class ChatIndexStore: ObservableObject {
     /// parsed off-main and cached by file mtime, so a row renders its
     /// snippet synchronously once loaded.
     @MainActor
-    final class Snippets: ObservableObject {
-        static let shared = Snippets()
+    public final class Snippets: ObservableObject {
+        public static let shared = Snippets()
 
-        @Published private(set) var snippets: [String: String] = [:]
+        @Published public private(set) var snippets: [String: String] = [:]
         private var loadedMtime: [String: Date] = [:]
         private var inFlight: Set<String> = []
 
-        func snippet(for file: String) -> String? { snippets[file] }
+        public func snippet(for file: String) -> String? { snippets[file] }
 
         /// One extract at a time, at utility QoS: opening the panel used
         /// to start a parse per visible row at once, right when the user
@@ -2272,7 +2283,7 @@ final class ChatIndexStore: ObservableObject {
             label: "houston.chat-snippets", qos: .utility
         )
 
-        func ensure(_ ref: ChatSessionRef) {
+        public func ensure(_ ref: ChatSessionRef) {
             let file = ref.filePath
             // The index already stamped the ref's mtime — re-statting
             // here ran on the main thread from every row's onAppear,
@@ -2326,7 +2337,7 @@ final class ChatIndexStore: ObservableObject {
     /// Off-main; a no-op when the cache already holds it unchanged.
     /// The chat on screen is skipped: its view re-reads it itself, and
     /// warming it too parsed the same just-changed file twice at once.
-    nonisolated static func warmLatest(_ refs: [ChatSessionRef], skipping onScreen: String? = nil) {
+    public nonisolated static func warmLatest(_ refs: [ChatSessionRef], skipping onScreen: String? = nil) {
         guard let latest = refs.max(by: { $0.modified < $1.modified }),
               latest.filePath != onScreen else { return }
         _ = ChatArchive.transcript(latest)
@@ -2334,7 +2345,7 @@ final class ChatIndexStore: ObservableObject {
 
     /// Indexing reads thousands of rollout heads on first run — refreshes
     /// are throttled per project unless forced.
-    func refresh(_ projectPath: String, force: Bool = false) {
+    public func refresh(_ projectPath: String, force: Bool = false) {
         guard !inFlight.contains(projectPath) else {
             if force { rerun.insert(projectPath) }
             return
@@ -2342,7 +2353,7 @@ final class ChatIndexStore: ObservableObject {
         if !force, let at = loadedAt[projectPath],
            Date().timeIntervalSince(at) < 30 { return }
         inFlight.insert(projectPath)
-        let onScreen = CapsuleStore.shared.activeChatFile
+        let onScreen = ChatEngine.onScreenChatFile()
         Task.detached(priority: .utility) {
             let refs = ChatArchive.sessions(for: projectPath)
             ChatIndexStore.warmLatest(refs, skipping: onScreen)
@@ -2353,7 +2364,7 @@ final class ChatIndexStore: ObservableObject {
                 if store.chats[projectPath] != refs {
                     store.chats[projectPath] = refs
                 }
-                for ref in refs.prefix(8) { ChatTitler.shared.ensure(ref) }
+                ChatEngine.sessionsListed(Array(refs.prefix(8)))
                 if store.rerun.remove(projectPath) != nil {
                     store.refresh(projectPath, force: true)
                 }

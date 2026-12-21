@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 // The documents feature's file format layer (2026-10-20): a markdown

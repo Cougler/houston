@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import SwiftUI
 
 /// Houston's own consent dialog (2026-09-29), replacing the system alerts

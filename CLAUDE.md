@@ -14,11 +14,53 @@ path were deleted; see *History* below so nobody re-adds them.
 
 ## Stack
 - Swift 6 / SwiftUI, macOS 14+
-- SwiftPM `.executableTarget` (`Package.swift`), single target `Houston`
+- SwiftPM (`Package.swift`): the `Houston` executable on three LIBRARIES
+  any Mac app can add (see *Packages*)
 - **`libghostty-spm`** (MIT, macOS 13+) — prebuilt libghostty XCFramework, **no
-  Zig toolchain**. Pins the upstream Ghostty commit in its own `Ghostty.ref`, so
-  a package bump can't silently change the Ghostty build.
-- Bundle resources at `Sources/Houston/Resources/icons`
+  Zig toolchain**. Pinned by REVISION (1.3.2 as Houston has always built it):
+  the 1.3.2 tag moved upstream, and 1.6 drops `sendText`, which a fresh
+  client resolving `from: "1.3.2"` got.
+- Bundle resources at `Sources/Houston/Resources/icons` (app art) and
+  `Sources/HoustonChatUI/Resources/icons/lucide` (the UI kit's icons)
+
+## Packages (2026-12-21)
+The chat and the terminal are libraries; Houston is their first client.
+Each builds alone (`swift build --target <name>`), and an outside package
+depending on `.package(path: "~/Apps/houston")` links all three
+(verified with a throwaway demo app building a `ChatPanel` + terminal).
+- **`HoustonChatEngine`** (Foundation only): `ChatAgentSession` /
+  `ChatSessionHub` / `AgentTransport`, `ChatArchive`, `ToolCall`,
+  `ChatModelChoice`, providers, local models, `ModelCatalog`,
+  `ClaudeAuthStore`, `ClaudeUsage`, `SkillsCatalog`. Model-agnostic by
+  harness: Claude Code, Codex (OpenAI + local MLX + key providers), and the
+  ACP riders (Gemini, Grok, Pi). The host plugs in through `ChatEngine`
+  (`Sources/HoustonChatEngine/ChatEngine.swift`): system prompt, an
+  in-process `ChatToolServer`, Chrome flag, on-screen chat, sign-in /
+  run-in-terminal, project defaults, hidden sessions, `supportDirectory`.
+  The engine never imports the app; anything new it needs from Houston is
+  a hook there, set in `HoustonChatSetup.install()` (`HoustonMCP.swift`,
+  run from `main.swift` before any chat or self-test).
+- **`HoustonChatUI`** (on the engine): `Theme`, `Components`, `MessageView`
+  / `MarkdownBlockView` / `LiveTurnView` / approval, question and plan
+  cards / tool cards (`ChatMessages.swift`, `ChatParts.swift`,
+  `ToolCallViews.swift`), threads model, completions, and **`ChatPanel`**:
+  a whole chat in one view (transcript, live turn, approvals, a plain
+  composer) for other apps. Hooks: `ChatUI.openFile`, `loadStyle` /
+  `saveStyle`; `SVGIcon.resourceRoots` (the kit's bundle first, Houston
+  appends its own for provider logos and brand art).
+- **`HoustonTerminal`**: `HoustonTerminalView`, `TerminalPane`,
+  `TerminalEnvironment`, and `TerminalKit` (controller + theme setup,
+  `onClick` / `onSurfaceAttached` / `onTeardown` hooks) plus
+  `TerminalSurfaceView` for one pane in SwiftUI. Houston's tab/split model
+  (`TerminalSessionManager`, `TerminalHostView`) stays in the app.
+- **Houston's chat PAGE stays in the app** (`ChatView.swift`:
+  `ChatBrowserView`, the composer, drops, capsules, git cards).
+- Everything a library exposes is `public`, with explicit public
+  memberwise inits (a public struct's synthesized one is internal) and
+  explicit `Sendable` (public types don't infer it). A new type used
+  across the boundary needs both.
+- `scripts/package.sh` copies EVERY `Houston_*.bundle` into the app; with
+  only the app's bundle, a packaged build would ship without icons.
 
 ## Key Locations
 - **Project**: `~/Apps/houston/`
@@ -666,24 +708,35 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
 
 ## Gotchas — all of these were bugs, not theory
 
-- **The transcript's history is LAZY; only the newest 8 messages are
-  eager (2026-12-19).** Every scroll frame makes SwiftUI re-validate the
-  whole view graph under the ScrollView (`ScrollViewHelper.
-  updateGraphState` → `propagate_dirty`, plus a hover hit-test over every
-  responder; each selectable paragraph is one), so an all-eager
-  transcript cost ~6ms a frame and scrolled visibly worse than the
-  desktop app; lazy rows cost ~0.4ms. The eager tail is what keeps the
-  old all-lazy bug away (blank viewport after scroll-to-bottom). Measure
-  before and after any change to message rendering:
+- **Transcript rows are EAGER; lazy history was tried and REVERTED
+  (2026-12-19 → 12-21).** A `LazyVStack` above an eager tail of 8 cut the
+  mean scroll frame from ~5ms to ~1.2ms, but SwiftUI's ESTIMATED row
+  heights put the document at about twice its real height (ScrollBench:
+  72,868 vs 37,586pt on a 64-message chat), and every row entering the
+  viewport corrected the offset mid-scroll: a small scroll up overshot
+  far past, scrolling back down pulled against the hand, and p99 frames
+  hit 15–26ms. It also made `scrollTo("chat-bottom")` land far up (the
+  send jump). Eager is ~5ms mean, smooth in practice; `historyShown`
+  bounds the row count. Don't re-add lazy rows without a fix for the
+  estimates. Measure any change to message rendering:
   `HOUSTON_SCROLL_BENCH=<transcript.jsonl> .build/debug/Houston`
   (`ScrollBench`; `HOUSTON_SCROLL_VARIANT` = message / message-lazy /
   plain / select…, `HOUSTON_BENCH_KEEP` = text,code,tool to isolate block
-  kinds). Hover state in message views lives in `HoverFlag` (a reference
-  the body never reads) for the same reason. Because lazy rows carry ESTIMATED heights, a `scrollTo("chat-bottom")`
-  lands where the estimate puts the bottom — far up a long chat. Never
-  scrollTo while already at the bottom (the bottom anchor owns that);
-  the send path did unconditionally and threw every send far back
-  (2026-12-20). Scrolled up, scrollTo then re-aim after a beat.
+  kinds); read "document height" too, not just frame times. Hover state
+  in message views lives in `HoverFlag` (a reference the body never
+  reads) to keep per-frame cost down. Never scrollTo while already at
+  the bottom: `defaultScrollAnchor(.bottom)` owns that case.
+- **Chat prose is selectable only in messages the pointer rested on
+  (2026-12-21, `SelectableMessages` / `GatedSelection`).** A selectable
+  `Text` carries an AppKit selection view and the system repositions
+  every one on each scroll frame, off screen too: all-selectable
+  scrolled at ~7.8ms a frame, gated at ~2.9ms (same document height, so
+  the switch moves nothing). `MessageView` turns its prose selectable
+  after the pointer rests on it for 90ms (not on entry: scrolling drags
+  every message under a still pointer) and the newest 6 stay
+  selectable, so a selection survives the pointer crossing a few
+  messages on the way to a menu. Prose outside a `MessageView` defaults
+  selectable. Compare with `HOUSTON_BENCH_OFF=gate` (all selectable).
 
 - **Links in chat prose get their pointer from `LinkInteraction`
   (2026-12-18).** SwiftUI never changes the cursor over a Text link, and

@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import AppKit
 import ImageIO
 
@@ -8,14 +9,14 @@ import ImageIO
 /// image HEADER on main (its display size, so the row's height never
 /// shifts), the bitmap is a <=640px thumbnail made off main, and the full
 /// picture is decoded only for the lightbox.
-enum ChatImageThumbnails {
+public enum ChatImageThumbnails {
     /// The longest side a thumbnail is made at: 2x the 320pt display cap.
-    static let maxPixels = 640
+    public static let maxPixels = 640
 
     /// The picture's size in POINTS, the way `NSImage` reports it (pixel
     /// size scaled by the file's DPI, EXIF rotation applied), from the
     /// header alone. nil when ImageIO can't read it (an SVG, say).
-    static func headerSize(file path: String?, data: Data?) -> CGSize? {
+    public static func headerSize(file path: String?, data: Data?) -> CGSize? {
         guard let source = makeSource(file: path, data: data),
               let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
               let width = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.doubleValue,
@@ -38,7 +39,7 @@ enum ChatImageThumbnails {
 
     /// A thumbnail, decoded at most `maxPixels` on its longest side. Call
     /// off the main thread.
-    nonisolated static func thumbnail(file path: String?, data: Data?) -> CGImage? {
+    public nonisolated static func thumbnail(file path: String?, data: Data?) -> CGImage? {
         guard let source = makeSource(file: path, data: data) else { return nil }
         let options: [CFString: Any] = [
             kCGImageSourceCreateThumbnailFromImageAlways: true,

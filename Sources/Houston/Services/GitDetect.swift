@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Reads a project's git state by shelling out to `git`. Read-only — nothing

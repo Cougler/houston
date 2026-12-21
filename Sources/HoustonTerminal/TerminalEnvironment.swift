@@ -16,14 +16,17 @@ import Foundation
 /// one. Verified against a spike: with the markers present the spawned session
 /// prints "Transcript saving is off — inherited CLAUDE_CODE_CHILD_SESSION
 /// marker" and writes no session file.
-enum TerminalEnvironment {
+public enum TerminalEnvironment {
 
     /// Variables that must never leak into a spawned session.
     private static let blockedPrefixes = ["CLAUDE_CODE_"]
 
     /// Extra vars Houston stamps on each pane so `ProcessDetect` can tie an
     /// observed pid back to the pane that owns it.
-    static let paneIDKey = "HOUSTON_PANE"
+    public nonisolated(unsafe) static var paneIDKey = "HOUSTON_PANE"
+
+    /// Extra variables the host stamps on every pane.
+    public nonisolated(unsafe) static var extraEnvironment: [String: String] = [:]
 
     /// The env overrides handed to a surface, given a pane id.
     ///
@@ -32,16 +35,9 @@ enum TerminalEnvironment {
     /// empty string. Verified empirically: with the markers inherited, a
     /// spawned session writes no `~/.claude/sessions/<pid>.json`; with them
     /// overridden to empty, the session file appears as normal.
-    static func surfaceEnv(paneID: String) -> [String: String] {
+    public static func surfaceEnv(paneID: String) -> [String: String] {
         var env: [String: String] = [paneIDKey: paneID]
-        // Vite (≥6.1 / backports) blocks non-localhost Host headers by
-        // default, which breaks the share proxy's `<project>.local` tier
-        // with "Blocked request. This host is not allowed." This is Vite's
-        // official escape hatch for tunnels/proxies: any Vite dev server
-        // started from a Houston pane accepts `.local` names with no config
-        // edit. `.local` resolves only via mDNS on the LAN, so this doesn't
-        // reopen the DNS-rebinding hole the allowlist exists to close.
-        env["__VITE_ADDITIONAL_SERVER_ALLOWED_HOSTS"] = ".local"
+        env.merge(extraEnvironment) { _, new in new }
         for (key, _) in ProcessInfo.processInfo.environment
         where blockedPrefixes.contains(where: { key.hasPrefix($0) }) {
             env[key] = ""

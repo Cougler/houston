@@ -1,3 +1,4 @@
+import HoustonChatEngine
 import SwiftUI
 
 /// Answer buttons for the question a reply ends on (2026-12-20). Houston's
@@ -8,17 +9,17 @@ import SwiftUI
 /// (`stripping`), and the labels become buttons under the chat's last
 /// reply; a click sends the label as the user's message. A yes/no
 /// question with no comment gets Yes / No.
-enum ChatChoices {
-    static let marker = "houston-choices:"
+public enum ChatChoices {
+    public static let marker = "houston-choices:"
 
     /// `<!-- houston-choices: … -->`, alone on its line.
-    nonisolated static func isMarkerLine(_ line: Substring) -> Bool {
+    public nonisolated static func isMarkerLine(_ line: Substring) -> Bool {
         let t = line.trimmingCharacters(in: .whitespaces)
         return t.hasPrefix("<!--") && t.hasSuffix("-->") && t.contains(marker)
     }
 
     /// The text with every choices comment line removed.
-    nonisolated static func stripping(_ text: String) -> String {
+    public nonisolated static func stripping(_ text: String) -> String {
         guard text.contains(marker) else { return text }
         return text.split(separator: "\n", omittingEmptySubsequences: false)
             .filter { !isMarkerLine($0) }
@@ -27,7 +28,7 @@ enum ChatChoices {
 
     /// The buttons for a reply: its last text block must end on a question
     /// (optionally followed by the comment). Nil when it doesn't.
-    nonisolated static func choices(for message: ChatMessage) -> [String]? {
+    public nonisolated static func choices(for message: ChatMessage) -> [String]? {
         guard message.role == .assistant,
               case let .text(text)? = message.blocks.last else { return nil }
         var lines = text.split(separator: "\n").map {
@@ -76,11 +77,11 @@ enum ChatChoices {
 }
 
 /// The row of answer buttons under the chat's last reply.
-struct ChatChoiceButtons: View {
-    let labels: [String]
-    let onPick: (String) -> Void
+public struct ChatChoiceButtons: View {
+    public let labels: [String]
+    public let onPick: (String) -> Void
 
-    var body: some View {
+    public var body: some View {
         HStack(spacing: 8) {
             ForEach(labels, id: \.self) { label in
                 Button {
@@ -105,19 +106,30 @@ struct ChatChoiceButtons: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
+
+    public init(labels: [String], onPick: @escaping (String) -> Void) {
+        self.labels = labels
+        self.onPick = onPick
+    }
 }
 
 /// The buttons while the chat has a session: hidden the moment a turn
 /// starts or a message is waiting, which the chat view itself doesn't
 /// observe.
-struct SessionChoiceButtons: View {
-    @ObservedObject var session: ChatAgentSession
-    let labels: [String]
-    let onPick: (String) -> Void
+public struct SessionChoiceButtons: View {
+    @ObservedObject public var session: ChatAgentSession
+    public let labels: [String]
+    public let onPick: (String) -> Void
 
-    var body: some View {
+    public var body: some View {
         if !session.running, !session.hasLiveContent {
             ChatChoiceButtons(labels: labels, onPick: onPick)
         }
+    }
+
+    public init(session: ChatAgentSession, labels: [String], onPick: @escaping (String) -> Void) {
+        self._session = ObservedObject(wrappedValue: session)
+        self.labels = labels
+        self.onPick = onPick
     }
 }

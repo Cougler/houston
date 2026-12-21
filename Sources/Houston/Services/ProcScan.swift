@@ -1,3 +1,5 @@
+import HoustonChatUI
+import HoustonChatEngine
 import Foundation
 
 /// Low-level process inspection shared by `ProcessDetect`, `AgentDetect` and

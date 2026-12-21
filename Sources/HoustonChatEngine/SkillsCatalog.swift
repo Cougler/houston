@@ -1,20 +1,27 @@
+import HoustonChatEngine
 import Foundation
 
 /// A Claude Code skill: a `<name>/SKILL.md` directory under a skills root.
-struct Skill: Identifiable, Equatable {
-    let name: String
-    let description: String
+public struct Skill: Identifiable, Equatable, Sendable {
+    public let name: String
+    public let description: String
     /// The skill's directory, for Reveal in Finder.
-    let path: String
-    var id: String { name }
+    public let path: String
+    public var id: String { name }
+
+    public init(name: String, description: String, path: String) {
+        self.name = name
+        self.description = description
+        self.path = path
+    }
 }
 
 /// Lists the skills available to a session — user-level `~/.claude/skills`
 /// plus the project's `.claude/skills`, project winning on a name clash, the
 /// same precedence Claude Code applies.
-enum SkillsCatalog {
+public enum SkillsCatalog {
 
-    static func load(projectPath: String?) -> [Skill] {
+    public static func load(projectPath: String?) -> [Skill] {
         var byName: [String: Skill] = [:]
         var roots = [NSHomeDirectory() + "/.claude/skills"]
         if let projectPath {
