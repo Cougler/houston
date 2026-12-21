@@ -32,6 +32,25 @@ enum Actions {
         }
     }
 
+    /// Opens a file at a line: VS Code or Cursor through their
+    /// `file/<path>:<line>` URL handler, else `openInEditor`.
+    static func openInEditor(path: String, line: Int?) {
+        guard let line else { return openInEditor(path: path) }
+        for (bundleID, scheme) in [
+            (ExternalApp.vscode.bundleID, "vscode"), (ExternalApp.cursor.bundleID, "cursor"),
+        ] where NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) != nil {
+            var parts = URLComponents()
+            parts.scheme = scheme
+            parts.host = "file"
+            parts.path = path + ":\(line)"
+            if let url = parts.url {
+                NSWorkspace.shared.open(url)
+                return
+            }
+        }
+        openInEditor(path: path)
+    }
+
     /// The apps a project folder can be handed to from a chat row's
     /// "Open in" — editors, terminals, Finder. Order is the menu order.
     enum ExternalApp: String, CaseIterable, Identifiable {

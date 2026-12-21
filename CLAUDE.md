@@ -471,6 +471,37 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   pointer over row / cards / the strip between. Not a SwiftUI popover:
   that takes key, the sidebar's `.activeInKeyWindow` hover stops, and
   the popover sticks open.
+- **A composer pick re-pins the warm process at pick time
+  (2026-12-20).** `ChatAgentSession.applyPick` runs on every model /
+  effort / permission change (and on composer appear): model and
+  Ask/Auto-edits go to the LIVE claude process (`set_model`,
+  `set_permission_mode default|acceptEdits`, verified on 2.1.353);
+  effort (`set_effort` is unsupported) and a switch INTO Full access
+  (`bypass_not_launched` unless spawned with it) respawn right away in
+  the background. Never mid-turn or with background tasks — that pick
+  waits for `endTurn`. A refused live switch clears the key and
+  respawns. New chats prewarm their draft from the composer
+  (`onPickChange` → `prewarmDraft`); before this, `prewarmDraft` had no
+  caller and every new chat's first send cold-started the CLI.
+- **Houston tells Claude it's a chat (2026-12-20).** Every claude chat
+  spawn carries `--append-system-prompt HoustonSystemPrompt.claude`
+  (`Services/HoustonSystemPrompt.swift`): markdown renders, file
+  references are markdown links to the path relative to the cwd with an
+  optional `:line`, and a reply needing the user's decision ends on one
+  question, optionally followed by `<!-- houston-choices: A | B -->`.
+  Only promise what Houston renders. **File links**: `LinkOpener.open`
+  resolves a scheme-less or `file:` target through `FileLink.resolve`
+  against `\.chatProjectRoot` (set by `ChatBrowserView` and the thread
+  panel) and opens it via `Actions.openInEditor(path:line:)` — VS Code /
+  Cursor `file/<path>:<line>` URLs, else the plain editor open; a
+  relative target naming no file does nothing. **Answer buttons**:
+  `ChatChoices.choices(for:)` reads the chat's last reply (last block
+  text, last line a `?` question; labels from the comment, else Yes / No
+  for a yes/no opener, else none); `ChatChoiceButtons` sits under the
+  last row and hides while a turn runs or anything is live
+  (`SessionChoiceButtons`). The comment is stripped in
+  `MarkdownBlockView.parse` and the copy text, and held back while it
+  streams. All covered by `HOUSTON_CHAT_SELFTEST`.
 - **The approval card's "Auto" means Full access (2026-12-04).**
   `allowAndSwitchToAuto` sets `.full`, sends Claude's live
   `set_permission_mode bypassPermissions`, and `autoApproveIfFull`
@@ -707,9 +738,16 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   MessageView (its own header) and jump into the first when its block
   finished; and pieces were keyed by content hash, so every streaming
   flush tore the tail paragraph down and rebuilt it. Both read as
-  flicker. Deltas also batch into `streamText` at ~20fps
-  (`appendStream`/`flushStream`) — per-token publishes re-rendered the
-  whole markdown message. The loader row reads `activity` (the running
+  flicker. Deltas reach `streamText` through a frame-paced reveal
+  (`appendStream`/`revealStep`, 2026-12-20): about a sixth of the
+  backlog per frame, always ending on whitespace, so bursts spread over
+  ~100ms instead of landing as 50ms lumps; `flushStream` still empties
+  the buffer at once wherever the block's full text is read. Per-token
+  publishes re-rendered the whole markdown message. The live views
+  render `ChatArchive.streamingStablePrefix(streamText)`, which holds
+  back half-written markdown (open `**`/`` ` ``/links, a fence opener,
+  a bare block marker, a table until its delimiter row) — always a
+  prefix, so nothing is lost; `HOUSTON_CHAT_SELFTEST` covers it. The loader row reads `activity` (the running
   tool in plain words, `toolActivity`) when not thinking; never a bare
   "Working…".
 - **Claude's stream carries more than the reply, and a `result` is not

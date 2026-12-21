@@ -406,11 +406,14 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     /// the row.
     @Published private(set) var turnImminent = false
     private var imminentToken = 0
-    /// Text deltas land here and reach `streamText` in ~20fps batches:
-    /// publishing per token re-rendered the whole live message (markdown
-    /// and all) dozens of times a second — the stutter and lag.
+    /// Text deltas land here and reach `streamText` through `revealStep`,
+    /// a frame-paced reveal (2026-12-20). The old 50ms batch dumped each
+    /// network burst at once — several words or a line per jump, at
+    /// uneven intervals. Publishing per TOKEN was worse (the whole live
+    /// message re-rendered dozens of times a second); the reveal
+    /// publishes at most once a frame and only on a word boundary.
     private var streamBuffer = ""
-    private var streamFlushScheduled = false
+    private var revealTask: Task<Void, Never>?
     /// Exchanges superseded by a newer send before the transcript
     /// re-read absorbed them — rendered ahead of the pending message so
     /// back-to-back sends never make the earlier one vanish.
@@ -443,8 +446,17 @@ final class ChatAgentSession: ObservableObject, Identifiable {
 
     private var transport: AgentTransport?
     /// The claude process is pinned to its launch model/effort; a change
-    /// respawns with --resume.
+    /// respawns with --resume — or, for model and most permission
+    /// changes, is applied to the live process (`applyPick`).
     private var claudeModelKey: String?
+    /// What the live claude process is running with: `claudeModelKey`'s
+    /// unpacked form, so `applyPick` can tell which parts changed.
+    private var claudeLiveModel: ChatModelChoice?
+    /// A pick made while a turn ran — applied when it ends.
+    private var pendingPick: ChatModelChoice?
+    /// Live-switch control requests in flight, with the pick each serves:
+    /// a refusal falls back to a respawn.
+    private var liveSwitchRequests: [String: ChatModelChoice] = [:]
     private var interrupting = false
     private var currentTurnID: String?
     private var controlCounter = 0
@@ -718,6 +730,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 "request": ["subtype": "set_permission_mode", "mode": "bypassPermissions"],
             ])
             claudeModelKey = Self.claudeKey(model)
+            claudeLiveModel = model
         }
         NotificationCenter.default.post(
             name: .houstonChatPermissionChanged, object: self,
@@ -1010,6 +1023,8 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 "--output-format", "stream-json",
                 "--verbose", "--include-partial-messages",
                 "--permission-prompt-tool", "stdio",
+                // The chat surface: file links, answer buttons, markdown.
+                "--append-system-prompt", HoustonSystemPrompt.claude,
             ]
             if let fork = forkFromID, let id = sessionID,
                !(forkFile.map { FileManager.default.fileExists(atPath: $0) } ?? false) {
@@ -1038,8 +1053,68 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             }
             self.transport = transport
             claudeModelKey = key
+            claudeLiveModel = model
         }
         return true
+    }
+
+    /// The composer's model, effort or permission pick changed. Bring the
+    /// warm process in line NOW (2026-12-20): the next send used to find
+    /// a mismatched key and pay a full CLI restart + session load, which
+    /// read as a long "Thinking…" before the first word. Model and
+    /// Ask/Auto-edits changes go to the LIVE process (`set_model`,
+    /// `set_permission_mode`, both verified on CLI 2.1.353); effort has
+    /// no live control (`set_effort` is unsupported) and Full access
+    /// needs a process launched with it (`bypass_not_launched`), so those
+    /// restart in the background while the user is still typing. Never
+    /// while work runs — a restart would kill a turn or a background
+    /// shell — those wait for the turn to end. Claude only: codex takes
+    /// its policy per turn, and the ACP harnesses pin the model on spawn.
+    func applyPick(_ model: ChatModelChoice) {
+        guard harness == .claude else { return }
+        let key = Self.claudeKey(model)
+        guard claudeModelKey != key || transport?.isRunning != true else {
+            pendingPick = nil
+            return
+        }
+        guard !running, !turnImminent, approval == nil, backgroundTasks.isEmpty else {
+            pendingPick = model
+            return
+        }
+        pendingPick = nil
+        guard transport?.isRunning == true, let live = claudeLiveModel else {
+            warmUp(model: model)
+            return
+        }
+        let canSwitchLive = live.effort == model.effort
+            && (live.arg == model.arg || (live.arg != nil && model.arg != nil))
+            && (model.permission != .full || live.permission == .full)
+        guard canSwitchLive else {
+            ensureClaudeTransport(model: model)
+            return
+        }
+        if live.arg != model.arg, let arg = model.arg {
+            sendLiveSwitch(["subtype": "set_model", "model": arg], for: model)
+        }
+        if live.permission != model.permission {
+            let mode = switch model.permission {
+            case .ask: "default"
+            case .edits: "acceptEdits"
+            case .full: "bypassPermissions"
+            }
+            sendLiveSwitch(["subtype": "set_permission_mode", "mode": mode], for: model)
+        }
+        claudeModelKey = key
+        claudeLiveModel = model
+    }
+
+    private func sendLiveSwitch(_ request: [String: Any], for model: ChatModelChoice) {
+        controlCounter += 1
+        let id = "houston-\(controlCounter)"
+        liveSwitchRequests[id] = model
+        transport?.write([
+            "type": "control_request", "request_id": id, "request": request,
+        ])
     }
 
     /// Whether a Claude stdout line can change anything on the main
@@ -1260,6 +1335,19 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 liveBlocks[index] = .tool(call)
             }
         case "control_response":
+            // A refused live switch (`applyPick`): the process kept its
+            // old setting, so forget the key — the next send (or right
+            // now, when idle) respawns with the pick instead.
+            if let response = o["response"] as? [String: Any],
+               let id = response["request_id"] as? String,
+               let model = liveSwitchRequests.removeValue(forKey: id),
+               response["subtype"] as? String == "error" {
+                claudeModelKey = nil
+                if !running, !turnImminent, backgroundTasks.isEmpty {
+                    ensureClaudeTransport(model: model)
+                }
+                return
+            }
             // Answers to OUR control requests; only mcp_status carries a
             // payload Houston reads.
             if let response = o["response"] as? [String: Any],
@@ -2137,6 +2225,10 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         if error == nil {
             drainQueue()
         }
+        // A pick made mid-turn: apply it now that nothing runs.
+        if !running, let pick = pendingPick {
+            applyPick(pick)
+        }
     }
 
     /// This chat's file changed: a known file just moves its own row
@@ -2196,21 +2288,60 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         }
     }
 
-    /// Buffer a streamed text delta; `flushStream` publishes the batch.
+    /// Buffer a streamed text delta; `revealStep` paces it onto screen.
     private func appendStream(_ text: String) {
         guard !text.isEmpty else { return }
         streamBuffer += text
-        guard !streamFlushScheduled else { return }
-        streamFlushScheduled = true
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 50_000_000)
-            self?.flushStream()
+        guard revealTask == nil else { return }
+        revealTask = Task { @MainActor [weak self] in
+            // Runs while there's text to show; anything that empties the
+            // buffer (a flush, a reset, a finished block) ends it. Weak
+            // across each sleep, so a closed chat isn't kept alive.
+            while self?.revealTick() == true {
+                try? await Task.sleep(nanoseconds: 16_666_667)
+            }
+            self?.revealTask = nil
         }
     }
 
-    /// Publish buffered deltas now — before anything reads `streamText`.
+    /// One frame of the reveal; whether text is still waiting.
+    private func revealTick() -> Bool {
+        revealStep()
+        return !streamBuffer.isEmpty
+    }
+
+    /// Reveal a frame's worth of the buffer. The amount scales with the
+    /// backlog — about a sixth of it, so a burst spreads over ~100ms and
+    /// the screen never trails the model by more than that — and always
+    /// ends on whitespace: a half word that wraps, then un-wraps when
+    /// the rest arrives, was its own small jump. A word still arriving
+    /// waits for its end, unless the buffer holds a long run with no
+    /// break at all (a URL, a hash), which goes out as it is.
+    private func revealStep() {
+        let backlog = streamBuffer.count
+        guard backlog > 0 else { return }
+        let take = min(backlog, max(3, (backlog + 5) / 6))
+        let target = streamBuffer.index(streamBuffer.startIndex, offsetBy: take)
+        let end: String.Index
+        if target == streamBuffer.endIndex {
+            guard streamBuffer.last?.isWhitespace == true || backlog > 48 else { return }
+            end = target
+        } else if let space = streamBuffer[target...].firstIndex(where: \.isWhitespace) {
+            end = streamBuffer.index(after: space)
+        } else if let space = streamBuffer[..<target].lastIndex(where: \.isWhitespace) {
+            end = streamBuffer.index(after: space)
+        } else if backlog > 48 {
+            end = target
+        } else {
+            return
+        }
+        streamText += streamBuffer[..<end]
+        streamBuffer.removeSubrange(..<end)
+    }
+
+    /// Publish everything buffered now — before anything reads
+    /// `streamText` as the block's full text. Ends the reveal.
     private func flushStream() {
-        streamFlushScheduled = false
         guard !streamBuffer.isEmpty else { return }
         streamText += streamBuffer
         streamBuffer = ""
@@ -2453,7 +2584,9 @@ final class ChatSessionHub: ObservableObject {
     /// drafts TTL sweep reclaims one nobody used.
     func prewarmDraft(in project: String, model: ChatModelChoice) {
         guard model.harness == .claude else { return }
-        draft(in: project, harness: model.harness).warmUp(model: model)
+        // applyPick, not warmUp: a pick changed after the draft warmed
+        // must re-pin it (warmUp is a no-op on a running process).
+        draft(in: project, harness: model.harness).applyPick(model)
     }
 
     /// A resumable session created directly on a known id whose file

@@ -1813,6 +1813,118 @@ enum ChatArchive {
         return (paths, prose.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
+    /// The part of a still-streaming text block that is safe to render
+    /// (2026-12-20). Half-written markdown rendered raw and then snapped
+    /// into shape when it completed: literal `**` until the bold closed,
+    /// a table's first row drawn as a headerless table until its
+    /// delimiter row landed, a fence's backticks shown as text until the
+    /// third. This holds such a construct back until it is whole. The
+    /// result is always a PREFIX of `text` — nothing is dropped, the next
+    /// flush or the finished block carries the rest — and finished text
+    /// renders exactly as before.
+    static func streamingStablePrefix(_ text: String) -> String {
+        // The line still being written starts after the last newline.
+        let partialStart = text.lastIndex(of: "\n").map { text.index(after: $0) }
+            ?? text.startIndex
+        let partial = text[partialStart...]
+        let finished = text[..<partialStart]
+        // Fence state over the finished lines (CommonMark-ish: a run of 3+
+        // ` or ~ opens; a bare run of the same character, at least as
+        // long, closes).
+        var fence: (char: Character, count: Int)?
+        var lastLine: Substring?
+        var lastLineStart = text.startIndex
+        var previousLine: Substring?
+        var lineStart = finished.startIndex
+        for line in finished.split(separator: "\n", omittingEmptySubsequences: false).dropLast() {
+            let t = line.drop { $0 == " " }
+            if let open = fence {
+                let run = t.prefix { $0 == open.char }.count
+                if run >= open.count, t.dropFirst(run).allSatisfy(\.isWhitespace) { fence = nil }
+            } else if let c = t.first, c == "`" || c == "~" {
+                let run = t.prefix { $0 == c }.count
+                if run >= 3 { fence = (c, run) }
+            }
+            previousLine = lastLine
+            lastLine = line
+            lastLineStart = lineStart
+            lineStart = text.index(line.endIndex, offsetBy: 1)
+        }
+        let p = partial.drop { $0 == " " }
+        if let open = fence {
+            // Inside code: only a closing fence in progress would flicker.
+            if let c = p.first, c == open.char, p.allSatisfy({ $0 == c }) {
+                return String(finished)
+            }
+            return text
+        }
+        // A table's first row waits for its delimiter row (and the
+        // delimiter row itself is a partial `|` line, held below).
+        func isRow(_ line: Substring?) -> Bool {
+            line?.drop { $0 == " " }.hasPrefix("|") ?? false
+        }
+        if isRow(lastLine), !isRow(previousLine) {
+            return String(text[..<lastLineStart])
+        }
+        // Whole-line holds: a fence opener (with its info string) being
+        // typed, a table row, a line opening with `<` (the answer-buttons
+        // comment, hidden once whole), or a block marker with nothing
+        // after it yet (`#`, `- `, `1.`, `>`, `---`) — each changes the
+        // line's shape the moment it completes.
+        if p.hasPrefix("```") || p.hasPrefix("~~~")
+            || (!p.isEmpty && p.allSatisfy { $0 == "`" || $0 == "~" })
+            || p.hasPrefix("|")
+            || p.hasPrefix("<")
+            || isBareMarker(p) {
+            return String(finished)
+        }
+        return String(finished) + holdingBackInline(partial)
+    }
+
+    /// A line that is only a block marker so far.
+    private static func isBareMarker(_ line: Substring) -> Bool {
+        let t = line.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return false }
+        if t.count <= 6, t.allSatisfy({ $0 == "#" }) { return true }
+        if t == "-" || t == "*" || t == "+" || t == ">" { return true }
+        if t.count >= 2, let c = t.first, "-*_".contains(c), t.allSatisfy({ $0 == c }) { return true }
+        if let last = t.last, last == "." || last == ")",
+           t.count >= 2, t.count <= 10, t.dropLast().allSatisfy(\.isNumber) { return true }
+        return false
+    }
+
+    /// The streaming line cut before an inline construct that hasn't
+    /// closed: `**bold`, `` `code ``, `[link` / `[link](url`.
+    private static func holdingBackInline(_ line: Substring) -> Substring {
+        var line = line
+        if let cut = unclosedRun(of: "**", in: line) { line = line[..<cut] }
+        if let cut = unclosedRun(of: "`", in: line) { line = line[..<cut] }
+        if let open = line.lastIndex(of: "[") {
+            let rest = line[line.index(after: open)...]
+            if let close = rest.firstIndex(of: "]") {
+                let after = rest[rest.index(after: close)...]
+                if after.hasPrefix("("), !after.contains(")") { line = line[..<open] }
+            } else {
+                line = line[..<open]
+            }
+        }
+        return line
+    }
+
+    /// Where the last `marker` starts when the line holds an odd number
+    /// of them (the last one is still open).
+    private static func unclosedRun(of marker: String, in line: Substring) -> String.Index? {
+        var count = 0
+        var last: String.Index?
+        var search = line.startIndex
+        while let found = line[search...].range(of: marker) {
+            count += 1
+            last = found.lowerBound
+            search = found.upperBound
+        }
+        return count % 2 == 1 ? last : nil
+    }
+
     /// Splits fenced code out of markdown so the view can render it as a
     /// monospace card instead of mangled inline text. Fences follow
     /// CommonMark (2026-10-20): ``` or ~~~, three or more, and only a

@@ -16,6 +16,8 @@ struct LinkInteraction: ViewModifier {
     /// re-render nothing (the pointer crosses paragraphs constantly
     /// while a chat scrolls).
     @State private var box = LinkHoverBox()
+    /// The chat's working directory: relative file links resolve here.
+    @Environment(\.chatProjectRoot) private var root
 
     @ViewBuilder
     func body(content: Content) -> some View {
@@ -43,10 +45,10 @@ struct LinkInteraction: ViewModifier {
                     }
                 }
                 .simultaneousGesture(SpatialTapGesture().onEnded { tap in
-                    if let link = url(at: tap.location) { LinkOpener.open(link) }
+                    if let link = url(at: tap.location) { LinkOpener.open(link, root: root) }
                 })
                 .environment(\.openURL, OpenURLAction { link in
-                    LinkOpener.open(link)
+                    LinkOpener.open(link, root: root)
                     return .handled
                 })
         } else {
@@ -135,10 +137,75 @@ final class LinkLayout {
 enum LinkOpener {
     private static var last: (URL, Date)?
 
-    static func open(_ url: URL) {
+    static func open(_ url: URL, root: String? = nil) {
         if let (prev, at) = last, prev == url, Date().timeIntervalSince(at) < 0.8 { return }
         last = (url, Date())
+        // A file reference (`[x](Sources/x.swift:42)`, the form Houston's
+        // system prompt asks for) opens in the editor at its line. A
+        // relative target that names no file is dropped: NSWorkspace
+        // can't open a relative URL, and guessing would open the wrong
+        // thing.
+        if let file = FileLink.resolve(url, root: root) {
+            if FileManager.default.fileExists(atPath: file.path) {
+                Actions.openInEditor(path: file.path, line: file.line)
+            }
+            return
+        }
         NSWorkspace.shared.open(url)
+    }
+}
+
+/// A link target that names a file: no scheme (relative or absolute
+/// path) or `file:`, with an optional `:line[:col]` or `#L42` suffix.
+enum FileLink {
+    nonisolated static func resolve(_ url: URL, root: String?) -> (path: String, line: Int?)? {
+        var target: String
+        if url.scheme == nil {
+            target = url.relativeString
+        } else if url.isFileURL {
+            target = url.path
+            if let fragment = url.fragment { target += "#" + fragment }
+        } else {
+            return nil
+        }
+        target = target.removingPercentEncoding ?? target
+        guard !target.isEmpty, !target.hasPrefix("#") else { return nil }
+        var line: Int?
+        if let hash = target.range(of: "#L", options: .backwards),
+           let n = Int(target[hash.upperBound...].prefix { $0.isNumber }) {
+            line = n
+            target = String(target[..<hash.lowerBound])
+        }
+        // `:line` or `:line:col`, peeled from the end.
+        var parts = target.split(separator: ":", omittingEmptySubsequences: false)
+        if parts.count >= 3, Int(parts[parts.count - 1]) != nil, let n = Int(parts[parts.count - 2]) {
+            line = line ?? n
+            parts.removeLast(2)
+        } else if parts.count >= 2, let n = Int(parts[parts.count - 1]) {
+            line = line ?? n
+            parts.removeLast()
+        }
+        var path = parts.joined(separator: ":")
+        if path.hasPrefix("~") {
+            path = NSString(string: path).expandingTildeInPath
+        } else if !path.hasPrefix("/") {
+            guard let root else { return nil }
+            path = URL(fileURLWithPath: root).appendingPathComponent(path).standardizedFileURL.path
+        }
+        return (path, line)
+    }
+}
+
+/// The working directory of the chat a view renders, so relative file
+/// links in its messages resolve against the right project.
+private struct ChatProjectRootKey: EnvironmentKey {
+    static let defaultValue: String? = nil
+}
+
+extension EnvironmentValues {
+    var chatProjectRoot: String? {
+        get { self[ChatProjectRootKey.self] }
+        set { self[ChatProjectRootKey.self] = newValue }
     }
 }
 

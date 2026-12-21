@@ -429,6 +429,8 @@ struct ChatBrowserView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Relative file links in replies resolve against the chat's cwd.
+        .environment(\.chatProjectRoot, activeProject)
         // Same surface as the empty state — chat and the no-selection sky
         // are one page, not two shades of it (2026-09-21).
         .background(Theme.emptyStateBackground)
@@ -611,10 +613,22 @@ struct ChatBrowserView: View {
 
     // MARK: - Transcript
 
+    /// No parse yet, but the chat's session holds a turn on screen — a
+    /// promoted draft's first reply, which the window rebuilds this view
+    /// for when it rekeys. Render an empty transcript so the live turn
+    /// stays up until the re-read absorbs it; the spinner here used to
+    /// replace the first reply for up to several seconds (2026-12-20).
+    private func liveOnlyMessages(_ ref: ChatSessionRef) -> [ChatMessage]? {
+        guard let session = hub.sessions[ref.filePath],
+              session.running || session.hasUnabsorbedTurn
+        else { return nil }
+        return []
+    }
+
     private func transcriptView(_ ref: ChatSessionRef) -> some View {
         // No header — the sidebar row is the chat's name and way out.
         VStack(spacing: 0) {
-            if let messages {
+            if let messages = messages ?? liveOnlyMessages(ref) {
                 // A plain VStack, bounded by `historyShown` — LazyVStack
                 // plus scroll-to-bottom is what left the viewport blank
                 // until a nudge; eager layout can't. The cap keeps giant
@@ -680,6 +694,23 @@ struct ChatBrowserView: View {
                                 }
                                 ForEach(rows[tailStart...], id: \.element.id) { index, _ in
                                     messageRow(ref, visible, index)
+                                }
+                                // Answer buttons for the question the last
+                                // reply ends on (`ChatChoices`); gone once
+                                // anything is sent.
+                                if let last = visible.last,
+                                   let labels = ChatChoices.choices(for: last) {
+                                    let pick: (String) -> Void = { label in
+                                        let session = hub.session(for: ref, project: activeProject)
+                                        handleSend(ref, text: label, model: .resolvedForSend(
+                                            file: ref.filePath, session: session, harness: ref.harness
+                                        ))
+                                    }
+                                    if let session = hub.sessions[ref.filePath] {
+                                        SessionChoiceButtons(session: session, labels: labels, onPick: pick)
+                                    } else {
+                                        ChatChoiceButtons(labels: labels, onPick: pick)
+                                    }
                                 }
                                 // Only the chat ON SCREEN renders its live
                                 // stream: a kept (hidden) chat left running
@@ -961,6 +992,13 @@ struct ChatBrowserView: View {
                     attached: false,
                     draftKey: "new:\(activeProject)",
                     projectPath: activeProject,
+                    // Boot the new chat's process while the user types:
+                    // the first message of every new chat used to pay a
+                    // full CLI cold start (`prewarmDraft` existed but
+                    // nothing called it, found 2026-12-20).
+                    onPickChange: { model in
+                        hub.prewarmDraft(in: activeProject, model: model)
+                    },
                     onSend: { text, model in
                         hub.draft(in: activeProject, harness: model.harness)
                             .send(text: text, model: model)
@@ -995,35 +1033,60 @@ struct ChatBrowserView: View {
     /// the whole conversation. Once its first turn lands, the draft is
     /// promoted onto its real file and this becomes a normal transcript.
     private func draftView(_ session: ChatAgentSession) -> some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 28) {
-                LiveTurnView(session: session, harness: session.harness) {
-                    promoteDraft(session)
+        // Laid out like the transcript (2026-12-20): short content reads
+        // from the top, and once the first reply overflows, the bottom
+        // anchor follows it — it used to stream off the bottom unseen.
+        GeometryReader { geo in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 28) {
+                    LiveTurnView(session: session, harness: session.harness) {
+                        promoteDraft(session)
+                    }
+                }
+                .padding(.horizontal, 32)
+                .padding(.top, 22)
+                .padding(.bottom, 18)
+                .frame(maxWidth: 800)
+                .frame(maxWidth: .infinity)
+                .frame(
+                    minHeight: max(0, geo.size.height - composerHeight),
+                    alignment: .top
+                )
+                .thinScrollbar()
+            }
+            .defaultScrollAnchor(.bottom)
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                draftComposer(session)
+                    .background(GeometryReader { bar in
+                        Color.clear.preference(
+                            key: ComposerHeightKey.self,
+                            value: bar.size.height
+                        )
+                    })
+            }
+            .onPreferenceChange(ComposerHeightKey.self) { height in
+                if abs(height - composerHeight) > 0.5 {
+                    composerHeight = height
                 }
             }
-            .padding(.horizontal, 32)
-            .padding(.top, 22)
-            .padding(.bottom, 18)
-            .frame(maxWidth: 800)
-            .frame(maxWidth: .infinity)
-            .thinScrollbar()
         }
+    }
+
+    private func draftComposer(_ session: ChatAgentSession) -> some View {
         // Same floating-glass composer as the transcript view.
-        .safeAreaInset(edge: .bottom, spacing: 0) {
-            ChatComposer(
-                placeholder: "What's next?",
-                initialModel: session.lastModel ?? .fallback(for: session.harness),
-                runningSession: session,
-                // Same key as the new-chat composer: a draft chat is that
-                // conversation continuing, pre-promotion.
-                draftKey: "new:\(activeProject)",
-                projectPath: activeProject,
-                onSend: { text, model in
-                    hub.draft(in: activeProject, harness: model.harness)
-                        .send(text: text, model: model)
-                }
-            )
-        }
+        ChatComposer(
+            placeholder: "What's next?",
+            initialModel: session.lastModel ?? .fallback(for: session.harness),
+            runningSession: session,
+            // Same key as the new-chat composer: a draft chat is that
+            // conversation continuing, pre-promotion.
+            draftKey: "new:\(activeProject)",
+            projectPath: activeProject,
+            onSend: { text, model in
+                hub.draft(in: activeProject, harness: model.harness)
+                    .send(text: text, model: model)
+            }
+        )
     }
 
     /// First turn finished: find the transcript file the run created and
@@ -1864,8 +1927,11 @@ private struct LiveTurnView: View {
     /// Identical to `ChatArchive.parsedShape(liveBlocks + [.text(stream)])`
     /// (parsedShape is per block), with finished blocks memoized.
     private var liveReplyBlocks: [ChatMessage.Block] {
-        shapes.shape(session.liveBlocks)
-            + (session.streamText.isEmpty ? [] : ChatArchive.splitMarkdown(session.streamText))
+        // The streaming tail minus any markdown still half-written
+        // (`streamingStablePrefix`), so it never renders raw and snaps.
+        let stable = ChatArchive.streamingStablePrefix(session.streamText)
+        return shapes.shape(session.liveBlocks)
+            + (stable.isEmpty ? [] : ChatArchive.splitMarkdown(stable))
     }
 
     /// The activity row is up: a turn running, a subagent working on, or
@@ -1921,8 +1987,11 @@ private struct LiveTurnView: View {
             // caught up — without these, the earlier message vanished.
             // Thread exchanges stay out of the main flow here too.
             ForEach(carried) { message in
-                MessageView(message: message, harness: harness, foldsWork: true)
-                    .equatable()
+                MessageView(
+                    message: message, harness: harness,
+                    reservesToolbar: true, foldsWork: true
+                )
+                .equatable()
             }
             if let pending = session.pendingUserText, !threadTurn {
                 // Through userBlocks so an attached capsule shows as its
@@ -1934,7 +2003,8 @@ private struct LiveTurnView: View {
                         id: "live-user", role: .user,
                         blocks: shapes.userBlocks(pending)
                     ),
-                    harness: harness
+                    harness: harness,
+                    reservesToolbar: true
                 )
                 .equatable()
             }
@@ -1957,6 +2027,7 @@ private struct LiveTurnView: View {
                     message: ChatMessage(id: "live-reply", role: .assistant, blocks: replyBlocks),
                     harness: harness,
                     showsHeader: !extendsReply,
+                    reservesToolbar: true,
                     foldsWork: !activityShowing,
                     streamingTail: !session.streamText.isEmpty
                 )
@@ -1987,6 +2058,7 @@ private struct LiveTurnView: View {
                 // Claude ends the turn while the agent works on, and a
                 // bare transcript there read as "done" (2026-10-01).
                 TurnActivityRow(session: session, steps: threadTurn ? [] : split.steps)
+                    .transition(.opacity)
             } else if !session.backgroundTasks.isEmpty {
                 // A background shell (a build, a dev server) outliving the
                 // turn: a quiet line, not the indicator — it can run for hours,
@@ -2033,6 +2105,12 @@ private struct LiveTurnView: View {
         // into the void then, and the reply didn't show until the user
         // navigated away and back. The guard keeps a mount of an
         // already-absorbed session from re-reading for nothing.
+        // The turn ending is the biggest height change a turn makes: the
+        // activity row leaves, the narration folds into "Worked · N
+        // steps", trailing steps rejoin the reply — all in one update.
+        // Eased instead of snapped (2026-12-20); only that change
+        // animates, never a streaming flush.
+        .animation(.easeInOut(duration: 0.22), value: activityShowing)
         .task(id: session.completedTurns) {
             guard session.completedTurns > 0, session.hasUnabsorbedTurn
             else { return }
@@ -2944,6 +3022,10 @@ private struct ChatComposer: View {
     /// written through the moment it's made, so it survives navigating
     /// away unsent. nil (new chat, draft) = picks are view state only.
     var rememberKey: String? = nil
+    /// Where a pick goes when there's no session yet (the new-chat
+    /// composer warms its draft with it). With a session, the pick goes
+    /// straight to `ChatAgentSession.applyPick`.
+    var onPickChange: ((ChatModelChoice) -> Void)? = nil
     let onSend: (String, ChatModelChoice) -> Void
 
     /// The draft, by REFERENCE: `@State` holding an ObservableObject
@@ -2995,7 +3077,22 @@ private struct ChatComposer: View {
             ?? levels[0]
     }
 
+    /// The model the next send will carry — exactly what `send` passes.
+    private var resolvedPick: ChatModelChoice {
+        model.applying(effort: activeEffort?.arg, permission: activePermission)
+    }
+
+    /// Get the agent process ready for the pick before the send needs it.
+    private func pickChanged() {
+        if let runningSession {
+            runningSession.applyPick(resolvedPick)
+        } else {
+            onPickChange?(resolvedPick)
+        }
+    }
+
     private func rememberPick() {
+        pickChanged()
         guard let key = rememberKey else { return }
         ChatModelChoice.remember(
             model.applying(effort: activeEffort?.arg, permission: activePermission),
@@ -3102,8 +3199,10 @@ private struct ChatComposer: View {
                 draft.text = saved
             }
             if model.harness == .claude { CommandCatalog.prefetch(project: projectPath) }
+            pickChanged()
         }
         .onChange(of: picked) { rememberPick() }
+        .onChange(of: projectPath) { pickChanged() }
         // The approval card's "Auto" switched this chat's mode — follow it.
         .onReceive(
             NotificationCenter.default.publisher(for: .houstonChatPermissionChanged)
@@ -4490,6 +4589,11 @@ struct MessageView: View {
     /// Present = a finished message with the toolbar (copy / retry / edit
     /// / branch) under it on hover. nil for live and carried turns.
     var actions: MessageActions? = nil
+    /// Hold the toolbar's room without the toolbar: the live turn has no
+    /// actions yet, but its committed copy will — and an invisible
+    /// toolbar still takes space, so without this every turn grew ~50pt
+    /// at the swap (2026-12-20).
+    var reservesToolbar = false
     /// A FINISHED reply: everything up to its last tool call (narration
     /// and steps alike) folds into one "Worked · N steps" disclosure and
     /// only the answer after it shows at full size. The transcript and
@@ -4525,6 +4629,8 @@ struct MessageView: View {
                 }
                 if let actions {
                     HoverToolbar(hover: hover, message: message, actions: actions)
+                } else if reservesToolbar {
+                    Color.clear.frame(height: MessageToolbar.height)
                 }
             }
             .onHover { hover.set($0) }
@@ -4538,6 +4644,9 @@ struct MessageView: View {
                 blocksView
                 if let actions {
                     HoverToolbar(hover: hover, message: message, actions: actions)
+                        .padding(.top, -6)
+                } else if reservesToolbar {
+                    Color.clear.frame(height: MessageToolbar.height)
                         .padding(.top, -6)
                 }
             }
@@ -4805,6 +4914,7 @@ extension MessageView: @MainActor Equatable {
             && a.showTools == b.showTools
             && a.showsHeader == b.showsHeader
             && a.foldsWork == b.foldsWork
+            && a.reservesToolbar == b.reservesToolbar
             && a.streamingTail == b.streamingTail
             && a.actionsKey == b.actionsKey
             && (a.onThread == nil) == (b.onThread == nil)
@@ -5650,7 +5760,10 @@ struct MarkdownBlockView: View {
         return .table(header: [], aligns: [], rows: rows)
     }
 
-    static func parse(_ text: String) -> [Part] {
+    static func parse(_ raw: String) -> [Part] {
+        // The answer-buttons comment (`ChatChoices`) is for Houston, not
+        // the page.
+        let text = ChatChoices.stripping(raw)
         var parts: [Part] = []
         var paragraph: [String] = []
         var shell: [String] = []
@@ -5783,6 +5896,76 @@ enum ChatRenderSelfTest {
                 }
             }
         }
+
+        // Streaming hold-back: a half-written construct waits until whole.
+        let hold = ChatArchive.streamingStablePrefix
+        expect("hold: plain text passes", hold("Hello wor"), "Hello wor")
+        expect("hold: open bold", hold("Say **hel"), "Say ")
+        expect("hold: closed bold", hold("Say **hi** now"), "Say **hi** now")
+        expect("hold: open code span", hold("Run `npm i"), "Run ")
+        expect("hold: open link text", hold("See [the do"), "See ")
+        expect("hold: open link url", hold("See [docs](https://x"), "See ")
+        expect("hold: closed link", hold("See [docs](https://x) ok"), "See [docs](https://x) ok")
+        expect("hold: bare heading marker", hold("Intro\n\n## "), "Intro\n\n")
+        expect("hold: heading with text", hold("Intro\n\n## Tit"), "Intro\n\n## Tit")
+        expect("hold: bare list marker", hold("Steps:\n- "), "Steps:\n")
+        expect("hold: bare ordered marker", hold("Steps:\n2."), "Steps:\n")
+        expect("hold: fence opener", hold("Code:\n```py"), "Code:\n")
+        expect("hold: inside open fence", hold("```py\nx = **2"), "```py\nx = **2")
+        expect("hold: closing fence partial", hold("```py\nx\n``"), "```py\nx\n")
+        expect("hold: table header waits", hold("T:\n| a | b |\n"), "T:\n")
+        expect("hold: table delimiter partial", hold("T:\n| a | b |\n|--"), "T:\n")
+        expect("hold: table shows once delimited", hold("T:\n| a | b |\n|---|---|\n| 1"),
+               "T:\n| a | b |\n|---|---|\n")
+        expect("hold: finished text unchanged", hold("A **b** `c`\n"), "A **b** `c`\n")
+        expect("hold: choices comment in progress", hold("Commit?\n<!-- houston-ch"), "Commit?\n")
+
+        // File links: the relative-path form Houston's system prompt asks for.
+        func link(_ md: String) -> URL? {
+            (try? AttributedString(markdown: md))?.runs.compactMap(\.link).first
+        }
+        let rel = link("[x](Sources/Views/ChatView.swift:42)")
+        expect("link: relative target parses", rel != nil, true)
+        let resolved = rel.flatMap { FileLink.resolve($0, root: "/tmp/proj") }
+        expect("link: resolves against root", resolved?.path, "/tmp/proj/Sources/Views/ChatView.swift")
+        expect("link: line suffix", resolved?.line, 42)
+        expect("link: line and column",
+               FileLink.resolve(URL(string: "a/b.swift:7:3")!, root: "/r")?.line, 7)
+        expect("link: #L anchor",
+               FileLink.resolve(URL(string: "a/b.swift#L9")!, root: "/r")?.line, 9)
+        expect("link: absolute path",
+               FileLink.resolve(URL(string: "/etc/hosts")!, root: "/r")?.path, "/etc/hosts")
+        expect("link: no line", FileLink.resolve(URL(string: "README.md")!, root: "/r")?.line, nil)
+        expect("link: web url untouched",
+               FileLink.resolve(URL(string: "https://x.com/a:1")!, root: "/r") == nil, true)
+        expect("link: relative needs a root",
+               FileLink.resolve(URL(string: "a.swift")!, root: nil) == nil, true)
+
+        // Answer buttons.
+        func reply(_ text: String) -> ChatMessage {
+            ChatMessage(id: "r", role: .assistant, blocks: [.text(text)])
+        }
+        expect("choices: labeled", ChatChoices.choices(for: reply(
+            "Done.\n\nShould I commit?\n<!-- houston-choices: Commit both | Keep testing -->"
+        )), ["Commit both", "Keep testing"])
+        expect("choices: yes/no default",
+               ChatChoices.choices(for: reply("Built.\n\nShould I commit these?")), ["Yes", "No"])
+        expect("choices: bold question",
+               ChatChoices.choices(for: reply("**Want me to push?**")), ["Yes", "No"])
+        expect("choices: open question, no buttons",
+               ChatChoices.choices(for: reply("Which file should I start with?")) == nil, true)
+        expect("choices: either/or without labels, no buttons",
+               ChatChoices.choices(for: reply("Should I use A or B?")) == nil, true)
+        expect("choices: not a question",
+               ChatChoices.choices(for: reply("All done.")) == nil, true)
+        expect("choices: ends in code, no buttons", ChatChoices.choices(for: ChatMessage(
+            id: "r", role: .assistant, blocks: [.text("Run this?"), .code("ls", lang: "bash")]
+        )) == nil, true)
+        expect("choices: user message ignored", ChatChoices.choices(for: ChatMessage(
+            id: "u", role: .user, blocks: [.text("Should I?")]
+        )) == nil, true)
+        expect("choices: comment stripped from render",
+               MarkdownBlockView.parse("Ok?\n<!-- houston-choices: A | B -->").count, 1)
 
         // Fences.
         expect("plain fence", shape(ChatArchive.splitMarkdown(

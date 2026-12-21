@@ -351,6 +351,10 @@ struct ChatThreadPanel: View {
     @State private var sendTick = 0
 
     var body: some View {
+        panel.environment(\.chatProjectRoot, target.project)
+    }
+
+    private var panel: some View {
         VStack(spacing: 0) {
             GeometryReader { geo in
             ScrollViewReader { proxy in
@@ -603,10 +607,11 @@ private struct ThreadLiveSection: View {
                 // their own header and every finished block jumped from
                 // the streaming one into the other, and a streamed code
                 // sample rendered as fenced prose until the re-read.
+                let stable = ChatArchive.streamingStablePrefix(session.streamText)
                 let replyBlocks = ChatArchive.parsedShape(
-                    session.streamText.isEmpty
+                    stable.isEmpty
                         ? session.liveBlocks
-                        : session.liveBlocks + [.text(session.streamText)]
+                        : session.liveBlocks + [.text(stable)]
                 )
                 if !replyBlocks.isEmpty {
                     MessageView(

@@ -29,13 +29,17 @@ struct MessageToolbar: View {
     let actions: MessageActions
     var visible: Bool
 
+    /// The row's height (one `ToolbarIcon`). Copy is always present, so
+    /// every toolbar is exactly this tall — what a live message reserves.
+    static let height: CGFloat = 22
+
     @State private var copied = false
 
     /// The message as plain markdown — prose and code, no step chips.
     static func copyText(_ message: ChatMessage) -> String {
         message.blocks.compactMap { block -> String? in
             switch block {
-            case let .text(t): t
+            case let .text(t): ChatChoices.stripping(t)
             case let .code(c, lang): "```" + (lang ?? "") + "\n" + c + "\n```"
             default: nil
             }
