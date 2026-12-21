@@ -502,6 +502,37 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   (`SessionChoiceButtons`). The comment is stripped in
   `MarkdownBlockView.parse` and the copy text, and held back while it
   streams. All covered by `HOUSTON_CHAT_SELFTEST`.
+- **Houston's own MCP server, in-process (2026-12-20,
+  `Services/HoustonMCP.swift`).** Every claude chat spawn carries
+  `--mcp-config {"mcpServers":{"houston":{"type":"sdk","name":"houston"}}}`
+  and its first stdin line is `control_request initialize
+  {sdkMcpServers:["houston"]}`; the CLI then sends each JSON-RPC message
+  for the server as `control_request mcp_message {server_name, message}`,
+  answered by `control_response … response.mcp_response` (initialize →
+  notifications/initialized → tools/list → tools/call, verified on
+  2.1.353 including a real turn's tool result; `mcp_status` lists it
+  connected). No port, no helper process, one server per chat. Tools:
+  `update_task_list` (→ `ChatAgentSession.pinnedTasks`, also fed by
+  TodoWrite; `PinnedTaskRow` above the composer), `open_file` (editor at
+  a line), `open_document` (`.houstonOpenDocument`), `run_in_terminal` /
+  `read_terminal` / `show_terminal` (a "Claude" tab per chat,
+  `terminalTabID`; `.houstonShowTerminal`). They go through the CLI's
+  permission system as `mcp__houston__*`. `read_terminal` uses
+  `HoustonTerminalView.screenText()`: libghostty's PUBLIC C
+  `ghostty_surface_read_text` (Package.swift adds the `GhosttyKit`
+  product), with the surface handle reached by `Mirror` (view → `core` →
+  `surface` → `surface`) because the Swift wrapper keeps it internal — a
+  package bump that renames one returns nil, never crashes. Unverified:
+  `screenText` against a live pane. `HoustonSystemPrompt` tells Claude
+  when to use each tool; `HOUSTON_CHAT_SELFTEST` covers the handler.
+- **Auto mode + Claude in Chrome (2026-12-20).** `ChatPermissionMode.auto`
+  is Claude Code's classifier mode: `--permission-mode auto` on spawn and
+  live `set_permission_mode auto` (both verified); `offered(for:)` hides
+  it for other harnesses, and codex runs a carried `.auto` as Allow
+  edits. `HoustonSettings.chatChrome` (the Permissions section's toggle)
+  adds `--chrome`, spawn-only, so it's part of `claudeKey` and a change
+  respawns. The approval card's former "Auto" button reads "Allow all"
+  now — it still switches to Full access.
 - **The approval card's "Auto" means Full access (2026-12-04).**
   `allowAndSwitchToAuto` sets `.full`, sends Claude's live
   `set_permission_mode bypassPermissions`, and `autoApproveIfFull`
@@ -648,7 +679,11 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
   (`ScrollBench`; `HOUSTON_SCROLL_VARIANT` = message / message-lazy /
   plain / select…, `HOUSTON_BENCH_KEEP` = text,code,tool to isolate block
   kinds). Hover state in message views lives in `HoverFlag` (a reference
-  the body never reads) for the same reason.
+  the body never reads) for the same reason. Because lazy rows carry ESTIMATED heights, a `scrollTo("chat-bottom")`
+  lands where the estimate puts the bottom — far up a long chat. Never
+  scrollTo while already at the bottom (the bottom anchor owns that);
+  the send path did unconditionally and threw every send far back
+  (2026-12-20). Scrolled up, scrollTo then re-aim after a beat.
 
 - **Links in chat prose get their pointer from `LinkInteraction`
   (2026-12-18).** SwiftUI never changes the cursor over a Text link, and

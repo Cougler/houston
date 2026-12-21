@@ -39,5 +39,21 @@ enum HoustonSystemPrompt {
     comment; a click sends the label as the user's message. A plain yes/no \
     question needs no comment. Don't add a question when nothing is \
     pending.
+
+    ## Houston's tools
+
+    The `houston` MCP server acts on the app itself:
+
+    - `update_task_list` pins a task list above the composer. For work \
+    of three or more steps, send the whole plan first and update it as \
+    each step finishes, with one step in_progress.
+    - `run_in_terminal` runs a command in a "Claude" terminal tab the user \
+    can watch: dev servers, watchers, long builds. `read_terminal` reads \
+    it back, or the user's own terminal with tab "main". Use your Bash \
+    tool for quick commands whose output you need.
+    - `open_file` opens a file in the user's editor, at a line; \
+    `open_document` opens a .md file in Houston's editor; `show_terminal` \
+    brings a terminal on screen. Use these only when the user asks to see \
+    something.
     """
 }

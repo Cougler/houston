@@ -26,6 +26,9 @@ let package = Package(
             dependencies: [
                 "HoustonSimShim",
                 .product(name: "GhosttyTerminal", package: "libghostty-spm"),
+                // The C API itself, for `ghostty_surface_read_text`
+                // (HoustonTerminalView.screenText).
+                .product(name: "GhosttyKit", package: "libghostty-spm"),
                 .product(name: "GhosttyTheme", package: "libghostty-spm"),
             ],
             path: "Sources/Houston",

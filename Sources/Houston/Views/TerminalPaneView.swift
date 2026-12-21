@@ -1,4 +1,5 @@
 import AppKit
+import GhosttyKit
 import GhosttyTerminal
 import SwiftUI
 
@@ -59,6 +60,52 @@ final class HoustonTerminalView: AppTerminalView {
         guard let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
         return text
+    }
+
+    /// The pane's whole text, scrollback included, through libghostty's
+    /// public `ghostty_surface_read_text` (2026-12-20, for Houston's
+    /// `read_terminal` MCP tool). The Swift wrapper keeps the surface
+    /// handle private, so it's reached by reflection — view → `core`
+    /// (TerminalSurfaceCoordinator) → `surface` (TerminalSurface) →
+    /// `surface` (ghostty_surface_t). Every step is an optional cast: a
+    /// package bump that renames one returns nil, never crashes.
+    func screenText() -> String? {
+        guard let core = Self.child("core", of: self),
+              let wrapper = Self.child("surface", of: core),
+              let raw = Self.child("surface", of: wrapper),
+              let surface = raw as? ghostty_surface_t else { return nil }
+        let selection = ghostty_selection_s(
+            top_left: ghostty_point_s(
+                tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_TOP_LEFT, x: 0, y: 0
+            ),
+            bottom_right: ghostty_point_s(
+                tag: GHOSTTY_POINT_SCREEN, coord: GHOSTTY_POINT_COORD_BOTTOM_RIGHT, x: 0, y: 0
+            ),
+            rectangle: false
+        )
+        var text = ghostty_text_s()
+        guard ghostty_surface_read_text(surface, selection, &text) else { return nil }
+        defer { ghostty_surface_free_text(surface, &text) }
+        guard let bytes = text.text else { return "" }
+        let buffer = UnsafeRawBufferPointer(start: bytes, count: Int(text.text_len))
+        return String(decoding: buffer, as: UTF8.self)
+    }
+
+    /// A stored property by name, searched up the class chain; optionals
+    /// unwrapped (nil when absent or nil).
+    private static func child(_ label: String, of value: Any) -> Any? {
+        var mirror: Mirror? = Mirror(reflecting: value)
+        while let current = mirror {
+            if let match = current.children.first(where: { $0.label == label }) {
+                let inner = Mirror(reflecting: match.value)
+                if inner.displayStyle == .optional {
+                    return inner.children.first?.value
+                }
+                return match.value
+            }
+            mirror = current.superclassMirror
+        }
+        return nil
     }
 
     override func mouseDown(with event: NSEvent) {

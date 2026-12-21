@@ -392,6 +392,17 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     /// From `system/background_tasks_changed`, which always carries the
     /// full list (verified against the live CLI 2026-10-01).
     @Published private(set) var backgroundTasks: [BackgroundTask] = []
+    /// The task list pinned above the composer: Houston's MCP
+    /// `update_task_list`, or the CLI's own TodoWrite (2026-12-20).
+    @Published private(set) var pinnedTasks: [ToolCall.TodoItem] = []
+    /// The "Claude" terminal tab Houston's MCP `run_in_terminal` opened
+    /// for this chat, reused across calls.
+    var terminalTabID: UUID?
+
+    /// Replace the pinned task list (empty clears it).
+    func pinTasks(_ items: [ToolCall.TodoItem]) {
+        if items != pinnedTasks { pinnedTasks = items }
+    }
     /// What a background subagent is doing right now, in the CLI's own
     /// words (`system/task_progress`).
     @Published private(set) var backgroundActivity: String?
@@ -1007,6 +1018,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
     /// `warmUp`.
     private static func claudeKey(_ model: ChatModelChoice) -> String {
         (model.arg ?? "") + "|" + (model.effort ?? "") + "|" + model.permission.rawValue
+            + (HoustonSettings.read().chatChrome ? "|chrome" : "")
     }
 
     @discardableResult
@@ -1025,6 +1037,8 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                 "--permission-prompt-tool", "stdio",
                 // The chat surface: file links, answer buttons, markdown.
                 "--append-system-prompt", HoustonSystemPrompt.claude,
+                // Houston's own tools, served in-process (`HoustonMCP`).
+                "--mcp-config", HoustonMCP.mcpConfig,
             ]
             if let fork = forkFromID, let id = sessionID,
                !(forkFile.map { FileManager.default.fileExists(atPath: $0) } ?? false) {
@@ -1041,8 +1055,10 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             switch model.permission {
             case .ask: break
             case .edits: args += ["--permission-mode", "acceptEdits"]
+            case .auto: args += ["--permission-mode", "auto"]
             case .full: args += ["--permission-mode", "bypassPermissions"]
             }
+            if HoustonSettings.read().chatChrome { args.append("--chrome") }
             let transport = AgentTransport()
             wire(transport)
             do {
@@ -1054,6 +1070,14 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             self.transport = transport
             claudeModelKey = key
             claudeLiveModel = model
+            // First on stdin: names the in-process MCP server, so the CLI
+            // routes its messages back here as `mcp_message` requests.
+            controlCounter += 1
+            transport.write([
+                "type": "control_request",
+                "request_id": "houston-\(controlCounter)",
+                "request": ["subtype": "initialize", "sdkMcpServers": [HoustonMCP.serverName]],
+            ])
         }
         return true
     }
@@ -1087,6 +1111,8 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             return
         }
         let canSwitchLive = live.effort == model.effort
+            // --chrome is spawn-only: the LIVE key says what it has.
+            && (claudeModelKey?.hasSuffix("|chrome") ?? false) == key.hasSuffix("|chrome")
             && (live.arg == model.arg || (live.arg != nil && model.arg != nil))
             && (model.permission != .full || live.permission == .full)
         guard canSwitchLive else {
@@ -1100,6 +1126,7 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             let mode = switch model.permission {
             case .ask: "default"
             case .edits: "acceptEdits"
+            case .auto: "auto"
             case .full: "bypassPermissions"
             }
             sendLiveSwitch(["subtype": "set_permission_mode", "mode": mode], for: model)
@@ -1302,6 +1329,8 @@ final class ChatAgentSession: ObservableObject, Identifiable {
                         )
                     liveBlocks.append(.tool(call))
                     setActivity(Self.toolActivity(name, input))
+                    // The CLI's own plan tool pins like Houston's.
+                    if name == "TodoWrite" { pinTasks(call.todos) }
                 case "thinking":
                     // A finished thinking block becomes a step in the
                     // run (same as the transcript parser), so the
@@ -1366,6 +1395,31 @@ final class ChatAgentSession: ObservableObject, Identifiable {
             guard let id = o["request_id"] as? String,
                   let request = o["request"] as? [String: Any] else { return }
             let subtype = request["subtype"] as? String
+            if subtype == "mcp_message" {
+                // Houston's in-process MCP server (`HoustonMCP`).
+                let message = request["message"] as? [String: Any] ?? [:]
+                let answer: [String: Any]
+                if request["server_name"] as? String == HoustonMCP.serverName {
+                    answer = HoustonMCP.handle(
+                        message, context: .init(session: self, projectPath: projectPath)
+                    )
+                } else {
+                    var error: [String: Any] = [
+                        "jsonrpc": "2.0",
+                        "error": ["code": -32601, "message": "Unknown server"],
+                    ]
+                    if let mid = message["id"] { error["id"] = mid }
+                    answer = error
+                }
+                transport?.write([
+                    "type": "control_response",
+                    "response": [
+                        "subtype": "success", "request_id": id,
+                        "response": ["mcp_response": answer],
+                    ],
+                ])
+                return
+            }
             if subtype == "can_use_tool" || subtype == "permission" {
                 let tool = request["tool_name"] as? String ?? "tool"
                 let input = request["input"] as? [String: Any]
@@ -1575,7 +1629,9 @@ final class ChatAgentSession: ObservableObject, Identifiable {
         switch model.permission {
         case .ask:
             params["approvalPolicy"] = "on-request"
-        case .edits:
+        case .edits, .auto:
+            // codex has no auto mode (the menu hides it); a carried
+            // pick runs as Allow edits.
             params["approvalPolicy"] = "never"
             params["sandboxPolicy"] = ["type": "workspaceWrite"]
         case .full:

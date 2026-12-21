@@ -678,6 +678,20 @@ struct MainWindowView: View {
             .onReceive(NotificationCenter.default.publisher(for: .houstonOpenMCPDialog)) { note in
                 if let path = note.object as? String { mcpDialogPath = path }
             }
+            // Houston's MCP tools (`HoustonMCP`): Claude opening a doc or
+            // putting a terminal on screen.
+            .onReceive(NotificationCenter.default.publisher(for: .houstonOpenDocument)) { note in
+                if let path = note.userInfo?["path"] as? String { openDocument(path) }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .houstonShowTerminal)) { note in
+                guard let path = note.userInfo?["path"] as? String else { return }
+                if let tab = note.userInfo?["tab"] as? UUID {
+                    select(.shell(path: path, tab: tab))
+                } else {
+                    _ = terminals.pane(for: path)
+                    select(.project(path))
+                }
+            }
             .onChange(of: chatTarget) { _, _ in closeHistory() }
             .onChange(of: detailShowsTerminal) { _, _ in closeHistory() }
             // Clicking into a terminal pane dismisses a floating sheet — ghostty

@@ -11,13 +11,14 @@ import UniformTypeIdentifiers
 /// respawns, like a model change), codex's per-turn approvalPolicy +
 /// sandboxPolicy.
 enum ChatPermissionMode: String, CaseIterable, Hashable {
-    case ask, edits, full
+    case ask, edits, auto, full
 
     var label: String {
         switch self {
         case .ask: "Ask first"
         case .edits: "Allow edits"
-        case .full: "Full access (Auto)"
+        case .auto: "Auto mode"
+        case .full: "Full access"
         }
     }
 
@@ -25,8 +26,16 @@ enum ChatPermissionMode: String, CaseIterable, Hashable {
         switch self {
         case .ask: "Approve edits and commands as they come"
         case .edits: "Edits run free; risky commands still ask"
+        case .auto: "Claude judges each step; only risky ones ask"
         case .full: "No sandbox, no questions"
         }
+    }
+
+    /// The modes a harness offers. Auto is Claude Code's own mode
+    /// (`--permission-mode auto`, its classifier deciding per step);
+    /// the other CLIs have no equivalent.
+    static func offered(for harness: ChatHarness) -> [ChatPermissionMode] {
+        harness == .claude ? allCases : allCases.filter { $0 != .auto }
     }
 }
 
@@ -865,9 +874,28 @@ struct ChatBrowserView: View {
                             proxy.scrollTo("chat-bottom", anchor: .bottom)
                         }
                         .onChange(of: sendScrollTick) {
-                            // A send always re-follows the stream.
+                            // A send always re-follows the stream — but at
+                            // the bottom, the anchor already does (same
+                            // rule as onGrow). The unconditional scrollTo
+                            // here is what threw the view far UP on every
+                            // send (2026-12-20): history above the eager
+                            // tail is lazy, its rows' heights estimated,
+                            // so scrollTo lands where the ESTIMATE puts the
+                            // bottom. Scrolled up, it still has to scroll —
+                            // and re-aims once real heights have replaced
+                            // estimates near the landing.
+                            let wasFollowing = stickToBottom
                             stickToBottom = true
+                            guard !wasFollowing || scrollMetrics.bottomDistance > 6 else { return }
                             proxy.scrollTo("chat-bottom", anchor: .bottom)
+                            Task { @MainActor in
+                                for delay in [60, 250] {
+                                    try? await Task.sleep(for: .milliseconds(delay))
+                                    guard stickToBottom,
+                                          scrollMetrics.bottomDistance > 6 else { return }
+                                    proxy.scrollTo("chat-bottom", anchor: .bottom)
+                                }
+                            }
                         }
                     }
                     .onAppear {
@@ -2110,7 +2138,10 @@ private struct LiveTurnView: View {
         // steps", trailing steps rejoin the reply — all in one update.
         // Eased instead of snapped (2026-12-20); only that change
         // animates, never a streaming flush.
-        .animation(.easeInOut(duration: 0.22), value: activityShowing)
+        // Only when the turn ENDS: animating the start too eased the
+        // fresh bubble and activity row in while the send's scroll ran,
+        // and the view moved under the user's eyes.
+        .animation(activityShowing ? nil : .easeInOut(duration: 0.22), value: activityShowing)
         .task(id: session.completedTurns) {
             guard session.completedTurns > 0, session.hasUnabsorbedTurn
             else { return }
@@ -2737,7 +2768,7 @@ struct ApprovalCard: View {
                     Button(action: onAuto) {
                         HStack(spacing: 4) {
                             LucideIcon("zap", size: 11)
-                            Text("Auto")
+                            Text("Allow all")
                         }
                         .font(Theme.Fonts.secondaryMedium)
                         .foregroundStyle(Theme.text)
@@ -3110,6 +3141,13 @@ private struct ChatComposer: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
+            // The task list Claude pinned (`HoustonMCP` update_task_list,
+            // or TodoWrite) rides above the input like the attachments:
+            // in the composer, not the transcript, so it never shifts
+            // the conversation as it updates.
+            if let runningSession {
+                PinnedTaskRow(session: runningSession, attached: attached)
+            }
             // Staged capsules/fragments/images float ABOVE the input,
             // outside the composer's surface — the chips carry their own
             // chrome, so they read as riding on top of the bar.
@@ -4205,7 +4243,23 @@ private struct ComposerPickers: View, Equatable {
                 Section("Run with") { harnessItems }
             }
             Section("Permissions") {
-                ForEach(ChatPermissionMode.allCases, id: \.self) { mode in
+                if model.harness == .claude {
+                    // Spawn-time flag: a change respawns the warm process
+                    // on the next pick (it's part of `claudeKey`).
+                    Toggle(isOn: Binding(
+                        get: { HoustonSettings.read().chatChrome },
+                        set: { on in
+                            var settings = HoustonSettings.read()
+                            settings.chatChrome = on
+                            HoustonSettings.write(settings)
+                            onPermission(permission)
+                        }
+                    )) {
+                        Text("Claude in Chrome")
+                        Text("Lets Claude use your Chrome through its extension")
+                    }
+                }
+                ForEach(ChatPermissionMode.offered(for: model.harness), id: \.self) { mode in
                     Toggle(isOn: Binding(
                         get: { permission == mode },
                         set: { _ in onPermission(mode) }
@@ -6288,6 +6342,60 @@ enum ChatRenderSelfTest {
                 ChatArchive.resumeSelfTest(path: sample) ?? "ok", "ok")
         }
 
+        // Houston's in-process MCP server (shapes verified live on 2.1.353).
+        do {
+            let session = ChatAgentSession(harness: .claude, projectPath: "/tmp", resumeID: nil)
+            let context = HoustonMCP.Context(session: session, projectPath: "/tmp")
+            let initReply = HoustonMCP.handle(
+                ["jsonrpc": "2.0", "id": 0, "method": "initialize",
+                 "params": ["protocolVersion": "2025-11-25"]], context: context
+            )
+            expect("mcp initialize echoes protocol",
+                (initReply["result"] as? [String: Any])?["protocolVersion"] as? String, "2025-11-25")
+            expect("mcp initialize keeps id", initReply["id"] as? Int, 0)
+            let list = HoustonMCP.handle(["jsonrpc": "2.0", "id": 1, "method": "tools/list"], context: context)
+            let names = ((list["result"] as? [String: Any])?["tools"] as? [[String: Any]] ?? [])
+                .compactMap { $0["name"] as? String }
+            expect("mcp lists tools", names, [
+                "update_task_list", "open_file", "open_document",
+                "run_in_terminal", "read_terminal", "show_terminal",
+            ])
+            let note = HoustonMCP.handle(
+                ["jsonrpc": "2.0", "method": "notifications/initialized"], context: context
+            )
+            expect("mcp notification has no error", note["error"] == nil, true)
+            let call = HoustonMCP.handle([
+                "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                "params": ["name": "update_task_list", "arguments": ["items": [
+                    ["content": "Probe", "status": "completed"],
+                    ["content": "Build", "status": "in_progress"],
+                    ["content": "Ship", "status": "pending"],
+                ]]],
+            ], context: context)
+            expect("mcp task list pins", session.pinnedTasks.map(\.content), ["Probe", "Build", "Ship"])
+            expect("mcp task states", session.pinnedTasks.map(\.state), [.completed, .inProgress, .pending])
+            expect("mcp call result text",
+                (((call["result"] as? [String: Any])?["content"] as? [[String: Any]])?.first?["text"] as? String),
+                "Task list pinned (1 of 3 done).")
+            let missing = HoustonMCP.handle([
+                "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+                "params": ["name": "open_file", "arguments": ["path": "no/such/file.swift"]],
+            ], context: context)
+            expect("mcp missing file is a tool error",
+                (missing["result"] as? [String: Any])?["isError"] as? Bool, true)
+            let unknown = HoustonMCP.handle([
+                "jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": ["name": "nope"],
+            ], context: context)
+            expect("mcp unknown tool is an rpc error", unknown["error"] != nil, true)
+            expect("mcp resolves relative", HoustonMCP.resolve("a/../b.md", in: "/tmp/p"), "/tmp/p/b.md")
+            expect("houston tool title",
+                ToolCall.fromClaude(id: "t", name: "mcp__houston__run_in_terminal",
+                                    input: ["command": "npm run dev"]).title,
+                "Run in the Claude terminal")
+            expect("auto mode is Claude-only",
+                ChatPermissionMode.offered(for: .codex).contains(.auto), false)
+        }
+
         print(failures == 0 ? "all chat render checks passed" : "\(failures) chat render check(s) failed")
         return failures == 0 ? 0 : 1
     }
@@ -6432,5 +6540,54 @@ struct HoverToolbar: View {
 
     var body: some View {
         MessageToolbar(message: message, actions: actions, visible: hover.on)
+    }
+}
+
+/// The pinned task list above the composer (2026-12-20). Shown while the
+/// turn runs or anything is left to do; a finished list goes away with
+/// its turn. Collapses to its header line.
+struct PinnedTaskRow: View {
+    @ObservedObject var session: ChatAgentSession
+    let attached: Bool
+    @State private var expanded = true
+
+    var body: some View {
+        let items = session.pinnedTasks
+        if !items.isEmpty,
+           session.running || items.contains(where: { $0.state != .completed }) {
+            let done = items.filter { $0.state == .completed }.count
+            VStack(alignment: .leading, spacing: 8) {
+                Button {
+                    withAnimation(.easeOut(duration: 0.15)) { expanded.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        LucideIcon("list-checks", size: 13)
+                        Text("Tasks · \(done) of \(items.count) done")
+                            .font(Theme.Fonts.secondaryMedium)
+                        if !expanded, let current = items.first(where: { $0.state == .inProgress }) {
+                            Text(current.content)
+                                .font(Theme.Fonts.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        Spacer(minLength: 0)
+                        LucideIcon(expanded ? "chevron-down" : "chevron-up", size: 12)
+                    }
+                    .foregroundStyle(Theme.textSecondary)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if expanded {
+                    TodoListView(items: items)
+                }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: Theme.radiusSurface)
+                    .fill(Theme.sidebarFill.opacity(0.6))
+            )
+            .modifier(AboveInputRow(attached: attached))
+        }
     }
 }

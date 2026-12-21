@@ -338,6 +338,27 @@ extension ToolCall {
             call.kind = .skill
             call.title = "Skill /" + (str("skill") ?? "")
             call.detail = str("args") ?? ""
+        // Houston's own MCP tools (`HoustonMCP`), in words.
+        case "mcp__houston__update_task_list":
+            call.kind = .todo
+            call.title = "Update the task list"
+        case "mcp__houston__open_file":
+            call.kind = .read
+            call.title = "Open " + base(str("path")) + " in the editor"
+        case "mcp__houston__open_document":
+            call.kind = .read
+            call.title = "Open " + base(str("path"))
+        case "mcp__houston__run_in_terminal":
+            call.kind = .shell
+            call.title = "Run in the Claude terminal"
+            call.command = str("command")
+        case "mcp__houston__read_terminal":
+            call.kind = .read
+            call.title = input["tab"] as? String == "main"
+                ? "Read the project's terminal" : "Read the Claude terminal"
+        case "mcp__houston__show_terminal":
+            call.kind = .other
+            call.title = "Show the terminal"
         default:
             if name.hasPrefix("mcp__") {
                 // mcp__<server>__<tool> → "server: tool"

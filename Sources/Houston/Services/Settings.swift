@@ -103,6 +103,9 @@ struct HoustonSettings {
     /// The project (chats) panel collapse — it docks always, and this
     /// remembers whether the user last had it tucked away.
     var chatsPanelCollapsed: Bool = false
+    /// Claude chats spawn with `--chrome` (Claude in Chrome: the CLI
+    /// drives the user's Chrome through its extension). Off by default.
+    var chatChrome: Bool = false
     /// Which workspace items live in the side panel (the rest ride the
     /// top bar as chips). Empty = no panel at all.
     var workspacePanelItems: [String] = ["terminals", "chats"]
@@ -305,6 +308,7 @@ struct HoustonSettings {
         if let docked = json["rightPanelDocked"] as? Bool {
             s.rightPanelDocked = docked
         }
+        if let chrome = json["chatChrome"] as? Bool { s.chatChrome = chrome }
         if let collapsed = json["chatsPanelCollapsed"] as? Bool {
             s.chatsPanelCollapsed = collapsed
         }
@@ -379,6 +383,7 @@ struct HoustonSettings {
         obj["rightSheetWidth"] = s.rightSheetWidth
         obj["rightPanelDocked"] = s.rightPanelDocked
         obj["chatsPanelCollapsed"] = s.chatsPanelCollapsed
+        obj["chatChrome"] = s.chatChrome
         obj["workspacePanelItems"] = s.workspacePanelItems
         obj["windowFrame"] = s.windowFrame
         obj["previewWindowFrame"] = s.previewWindowFrame

@@ -640,6 +640,17 @@ final class TerminalSessionManager: NSObject, ObservableObject {
         )
     }
 
+    /// A project's tab by id (Houston's MCP "Claude" tab).
+    func tab(id: UUID, in path: String) -> TerminalTab? {
+        tabs[path]?.first { $0.id == id }
+    }
+
+    /// The project's MAIN terminal — its first tab's first pane — without
+    /// opening one.
+    func mainPane(in path: String) -> TerminalPane? {
+        tabs[path]?.first?.panes.first
+    }
+
     /// The pane within that tab: the one holding keyboard focus, else the
     /// most recently created.
     private func actionPane(in path: String) -> TerminalPane? {
