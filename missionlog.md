@@ -2,6 +2,36 @@
 
 ---
 
+## 2026-12-20 — Chat feel pass: smooth streaming, still turn ends, warm picks, Houston system prompt
+
+Houston's chat now streams smoothly, ends turns without jumping, applies model and permission picks without a restart, and tells Claude it's running in a chat (clickable file:line links, answer buttons for closing questions). All of it is committed on the unpushed branch fix/chat-turn-end-jumps (315851e), built and passing the chat self-test but not yet tried by hand. Next: try it in the app, merge to main, push, and cut a release after v1.1.2.
+
+**Done this session:**
+- Turn end: live messages reserve the hover toolbar's 22pt, the step fold and activity row animate out (0.22s), and a new chat's first reply stays on screen instead of a full-pane spinner while the transcript loads (`liveOnlyMessages`); the first-turn draft view now follows the stream with a bottom anchor
+- Streaming: frame-paced reveal on word boundaries (`revealStep`) replaces the 50ms batch flush; `ChatArchive.streamingStablePrefix` holds back half-written markdown (open bold/code/links, fence openers, bare markers, tables before the delimiter row, `<` comment lines)
+- Speed: `ChatAgentSession.applyPick` re-pins the warm claude process at pick time — model and Ask/Auto edits go live via `set_model` / `set_permission_mode`; effort and Full access respawn in the background; mid-turn picks wait for `endTurn`
+- Speed: new chats now prewarm their draft from the composer (`onPickChange` → `prewarmDraft`, which had no caller before — every new chat's first send cold-started)
+- `--append-system-prompt HoustonSystemPrompt.claude` on every claude spawn: markdown surface, file-link format, closing-question convention
+- File links: relative `path:line` / `#L` / absolute / `~` targets resolve against `\.chatProjectRoot` and open in VS Code or Cursor at the line (`FileLink`, `Actions.openInEditor(path:line:)`)
+- Answer buttons: `ChatChoices` reads the last reply's closing question (labels from `<!-- houston-choices: A | B -->`, else Yes/No for yes/no openers); comment stripped from render, copy text, and the stream
+- ~40 new `HOUSTON_CHAT_SELFTEST` checks; CLAUDE.md notes for each piece
+- Committed as 315851e on `fix/chat-turn-end-jumps`
+
+**Up next:**
+- Try it in the app: a long streamed reply, a turn with tool steps, a new chat's first message, a model/effort/permission switch, a file link, a closing question
+- Merge `fix/chat-turn-end-jumps` into main, push (`/push`), then release (`/release`, next version after v1.1.2)
+- Then: a local MCP server Houston passes via `--mcp-config` so Claude can pin a task list, open panes, run terminal commands; plus `--chrome` and the CLI's `auto` permission mode
+
+**Handoff:**
+- Branch `fix/chat-turn-end-jumps` is 1 commit (315851e) ahead of main and has NO upstream — never pushed. Main is at 5d64cda; last tag v1.1.2.
+- Nothing here was exercised visually or with a real Claude turn — the user does visual checks. Verified only: `swift build`, `HOUSTON_CHAT_SELFTEST=1 .build/debug/Houston` all passing, and CLI probes on 2.1.353 (`set_model` ✓, `set_permission_mode` default/acceptEdits ✓, `set_effort` unsupported, live `bypassPermissions` refused with `bypass_not_launched`, `--append-system-prompt` accepted in stream-json mode).
+- Unvalidated assumptions: that Claude actually follows the houston-choices convention and the file-link format; that the 0.22s fold animation doesn't blur text (CLAUDE.md's whole-pixel rule is about horizontal moves); that `applyPick`'s background respawn never collides with a send.
+- Known leftover: answer buttons appear only after the turn-end re-read, so they pop in a beat after the reply ends. Scroll still snaps a line at a time when streamed text wraps.
+- Deliberately NOT done: spawning chats with `--allow-dangerously-skip-permissions` (would make Full access switch live) — left for the user to decide.
+- Chats already running when Houston was last started keep the old system prompt until respawned; restart Houston to test.
+
+---
+
 ## 2026-09-19 — Inline chat threads; sidebar/chat polish; 1.0.31 shipped
 
 Inline threads are live: any reply paragraph (or any selected run of text via right-click or ⇧⌘A) opens a Slack-style thread in the right sheet, running through the same session with marker-prefixed turns that the main flow hides. Version 1.0.31 shipped earlier this session with the Pi harness, the wrap-around sidebar collapse, and the provider key dialog; the thread work since then is built and running locally but unreleased. Next: exercise threads against a live agent turn and ship them.
