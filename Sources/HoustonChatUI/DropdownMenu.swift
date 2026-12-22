@@ -338,12 +338,18 @@ public enum MenuPresenter {
     }
 
     /// A dropdown: 8 under `anchor` (a screen rect), leading or trailing
-    /// edges lined up; above it when there is no room below.
+    /// edges lined up; above it when there is no room below. `maxHeight`
+    /// replaces the spec's 360 for a menu that must show every row
+    /// (`.infinity`: as tall as the screen allows).
     public static func show(
         _ entries: [MenuEntry], below anchor: NSRect, align: Align = .leading,
-        minWidth: CGFloat? = nil, onClose: (@MainActor () -> Void)? = nil
+        minWidth: CGFloat? = nil, maxHeight: CGFloat? = nil,
+        onClose: (@MainActor () -> Void)? = nil
     ) {
-        open(entries, placement: .anchor(anchor, align), minWidth: minWidth, onClose: onClose)
+        open(
+            entries, placement: .anchor(anchor, align), minWidth: minWidth,
+            maxHeight: maxHeight, onClose: onClose
+        )
     }
 
     /// Stands in for `NSMenu.popUp(positioning: nil, at:in:)`: the menu's
@@ -369,7 +375,7 @@ public enum MenuPresenter {
 
     private static func open(
         _ entries: [MenuEntry], placement: MenuSession.Placement, minWidth: CGFloat?,
-        onClose: (@MainActor () -> Void)?
+        maxHeight: CGFloat? = nil, onClose: (@MainActor () -> Void)?
     ) {
         MenuSession.current?.close()
         let tidy = MenuEntry.tidied(entries)
@@ -379,7 +385,7 @@ public enum MenuPresenter {
         }
         let session = MenuSession(onClose: onClose)
         MenuSession.current = session
-        session.start(tidy, placement: placement, minWidth: minWidth)
+        session.start(tidy, placement: placement, minWidth: minWidth, maxHeight: maxHeight)
     }
 }
 
@@ -552,12 +558,15 @@ final class MenuSession {
 
     // MARK: Open / close
 
-    func start(_ entries: [MenuEntry], placement: Placement, minWidth: CGFloat?) {
+    func start(
+        _ entries: [MenuEntry], placement: Placement, minWidth: CGFloat?,
+        maxHeight: CGFloat? = nil
+    ) {
         appearance = (NSApp.keyWindow ?? NSApp.mainWindow)?.effectiveAppearance
             ?? NSApp.effectiveAppearance
         lastPointer = NSEvent.mouseLocation
         let level = MenuLevel(entries: entries)
-        place(level, placement, minWidth: minWidth)
+        place(level, placement, minWidth: minWidth, cap: maxHeight ?? MenuMetrics.maxHeight)
         push(level)
         installMonitors()
     }
@@ -621,13 +630,16 @@ final class MenuSession {
         return visible.insetBy(dx: MenuMetrics.screenMargin, dy: MenuMetrics.screenMargin)
     }
 
-    private func place(_ level: MenuLevel, _ placement: Placement, minWidth: CGFloat?) {
+    private func place(
+        _ level: MenuLevel, _ placement: Placement, minWidth: CGFloat?,
+        cap: CGFloat = MenuMetrics.maxHeight
+    ) {
         let width = MenuMetrics.surfaceWidth(level.entries, inset: level.hasMarks, floor: minWidth)
         let natural = level.contentHeight + MenuMetrics.inset * 2
         switch placement {
         case .point(let point):
             let bounds = screen(for: point)
-            let height = min(natural, MenuMetrics.maxHeight, bounds.height)
+            let height = min(natural, cap, bounds.height)
             // Right of and under the point; left of it at the screen's
             // right edge, and slid up at its bottom.
             var x = point.x
@@ -641,7 +653,7 @@ final class MenuSession {
             let bounds = screen(for: NSPoint(x: anchor.midX, y: anchor.midY))
             let below = anchor.minY - MenuMetrics.gutter - bounds.minY
             let above = bounds.maxY - anchor.maxY - MenuMetrics.gutter
-            let wanted = min(natural, MenuMetrics.maxHeight)
+            let wanted = min(natural, cap)
             let goesUp = below < wanted && above > below
             let height = min(wanted, max(64, goesUp ? above : below))
             var x = align == .leading ? anchor.minX : anchor.maxX - width
@@ -1119,6 +1131,7 @@ private struct MenuItemRow: View, Equatable {
 public struct DropdownMenu<Label: View>: View {
     private let align: MenuPresenter.Align
     private let minWidth: CGFloat?
+    private let maxHeight: CGFloat?
     private let entries: @MainActor () -> [MenuEntry]
     private let label: (Bool) -> Label
     @State private var open = false
@@ -1126,21 +1139,27 @@ public struct DropdownMenu<Label: View>: View {
 
     public init(
         align: MenuPresenter.Align = .leading, minWidth: CGFloat? = nil,
+        maxHeight: CGFloat? = nil,
         @MenuBuilder entries: @escaping @MainActor () -> [MenuEntry],
         @ViewBuilder label: @escaping (Bool) -> Label
     ) {
         self.align = align
         self.minWidth = minWidth
+        self.maxHeight = maxHeight
         self.entries = entries
         self.label = label
     }
 
     public init(
         align: MenuPresenter.Align = .leading, minWidth: CGFloat? = nil,
+        maxHeight: CGFloat? = nil,
         @MenuBuilder entries: @escaping @MainActor () -> [MenuEntry],
         @ViewBuilder label: @escaping () -> Label
     ) {
-        self.init(align: align, minWidth: minWidth, entries: entries, label: { _ in label() })
+        self.init(
+            align: align, minWidth: minWidth, maxHeight: maxHeight,
+            entries: entries, label: { _ in label() }
+        )
     }
 
     public var body: some View {
@@ -1151,7 +1170,9 @@ public struct DropdownMenu<Label: View>: View {
     private func present() {
         guard let rect = anchor.screenRect else { return }
         open = true
-        MenuPresenter.show(entries(), below: rect, align: align, minWidth: minWidth) {
+        MenuPresenter.show(
+            entries(), below: rect, align: align, minWidth: minWidth, maxHeight: maxHeight
+        ) {
             open = false
         }
     }

@@ -3192,7 +3192,8 @@ struct MainWindowView: View {
     /// straight from ghostty's catalog. A bare glyph on the rail; an
     /// icon+label row in the expanded footer's stack.
     private func settingsMenu(labeled: Bool = false) -> some View {
-        DropdownMenu {
+        // Every row on screen at once: this menu never scrolls.
+        DropdownMenu(maxHeight: .infinity) {
             .label("Appearance")
             for (title, mode) in [("System", "system"), ("Light", "light"), ("Dark", "dark")] {
                 .radio(title, selected: settings.appearance == mode) {

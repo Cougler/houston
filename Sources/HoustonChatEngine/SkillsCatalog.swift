@@ -1,4 +1,3 @@
-import HoustonChatEngine
 import Foundation
 
 /// A Claude Code skill: a `<name>/SKILL.md` directory under a skills root.

@@ -1252,7 +1252,9 @@ main.swift → AppDelegate (menubar item) → MainWindowController → MainWindo
     module dropdown, servers) take the same row metrics through the
     `\.floatingList` environment flag. A menu caps at 360pt tall and
     scrolls past that, so a long menu nests (the model chip's Effort,
-    Permissions and Manage are submenus for that reason).
+    Permissions and Manage are submenus for that reason). A menu that
+    must show every row passes `maxHeight: .infinity` (the gear's
+    settings menu does); it is still held to the screen.
     `HOUSTON_MENU_SELFTEST=1 .build/debug/Houston` checks the builder,
     the layout arithmetic, the adapter, keys, clicks, submenus, and that
     a right-click layer still lets left clicks through; run it after
