@@ -28,6 +28,11 @@ enum TitlebarStrip {
 @MainActor
 enum TrafficLights {
     private static var observers: [NSObjectProtocol] = []
+    /// Moving a button posts its frame-change notification, which calls
+    /// `place` again. If AppKit keeps nudging the buttons (a display change
+    /// on wake, mid scale-factor switch) that never converged and recursed
+    /// until the stack overflowed (1.1.7 crash). Our own moves never re-place.
+    private static var placing = false
 
     static func install(on window: NSWindow) {
         for button in buttons(of: window) {
@@ -45,7 +50,9 @@ enum TrafficLights {
 
     static func place(in window: NSWindow) {
         // In full screen the lights live in the system's own titlebar.
-        guard !window.styleMask.contains(.fullScreen) else { return }
+        guard !window.styleMask.contains(.fullScreen), !placing else { return }
+        placing = true
+        defer { placing = false }
         let buttons = buttons(of: window)
         guard buttons.count == 3, let bar = buttons[0].superview else { return }
         let scale = max(window.backingScaleFactor, 1)
