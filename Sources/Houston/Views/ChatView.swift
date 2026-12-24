@@ -3040,8 +3040,12 @@ private struct ComposerPickers: View, Equatable {
                 for choice in ChatModelChoice.claude {
                     modelItem(choice)
                 }
-                .separator
-                .item("Sign in to Claude…") { providerAuth.signInClaude() }
+                // Read as the menu opens. Signing out or switching accounts
+                // is the CLI's own business.
+                if ClaudeAuthStore.shared.loggedIn != true {
+                    .separator
+                    .item("Sign in to Claude…") { providerAuth.signInClaude() }
+                }
             }
             .submenu("OpenAI") {
                 for choice in ChatModelChoice.openAI {

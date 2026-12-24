@@ -539,6 +539,9 @@ final class MenuSession {
     private let onClose: (@MainActor () -> Void)?
     private var monitors: [Any] = []
     private var observers: [NSObjectProtocol] = []
+    /// The windows the menu belongs to: the key and main ones, and the one
+    /// whose click opened it.
+    private var owners: Set<ObjectIdentifier> = []
     private var pollTimer: Timer?
     private var lastPointer = NSPoint(x: -1, y: -1)
     private var pressedInside = false
@@ -565,6 +568,10 @@ final class MenuSession {
         appearance = (NSApp.keyWindow ?? NSApp.mainWindow)?.effectiveAppearance
             ?? NSApp.effectiveAppearance
         lastPointer = NSEvent.mouseLocation
+        owners = Set(
+            [NSApp.keyWindow, NSApp.mainWindow, NSApp.currentEvent?.window]
+                .compactMap { $0 }.map { ObjectIdentifier($0) }
+        )
         let level = MenuLevel(entries: entries)
         place(level, placement, minWidth: minWidth, cap: maxHeight ?? MenuMetrics.maxHeight)
         push(level)
@@ -590,6 +597,12 @@ final class MenuSession {
 
     private func push(_ level: MenuLevel) {
         let margin = MenuMetrics.shadowMargin
+        // On whole points: a trigger's fractional position would otherwise
+        // carry into the panel, which AppKit then resizes to fit.
+        level.frame = NSRect(
+            x: level.frame.minX.rounded(), y: level.frame.minY.rounded(),
+            width: level.frame.width.rounded(.down), height: level.frame.height.rounded(.down)
+        )
         let panel = NSPanel(
             contentRect: level.frame.insetBy(dx: -margin, dy: -margin),
             styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false
@@ -603,11 +616,16 @@ final class MenuSession {
         panel.acceptsMouseMovedEvents = true
         panel.collectionBehavior = [.transient, .ignoresCycle, .fullScreenAuxiliary]
         panel.appearance = appearance
-        let host = NSHostingView(rootView: MenuLevelView(level: level))
-        host.frame = NSRect(origin: .zero, size: panel.frame.size)
-        panel.contentView = host
+        // Listed BEFORE it gets its content: a window resized while it is
+        // being set up posts didResize, and one that isn't in `levels` reads
+        // as somebody else's and closes the whole menu, leaving this panel
+        // on screen with nothing driving it.
         level.panel = panel
         levels.append(level)
+        let host = NSHostingView(rootView: MenuLevelView(level: level))
+        host.sizingOptions = []
+        host.frame = NSRect(origin: .zero, size: panel.frame.size)
+        panel.contentView = host
         panel.orderFrontRegardless()
         DispatchQueue.main.async { level.shown = true }
     }
@@ -735,14 +753,14 @@ final class MenuSession {
             NSWindow.didResizeNotification, NSWindow.willCloseNotification,
         ] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
-                // Our own windows opening and closing don't count.
-                let window = (note.object as AnyObject?).map { ObjectIdentifier($0) }
+                // Only the window the menu belongs to counts (or the app,
+                // which posts with no window): a tooltip going away or a
+                // hover card resizing must not take the menu with it.
+                let window = (note.object as? NSWindow).map { ObjectIdentifier($0) }
                 MainActor.assumeIsolated {
                     guard let self else { return }
-                    let isOurs = self.levels.contains { level in
-                        level.panel.map { ObjectIdentifier($0) } == window
-                    }
-                    if !isOurs { self.close() }
+                    if let window, !self.owners.contains(window) { return }
+                    self.close()
                 }
             })
         }
@@ -1432,6 +1450,41 @@ public enum MenuSelfTest {
         pump(0.1)
         mouse(.leftMouseDown, at: NSPoint(x: 40, y: 40)); mouse(.leftMouseUp, at: NSPoint(x: 40, y: 40)); pump(0.1)
         expect("a click outside closes without picking", MenuSession.current == nil && counter.picked == 0)
+
+        // A submenu under a trigger at fractional coordinates, as a chip in
+        // a laid-out window has: its panel must join the session, not end it.
+        for offset in [0, 0.25, 0.5, 0.75] as [CGFloat] {
+            MenuPresenter.show([
+                .submenu("Models") { .radio("Deep", selected: true) { counter.sub += 1 } },
+                .submenu("Permissions") { .check("Ask", subtitle: "Before each step", isOn: true) {} },
+            ], below: NSRect(x: 300 + offset, y: 300 + offset, width: 90, height: 24))
+            pump(0.1)
+            let session = MenuSession.current
+            var depths: [Int] = []
+            for row in 0...1 {
+                guard MenuSession.current === session, let top = session?.levels.first else { break }
+                mouse(.mouseMoved, at: NSPoint(x: top.frame.minX + 30, y: top.screenTop(of: row) - 16))
+                pump(0.6)
+                depths.append(session?.levels.count ?? 0)
+            }
+            expect("submenus keep the menu open at +\(offset)",
+                   depths == [2, 2] && MenuSession.current === session, "\(depths)")
+            MenuPresenter.dismiss()
+        }
+
+        // Another window resizing or closing (a tooltip, a hover card) is
+        // none of the menu's business.
+        let other = NSWindow(
+            contentRect: NSRect(x: 40, y: 40, width: 80, height: 40),
+            styleMask: [.borderless], backing: .buffered, defer: false
+        )
+        other.isReleasedWhenClosed = false
+        other.orderFrontRegardless()
+        MenuPresenter.show([.item("First") {}], at: NSPoint(x: 300, y: 600))
+        other.setContentSize(NSSize(width: 120, height: 60))
+        other.close()
+        expect("another window's changes leave the menu open", MenuSession.current?.levels.count == 1)
+        MenuPresenter.dismiss()
 
         // A right-click layer must not eat left clicks.
         func window(_ view: some View) -> NSWindow {
